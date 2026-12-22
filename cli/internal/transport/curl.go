@@ -1,0 +1,317 @@
+package transport
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
+	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
+)
+
+const (
+	// DefaultConnectTimeout is the default curl TCP/TLS connect timeout.
+	DefaultConnectTimeout = 15 * time.Second
+	// DefaultMaxTime is the default total curl request timeout.
+	DefaultMaxTime = 60 * time.Second
+	// DefaultMaxResponseBytes caps the HTTP response body read from curl stdout.
+	DefaultMaxResponseBytes int64 = 5 * 1024 * 1024
+	maxStderrBytes          int64 = 4096
+)
+
+var (
+	// ErrRedirectBlocked indicates the server returned a 3xx redirect while redirects are forbidden.
+	ErrRedirectBlocked = errors.New("HTTP redirects are forbidden")
+	// ErrResponseTooLarge indicates the response body exceeded the safety cap.
+	ErrResponseTooLarge = errors.New("HTTP response exceeded size limit")
+	// ErrMalformedResponse indicates curl output did not contain a valid HTTP status trailer.
+	ErrMalformedResponse = errors.New("malformed curl response")
+)
+
+// Request represents a JSON POST request to a Secrex API endpoint.
+type Request struct {
+	Origin         string
+	Path           string
+	Body           []byte
+	RevokeVerifier string
+}
+
+// Response represents the HTTP status code and body returned by a Secrex endpoint.
+type Response struct {
+	StatusCode int
+	Body       []byte
+}
+
+// Transport executes Secrex HTTPS POST requests.
+type Transport interface {
+	Do(ctx context.Context, req Request) (Response, error)
+}
+
+// Error wraps transport, TLS, timeout, and curl execution failures without exposing sensitive payloads.
+type Error struct {
+	Message  string
+	ExitCode int
+	Err      error
+}
+
+func (e *Error) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "transport error"
+}
+
+func (e *Error) Unwrap() error {
+	return e.Err
+}
+
+// CurlTransport executes Secrex HTTPS requests strictly via the system curl binary.
+type CurlTransport struct {
+	Binary           string
+	ConnectTimeout   time.Duration
+	MaxTime          time.Duration
+	MaxResponseBytes int64
+}
+
+// NewCurlTransport returns a CurlTransport configured with hardened defaults.
+func NewCurlTransport() *CurlTransport {
+	return &CurlTransport{
+		Binary:           "curl",
+		ConnectTimeout:   DefaultConnectTimeout,
+		MaxTime:          DefaultMaxTime,
+		MaxResponseBytes: DefaultMaxResponseBytes,
+	}
+}
+
+func durationSeconds(d, fallback time.Duration) int {
+	if d <= 0 {
+		d = fallback
+	}
+	sec := int(d / time.Second)
+	if sec < 1 {
+		sec = 1
+	}
+	return sec
+}
+
+// BuildCurlArgs validates the request and constructs the exact hardened curl argv slice.
+// Security invariants enforced here:
+//   - args[0] is ALWAYS "-q" (disables .curlrc / implicit curl config).
+//   - Only validated HTTPS origins (default https://secrex.scaletag.top) on port 443.
+//   - Certificate verification remains enabled (never -k/--insecure/--proxy-insecure), minimum TLS 1.2.
+//   - Redirects are strictly disabled (--proto =https, --proto-redir -all, --max-redirs 0, no -L).
+//   - Request body is ALWAYS piped via stdin (--data-binary @-), never placed in argv.
+//   - Origin header matches the validated origin; Content-Type and Accept are application/json.
+func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, string, error) {
+	origin, endpointURL, err := protocol.BuildEndpointURL(req.Origin, req.Path)
+	if err != nil {
+		return nil, "", err
+	}
+	if connectTimeoutSec < 1 {
+		connectTimeoutSec = int(DefaultConnectTimeout / time.Second)
+	}
+	if maxTimeSec < 1 {
+		maxTimeSec = int(DefaultMaxTime / time.Second)
+	}
+	if req.RevokeVerifier != "" {
+		if req.Path != "/api/secrex/" {
+			return nil, "", errors.New("X-Secrex-Revoke-Verifier header is only permitted on secret creation")
+		}
+		if !crypto.IsValidToken32(req.RevokeVerifier) {
+			return nil, "", errors.New("invalid X-Secrex-Revoke-Verifier header value")
+		}
+	}
+
+	args := []string{
+		"-q",
+		"-sS",
+		"--proto", "=https",
+		"--proto-redir", "-all",
+		"--max-redirs", "0",
+		"--tlsv1.2",
+		"--connect-timeout", strconv.Itoa(connectTimeoutSec),
+		"--max-time", strconv.Itoa(maxTimeSec),
+		"-X", "POST",
+		"-H", "Origin: " + origin,
+		"-H", "Content-Type: application/json",
+		"-H", "Accept: application/json",
+		"-H", "Cache-Control: no-store",
+	}
+	if req.RevokeVerifier != "" {
+		args = append(args, "-H", "X-Secrex-Revoke-Verifier: "+req.RevokeVerifier)
+	}
+	args = append(args,
+		"--data-binary", "@-",
+		"-w", "\n%{http_code}",
+		"--",
+		endpointURL,
+	)
+	return args, endpointURL, nil
+}
+
+// ParseCurlResponse splits the body and trailing HTTP status code produced by curl -w "\n%{http_code}".
+func ParseCurlResponse(raw []byte) (Response, error) {
+	idx := bytes.LastIndexByte(raw, '\n')
+	if idx < 0 {
+		return Response{}, ErrMalformedResponse
+	}
+	statusStr := strings.TrimSpace(string(raw[idx+1:]))
+	if len(statusStr) != 3 {
+		return Response{}, ErrMalformedResponse
+	}
+	code, err := strconv.Atoi(statusStr)
+	if err != nil || code < 100 || code > 599 {
+		return Response{}, ErrMalformedResponse
+	}
+	if code >= 300 && code < 400 {
+		return Response{}, fmt.Errorf("%w (HTTP %d)", ErrRedirectBlocked, code)
+	}
+	body := make([]byte, idx)
+	copy(body, raw[:idx])
+	return Response{
+		StatusCode: code,
+		Body:       body,
+	}, nil
+}
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int64
+	exceeded bool
+}
+
+func (lb *limitedBuffer) Write(p []byte) (int, error) {
+	if lb.exceeded {
+		return len(p), nil
+	}
+	rem := lb.limit - int64(lb.buf.Len())
+	if int64(len(p)) > rem {
+		if rem > 0 {
+			_, _ = lb.buf.Write(p[:rem])
+		}
+		lb.exceeded = true
+		return len(p), nil
+	}
+	return lb.buf.Write(p)
+}
+
+func filteredCurlEnv() []string {
+	env := os.Environ()
+	filtered := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, ok := strings.Cut(kv, "=")
+		if ok && strings.EqualFold(key, "CURL_HOME") {
+			continue
+		}
+		filtered = append(filtered, kv)
+	}
+	return filtered
+}
+
+func summarizeCurlExit(code int) string {
+	switch code {
+	case 6:
+		return "DNS resolution failed"
+	case 7:
+		return "failed to connect to Secrex server"
+	case 28:
+		return "request timed out"
+	case 35:
+		return "TLS handshake failed"
+	case 47:
+		return "HTTP redirect blocked"
+	case 51, 60, 77, 83:
+		return "TLS certificate verification failed"
+	default:
+		return fmt.Sprintf("curl failed with exit code %d", code)
+	}
+}
+
+// Do invokes curl directly (without a shell) and pipes the JSON request body via stdin.
+func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
+	binary := t.Binary
+	if binary == "" {
+		binary = "curl"
+	}
+	connectSec := durationSeconds(t.ConnectTimeout, DefaultConnectTimeout)
+	maxSec := durationSeconds(t.MaxTime, DefaultMaxTime)
+	maxResp := t.MaxResponseBytes
+	if maxResp <= 0 {
+		maxResp = DefaultMaxResponseBytes
+	}
+
+	args, _, err := BuildCurlArgs(req, connectSec, maxSec)
+	if err != nil {
+		return Response{}, &Error{Message: err.Error(), Err: err}
+	}
+
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = filteredCurlEnv()
+	cmd.Stdin = bytes.NewReader(req.Body)
+
+	// Allow 16 extra bytes for the trailing "\n%{http_code}" marker.
+	stdoutBuf := &limitedBuffer{limit: maxResp + 16}
+	stderrBuf := &limitedBuffer{limit: maxStderrBytes}
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
+
+	runErr := cmd.Run()
+	if runErr != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
+			return Response{}, &Error{Message: "network request canceled or timed out", Err: ctx.Err()}
+		}
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			code := exitErr.ExitCode()
+			return Response{}, &Error{
+				Message:  "network transport error: " + summarizeCurlExit(code),
+				ExitCode: code,
+				Err:      runErr,
+			}
+		}
+		if errors.Is(runErr, exec.ErrNotFound) {
+			return Response{}, &Error{
+				Message: "required curl binary was not found in PATH",
+				Err:     runErr,
+			}
+		}
+		return Response{}, &Error{
+			Message: "failed to execute curl transport",
+			Err:     runErr,
+		}
+	}
+
+	if stdoutBuf.exceeded {
+		return Response{}, &Error{
+			Message: ErrResponseTooLarge.Error(),
+			Err:     ErrResponseTooLarge,
+		}
+	}
+
+	resp, err := ParseCurlResponse(stdoutBuf.buf.Bytes())
+	if err != nil {
+		return Response{}, &Error{
+			Message: "network transport error: " + err.Error(),
+			Err:     err,
+		}
+	}
+	if int64(len(resp.Body)) > maxResp {
+		return Response{}, &Error{
+			Message: ErrResponseTooLarge.Error(),
+			Err:     ErrResponseTooLarge,
+		}
+	}
+	return resp, nil
+}
+
+var _ io.Writer = (*limitedBuffer)(nil)

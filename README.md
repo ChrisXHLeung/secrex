@@ -1,3 +1,185 @@
 # Secrex
 
-End-to-end encrypted one-time secret sharing service (`Secrex_server`) and Go CLI client (`Secrex_cli`).
+End-to-end encrypted, single-read secret sharing consisting of a pure-API Node.js server (`Secrex_server` in `server/`) and a standalone zero-dependency Go CLI client (`Secrex_cli` in `cli/`).
+
+## Repository Layout
+
+```text
+secrex/
+├── server/                       # Secrex_server (Node.js >= 22, Express 5, SQLCipher SQLite)
+│   ├── package.json
+│   ├── .env.example
+│   └── src/
+│       ├── server.js             # Entrypoint, env validation, periodic cleanup, graceful shutdown
+│       ├── app.js                # Pure-API Express app (JSON-only responses, no HTML/SPA)
+│       ├── secrex.js             # /api/secrex routes, strict input validation, rate limiting
+│       ├── secrex-store.js       # SQLite schema, atomic single-claim, capacity & TTL cleanup
+│       ├── database.js           # SQLCipher database opener backed by DB_ENCRYPTION_KEY
+│       ├── encryption.js         # DB_ENCRYPTION_KEY format validation
+│       └── errors.js             # AppError structured HTTP error type
+├── cli/                          # Secrex_cli (Go 1.22+, stdlib-only, curl HTTPS transport)
+│   ├── go.mod
+│   ├── README.md
+│   ├── cmd/secrex/main.go
+│   └── internal/
+│       ├── cli/                  # Subcommands (send, receive, end, revoke, help) & exit codes
+│       ├── client/               # Secrex v1 API client
+│       ├── crypto/               # HKDF-SHA-256, AES-256-GCM, gzip v2 bundle framing & wipe
+│       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses
+│       ├── protocol/             # HTTPS origin/host/endpoint/share-link validation & types
+│       └── transport/            # Hardened curl HTTPS transport (TLS >= 1.2, no redirects)
+├── LICENSE
+└── README.md
+```
+
+## End-to-End Encryption & Security Boundary
+
+- **Client-side cryptography only**: All encryption, key derivation, compression, and decryption happen exclusively in `Secrex_cli` (`secrex-v1` protocol: HKDF-SHA-256 + AES-256-GCM with length-prefixed AAD binding protocol version, secret ID, and purpose).
+- **Zero-knowledge server**: `Secrex_server` never receives plaintext messages, titles, attachments, share passwords, DEKs, or URL `#fragment` values. It only stores encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers.
+- **Database encryption at rest**: `Secrex_server` encrypts its SQLite database with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY` read solely from the process environment. Missing or malformed keys fail fast at startup without logging key material.
+- **Single-read atomicity**: Claiming a secret uses SQLite `IMMEDIATE` write transactions so concurrent claim attempts result in at most one winning session; all competing or subsequent claims with other sessions are rejected with `404`.
+- **Non-leaking logs**: Startup, cleanup, and error logs never print plaintext, passwords, share URLs, claim/session/revoke credentials, encrypted payloads, or `DB_ENCRYPTION_KEY`.
+- **Pure API**: `Secrex_server` serves no web pages, HTML, SPA fallback, or static assets. Every unknown route or error returns a structured JSON `4xx`/`5xx` response (`application/json`).
+
+---
+
+## `Secrex_server` (`server/`)
+
+### Environment Variables
+
+All secrets must be supplied via environment variables at runtime (never commit `.env` files or real keys):
+
+| Variable | Default | Required | Description |
+| --- | --- | --- | --- |
+| `HOST` | `127.0.0.1` | No | Bind address (`127.0.0.1`, `0.0.0.0`, or `::1`). Defaults to host loopback `127.0.0.1`. In a container, set `HOST=0.0.0.0` and publish host `127.0.0.1:9999` -> container `9999`. |
+| `PORT` | `9999` | No | Listening TCP port (`1`–`65535`). |
+| `PUBLIC_ORIGIN` | `http://127.0.0.1:9999` | Prod: Yes (HTTPS) | Exact expected `Origin` header for `POST /api/*` requests (no trailing slash). When `NODE_ENV=production`, must start with `https://` (e.g. `https://secrex.scaletag.top`). |
+| `DB_ENCRYPTION_KEY` | *(none)* | **Yes** | 64 hexadecimal characters (256-bit SQLCipher key), e.g. generated via `openssl rand -hex 32`. Fails fast if missing, invalid, or mismatched with an existing database. |
+| `DATA_DIR` | `./data` | No | Directory for `secrex.sqlite` (created automatically with mode `0700` when `DB_PATH` is unset). |
+| `DB_PATH` | `${DATA_DIR}/secrex.sqlite` | No | Explicit SQLite database file path (parent directory created automatically with mode `0700`; database file set to `0600`). |
+| `MAX_RECORDS` | `2000` | No | Maximum active encrypted payload rows retained concurrently (`503` when exceeded after sweeping expired rows). |
+| `MAX_TOTAL_BYTES` | `268435456` (256 MiB) | No | Maximum total stored ciphertext bytes across active records (`503` when exceeded after sweeping expired rows). |
+| `CREATE_LIMIT_PER_MINUTE` | `20` | No | Maximum secret creations per 60-second window (`429` with `Retry-After: 60`). |
+| `MAX_PENDING_TTL_MS` | `604800000` (7 days) | No | Maximum unread secret lifetime in milliseconds. |
+| `SESSION_TTL_MS` | `300000` (5 minutes) | No | Maximum active reading session duration after first claim. |
+| `CLEANUP_INTERVAL_MS` | `30000` (30 seconds) | No | Background interval for sweeping expired pending and active records (expired records are also purged on access). |
+| `INSTANCE_ID` | `single` | No | Instance identifier reported by `GET /readyz`. |
+| `APP_REVISION` | `v1` | No | Revision label reported by `GET /readyz`. |
+
+### Container Listening Convention
+
+On a host VM, `Secrex_server` defaults to loopback `127.0.0.1:9999`. When running inside a container behind a host reverse proxy (such as Nginx/Caddy terminating TLS for `https://secrex.scaletag.top`), set:
+
+- Container environment: `HOST=0.0.0.0`, `PORT=9999`, `PUBLIC_ORIGIN=https://secrex.scaletag.top`, `NODE_ENV=production`, `DB_ENCRYPTION_KEY=<64-hex-key>`
+- Host port binding: `127.0.0.1:9999:9999` (loopback-only on the host, never exposed publicly without TLS termination)
+
+### Pure API Reference
+
+All `POST /api/secrex/*` requests require `Origin: <PUBLIC_ORIGIN>` and `Content-Type: application/json`, and return `Cache-Control: no-store, max-age=0`.
+
+| Method & Path | Request | Success | Notes |
+| --- | --- | --- | --- |
+| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, expiresInMinutes? }` + optional header `X-Secrex-Revoke-Verifier` (32-byte base64url) | `201 Created` `{ id, revocable?, expiresAt? }` | `id`: 16 B, `claim`: 32 B, `body`: 17..3,300,000 B, nonces: 12 B, `wrapped`: 48 B (canonical unpadded base64url). `expiresInMinutes` ∈ `{15, 60, 1440, 10080}`. Body JSON limit `4.6 MB`. |
+| `POST /api/secrex/:id/claim` | JSON `{ claim, session }` (32 B each) | `200 OK` `{ body, bodyNonce, wrapped, wrapNonce, expiresAt, remainingMs }` | Atomically locks the secret to `session` on first valid claim, deletes revocation verifier, and rejects all other sessions with `404`. |
+| `POST /api/secrex/:id/end` | JSON `{ session }` (32 B) | `204 No Content` | Destroys payload immediately (`PRAGMA secure_delete=ON`) and marks history `destroyed`. |
+| `POST /api/secrex/:id/revoke` | JSON `{ revoke }` (32 B) | `204 No Content` | Revokes an unopened secret before first claim using the sender's independent revoke secret; rejected with `404` once claimed or expired. |
+| `GET /healthz` | — | `200 OK` `{ status: "ok", version: "1.0.0" }` | Liveness probe. |
+| `GET /readyz` | — | `200 OK` `{ status: "ok", instance, revision }` / `503` | Readiness probe (verifies database open and server not draining). |
+| Any other path/method | — | `404 Not Found` `{ error: "Endpoint not found." }` | Always JSON (`application/json`), never HTML. |
+
+Error responses use structured JSON (`{ "error": "..." }`) with standard status codes: `400` (malformed JSON or invalid fields), `403` (invalid `Origin` or `Content-Type`), `404` (not found/expired/already claimed/wrong credential), `409` (duplicate ID), `413` (payload too large), `429` (rate limited or Argon2 concurrency cap), `503` (storage capacity exceeded or draining).
+
+---
+
+## `Secrex_cli` (`cli/`)
+
+`Secrex_cli` is a standalone Go 1.22+ client with zero third-party Go dependencies (uses the Go standard library only and invokes `curl` directly over HTTPS port `443` with TLS 1.2+, certificate verification enabled, redirects disabled, `-q` first argument, `CURL_HOME` stripped, and request bodies passed via stdin).
+
+- **Default HTTPS endpoint**: `https://secrex.scaletag.top` (override with `--host <your-https-domain>` for self-hosted `Secrex_server` deployments).
+- **Safe secret handling**: Sensitive inputs (message, title, password, share URL with optional `#fragment`, session token, revoke code) are accepted only from local files or stdin (`-`), never as CLI flags or positional arguments. Output files are created atomically with `O_CREATE|O_EXCL|O_WRONLY` (`0600`) and never overwrite existing files or follow symlinks.
+
+### Build
+
+```sh
+cd cli
+go build -o secrex ./cmd/secrex
+```
+
+### Workflow & Fictional File Examples
+
+#### 1. Send a one-time secret (`send`)
+
+```sh
+# Encrypt a fictional secret from stdin and save share URL, password, and revoke record to 0600 files
+printf '%s' 'example-staging-token-placeholder' | \
+  ./secrex send \
+    --message-file - \
+    --expires 1h \
+    --url-out ./example-share.url \
+    --password-out ./example-share.pass \
+    --revoke-out ./example-revoke.json
+
+# Encrypt a fictional note with title and attachments against a custom HTTPS host
+./secrex send \
+  --host secrex.example.com \
+  --title-file ./example-title.txt \
+  --message-file ./example-note.txt \
+  --attach ./example-config.yaml \
+  --expires 15m \
+  --url-out ./example-share.url \
+  --password-out ./example-share.pass \
+  --revoke-out ./example-revoke.json
+```
+
+Supported `--expires` values: `15m` (`15`), `1h` (`60`), `1d` (`1440`), `7d` (`10080`, default).
+
+#### 2. Receive, decrypt, and destroy (`receive`)
+
+```sh
+# Claim, decrypt to 0600 files, save attachments into a 0700 directory, and destroy immediately
+mkdir -m 0700 ./example-received
+./secrex receive \
+  --url-file ./example-share.url \
+  --password-file ./example-share.pass \
+  --title-out ./example-title.out \
+  --out ./example-note.out \
+  --attachments-dir ./example-received \
+  --end
+
+# Or claim and keep the reading session open for up to 5 minutes, saving session state for later 'end'
+./secrex receive \
+  --url-file ./example-share.url \
+  --password-file ./example-share.pass \
+  --stdout \
+  --session-out ./example-session.json
+```
+
+When receiving from a self-hosted server, pass `--host secrex.example.com` to explicitly authorize the non-default HTTPS host.
+
+#### 3. End an active reading session (`end`)
+
+```sh
+./secrex end --session-file ./example-session.json
+
+# Or with a raw session token file and share URL file
+./secrex end --url-file ./example-share.url --session-file ./example-session.tok
+```
+
+#### 4. Revoke an unopened secret (`revoke`)
+
+```sh
+# Using the JSON revoke file produced by send --revoke-out
+./secrex revoke --revoke-file ./example-revoke.json
+
+# Or using a plain <id>.<revokeSecret> file against the default endpoint (https://secrex.scaletag.top)
+./secrex revoke --revoke-file ./example-revoke-code.txt
+```
+
+See [cli/README.md](cli/README.md) for full CLI exit codes and protocol details.
+
+---
+
+## Testing, CI/CD, and Deployment Notice
+
+- **Testing**: All automated tests and runtime verification are owned and executed separately by QA in GitHub Actions CI. This initial source branch intentionally contains no test files.
+- **CI/CD & Deployment**: This repository currently does not include `.github/workflows`, container images, or deployment scripts; those are managed outside this initial code deliverable.
