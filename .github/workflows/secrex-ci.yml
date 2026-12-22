@@ -1,0 +1,73 @@
+name: Secrex Isolated Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.12'
+          cache: false
+      - name: Prepare loopback HTTPS and native build tools
+        run: |
+          set -eu
+          for tool in python3 make g++ curl openssl; do command -v "$tool"; done
+          echo '127.0.0.1 secrex.ci.test mismatch.ci.test' | sudo tee -a /etc/hosts
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+      - name: Verify once
+        run: |
+          set -eu
+          umask 077
+          export TMPDIR
+          TMPDIR=$(mktemp -d)
+          trap 'rm -rf -- "$TMPDIR"' EXIT
+          node tests/secrex-e2e.mjs
+      - name: Publish sanitized checks
+        if: always()
+        run: |
+          echo 'diagnosis_status=skipped reason=branch_workflow_no_secrets openai_api_key_accessed=false openai_calls=0'
+          if [[ ! -s artifacts/secrex-ci-evidence.json || ! -s artifacts/secrex-ci-summary.md ]]; then
+            mkdir -p artifacts
+            node <<'NODE'
+          const fs = require('node:fs');
+          const { GITHUB_SHA, RUNNER_NAME, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+          const meta = {
+            source_sha: '60b7a16333d1f078964b2469b5a1c7b2735b9bcd', actual_sha: GITHUB_SHA,
+            env: { os: process.platform, node: process.version, go: null, runner: RUNNER_NAME,
+              run_id: GITHUB_RUN_ID, run_attempt: GITHUB_RUN_ATTEMPT }
+          };
+          const evidence = { ...meta,
+            checks: [{ ...meta, check: 'infrastructure.report', expected: true, actual: false, status: 'fail' }],
+            counts: { total: 1, passed: 0, failed: 1, skipped: 0 },
+            diagnosis_status: 'skipped', reason: 'branch_workflow_no_secrets',
+            openai_api_key_accessed: false, openai_calls: 0
+          };
+          fs.writeFileSync('artifacts/secrex-ci-evidence.json', JSON.stringify(evidence) + '\n');
+          fs.writeFileSync('artifacts/secrex-ci-summary.md', '# Verification report unavailable\n');
+          NODE
+            failed=1
+          fi
+          cat artifacts/secrex-ci-summary.md artifacts/secrex-ci-evidence.json
+          exit "${failed:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: secrex-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/secrex-ci-evidence.json
+            artifacts/secrex-ci-summary.md
+          if-no-files-found: error
+          retention-days: 7
