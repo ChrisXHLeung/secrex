@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+server/node_modules/
+
+# Runtime data & SQLite databases
+data/
+server/data/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+!server/.env.example
+*.key
+*.pem
+
+# Build artifacts & binaries
+cli/secrex
+cli/secrex.exe
+dist/
+coverage/
+
+# Logs & OS files
+*.log
+*.tgz
+.DS_Store
+Thumbs.db
