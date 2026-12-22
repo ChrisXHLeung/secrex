@@ -60,7 +60,7 @@ The summary ends with a `Secret ID:` line; with `--json`, the same value is in t
 ./secrex send --message-file ./example-note.txt --email-to name@example.com
 ```
 
-- Needs the official server. On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including `receive --attachment`, work with both servers.
+- Needs the official server, which limits [how many emails an account can send](../README.md#send-by-email-optional). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including `receive --attachment`, work with both servers.
 - Accepts one plain address and requires a saved API token for the host. Both are checked before anything is created.
 - The share URL and secret password are encrypted locally into `secrex-share.tar.gz.enc` (max 8 KiB). The server receives only that file and the recipient address, never the attachment password.
 - The attachment password is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
@@ -121,6 +121,7 @@ The attachment password is read from a hidden prompt, or from a file or stdin (`
 ./secrex token delete
 ```
 
+- **Getting a token**: see [Use an API token](../README.md#use-an-api-token-optional).
 - **Guest by default**: without a saved token, `send` creates secrets as a guest.
 - **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send` (including `--email-to`) targets exactly that host. `receive`, `end`, and `revoke` never send a token.
 - **No fallback**: a rejected token (HTTP `401`) exits with `4`, and an unreadable or corrupted token file exits with `6`. Neither is retried as a guest.

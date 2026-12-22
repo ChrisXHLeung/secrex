@@ -88,7 +88,9 @@ secrex revoke --host secrex.example.com --revoke-file revoke.txt
 
 也要告诉接收方加上 `--host`。
 
-Secrex 没有用户账号，能访问你服务器的人都可以在上面创建内容。如果只想自己人用，请用防火墙或 VPN 限制访问。
+自己部署的服务器没有用户账户，能访问你服务器的人都可以在上面创建内容。如果只想自己人用，请用防火墙或 VPN 限制访问。
+
+账户、API token 和邮件发送（`--email-to`）只有官方服务器提供，CLI 的其余功能都可以配合你的服务器使用。
 
 ## 备份
 

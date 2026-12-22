@@ -100,13 +100,22 @@ secrex revoke --revoke-file revoke.txt
 
 ## 5. 使用 API token（可选）
 
-不需要账户或 token 也能使用：没有 token 时，以访客（guest）身份发送。如果你有 Secrex API token（以 `sxt_` 开头），保存一次，之后 `secrex send` 会自动使用。token 只在官方服务器（`secrex.scaletag.top`）上有效：
+没有账户或 token 也能照常发送和接收。这时以访客（guest）身份发送，查不到发送记录，也不能[用邮件发送](#6-用邮件发送可选)。
 
-```sh
-secrex token set
-```
+获取官方服务器的 token：
 
-粘贴 token，按回车。输入时屏幕上不会显示任何内容。如果终端无法隐藏输入，命令会停止；这时把 token 存成文件，运行 `secrex token set < token.txt`，然后删除该文件。
+1. 打开 <https://secrex.scaletag.top>，用邮箱注册。
+2. 打开邮件里的链接，设置密码。链接 24 小时内有效，只能用一次。
+3. 登录后创建 API token。它以 `sxt_` 开头，完整内容只显示一次，请立即复制。
+4. 保存到你的电脑：
+
+   ```sh
+   secrex token set
+   ```
+
+   粘贴 token，按回车。输入时屏幕上不会显示任何内容。如果终端无法隐藏输入，命令会停止；这时把 token 存成文件，运行 `secrex token set < token.txt`，然后删除该文件。
+
+之后 `secrex send` 会自动使用这个 token。查看或删除：
 
 ```sh
 secrex token status   # 查看本机是否已保存 token
@@ -121,9 +130,11 @@ secrex token delete   # 从本机删除 token，恢复访客发送
 
 ## 6. 用邮件发送（可选）
 
-Secrex 可以把链接和密码放进加密附件，替你发邮件。需要先保存 [API token](#5-使用-api-token可选)，并使用官方服务器。
+Secrex 可以把链接和密码放进加密附件，替你发邮件。需要先保存 [API token](#5-使用-api-token可选)。
 
-token 和邮件发送（`--email-to`）需要官方服务器。其余功能，包括用 `receive --attachment` 打开附件，[开源服务端](docs/SELF_HOSTING.zh-CN.md)都支持。
+每个账户每 24 小时最多发 10 封邮件，发送失败或无法确认的也计入。不带邮件的发送不受此限。
+
+账户、API token 和邮件功能需要官方服务器。其余功能，包括用 `receive --attachment` 打开附件，[自己部署的服务器](docs/SELF_HOSTING.zh-CN.md)都支持。
 
 **发件人**
 
@@ -170,6 +181,7 @@ token 和邮件发送（`--email-to`）需要官方服务器。其余功能，�
 | `the attachment password is wrong or the file is damaged` | 附件密码有误或附件已损坏。向发件人核对密码，或从邮件重新保存附件。密信没有被消耗。 |
 | `this server does not support sending email` | 密信已创建，但只有官方服务器能发送邮件。请自己通过两个不同的渠道发送链接和密码。 |
 | `the email was not sent` | 密信已创建，但邮件没有发出。请自己通过两个不同的渠道发送链接和密码。 |
+| `the email limit has been reached` | 密信已创建，但邮件没有发出。上限见[用邮件发送](#6-用邮件发送可选)。请自己发送链接和密码，或稍后再试。 |
 | `could not be confirmed whether the email was sent` | 邮件可能已经发出。请先问收件人有没有收到，再决定是否重发。 |
 | 网络错误 | 检查网络，并确认已安装 `curl`。 |
 | 浏览器打开链接显示错误 | 正常现象，请用 `secrex receive` 读取。 |

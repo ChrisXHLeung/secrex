@@ -102,13 +102,22 @@ secrex revoke --revoke-file revoke.txt
 
 ### Use an API token (optional)
 
-You do not need an account or a token: without one, your secrets are sent as a guest. If you have a Secrex API token (it starts with `sxt_`), save it once and `secrex send` will use it. Tokens work only with the official server (`secrex.scaletag.top`):
+You can send and read secrets without an account or a token. Your secrets are then sent as a guest: you cannot see a record of what you sent, and you cannot [send by email](#send-by-email-optional).
 
-```sh
-secrex token set
-```
+To get a token for the official server:
 
-Paste the token and press Enter. Nothing appears while you type. If your terminal cannot hide the input, the command stops; save the token in a file, run `secrex token set < token.txt`, then delete the file.
+1. Sign up with your email address at <https://secrex.scaletag.top>.
+2. Open the link in the email you receive and set a password. The link works once and expires after 24 hours.
+3. Log in and create an API token. It starts with `sxt_` and is shown in full only once, so copy it right away.
+4. Save it on your computer:
+
+   ```sh
+   secrex token set
+   ```
+
+   Paste the token and press Enter. Nothing appears while you type. If your terminal cannot hide the input, the command stops; save the token in a file, run `secrex token set < token.txt`, then delete the file.
+
+From then on, `secrex send` uses the token. To check or remove it:
 
 ```sh
 secrex token status   # is a token saved on this computer?
@@ -123,9 +132,11 @@ secrex token delete   # delete it from this computer and go back to sending as a
 
 ### Send by email (optional)
 
-Secrex can email the link and password for you in an encrypted attachment. You need a saved [API token](#use-an-api-token-optional) and the official server.
+Secrex can email the link and password for you in an encrypted attachment. You need a saved [API token](#use-an-api-token-optional).
 
-API tokens and `--email-to` need the official server. Everything else, including opening an attachment with `receive --attachment`, also works with the [open-source server](docs/SELF_HOSTING.md).
+Each account can send up to 10 emails every 24 hours. Emails that fail or cannot be confirmed count too. Sending without email does not count toward this limit.
+
+Accounts, API tokens, and email need the official server. Everything else, including opening an attachment with `receive --attachment`, also works with a [server you host yourself](docs/SELF_HOSTING.md).
 
 **Sender**
 
@@ -172,6 +183,7 @@ A wrong attachment password does not use up the secret, so you can try again. On
 | `the attachment password is wrong or the file is damaged` | Check the password with the sender, or save the attachment from the email again. The secret has not been used up. |
 | `this server does not support sending email` | The secret was created, but only the official server can send email. Share the URL and password yourself through two different channels. |
 | `the email was not sent` | The secret was created. Share the URL and password yourself through two different channels. |
+| `the email limit has been reached` | The secret was created, but the email was not sent. See the limit in [Send by email](#send-by-email-optional). Share the URL and password yourself, or try again later. |
 | `could not be confirmed whether the email was sent` | The email may already have been sent. Ask the recipient before sending it again. |
 | Network error | Check your connection and that `curl` is installed. |
 | The link shows an error in a browser | Expected. Use `secrex receive`. |

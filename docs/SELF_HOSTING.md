@@ -90,6 +90,8 @@ Tell your recipients to use `--host` too.
 
 Anyone who can reach your server can create secrets on it. There are no user accounts. To keep it private, restrict access with a firewall or VPN.
 
+Accounts, API tokens, and sending by email (`--email-to`) are available only on the official server. Every other CLI feature works with yours.
+
 ## Back up
 
 Stop the server while copying, so the database is consistent:
