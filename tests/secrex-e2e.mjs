@@ -145,6 +145,19 @@ function api(path, body) {
   });
 }
 
+async function installScript() {
+  const expected = read('server/src/install.sh');
+  const request = https.get(`${origin}/cli/install.sh`, { ca: read(ca), agent: false });
+  const [response] = await once(request, 'response');
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  const body = Buffer.concat(chunks);
+  check('GET /cli/install.sh',
+    { http_status: 200, content_type: 'text/plain; charset=utf-8', bytes: expected.length, identical: true },
+    { http_status: response.statusCode, content_type: response.headers['content-type'] ?? null,
+      bytes: body.length, identical: body.equals(expected) });
+}
+
 async function start(name, database, options = {}) {
   stage = name;
   dbPath = join(tmp, `${database}.sqlite`);
@@ -355,6 +368,7 @@ async function run() {
   file('title', `标题 ${token()}`);
   file('sample.bin', Buffer.concat([Buffer.from(token()), randomBytes(4096)]));
   await start('primary', 'main');
+  await group('install.route', installScript);
   await group('bundle', lifecycle);
   await group('unclaimed', async () => {
     await send('pending');
