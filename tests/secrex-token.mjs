@@ -811,10 +811,10 @@ async function emailNotSent() {
   const unconfirmed = cause => [
     [`Email:       unconfirmed (it may or may not have been sent to ${recipient})`, ...passwordLines],
     'error: the secret was created, but it could not be confirmed whether the email was sent: '
-      + `${cause}; ask the recipient before sending it again\n`];
+      + `${cause}; it may already have been sent, so check with the recipient before sending it again\n`];
   const server = (code, text) => `server error (HTTP ${code}): ${text}`;
   for (const [name, reply, [emailLines, stderr]] of [
-    ['202', [202, { status: 'unconfirmed' }], unconfirmed(server(202, 'the mail service did not confirm the message'))],
+    ['202', [202, { status: 'unconfirmed' }], unconfirmed('the mail service did not confirm the message')],
     ['400', [400, { error: 'invalid_request' }],
       notSent(server(400, 'the server rejected the email address or attachment'))],
     ['401', [401, { error: 'invalid_token' }], notSent(server(401, 'the saved API token is invalid or has been revoked'))],
@@ -828,7 +828,7 @@ async function emailNotSent() {
       notSent(server(503, 'the mail service did not accept the message'))],
     ['503 email_unavailable', [503, { error: 'email_unavailable' }],
       notSent(server(503, 'email is not set up on this server'))],
-    ['500', [500, { error: 'mock failure' }], unconfirmed(server(500, 'unexpected server response'))],
+    ['500', [500, { error: 'mock failure' }], unconfirmed('unexpected server response (HTTP 500)')],
     ['307 redirect', [307, {}], notSent('network transport error: HTTP redirects are forbidden (HTTP 307)')],
     ['connection dropped', 'drop', unconfirmed('network transport error: curl failed with exit code <n>')],
   ]) {
@@ -848,7 +848,7 @@ async function emailNotSent() {
   check('503 email_failed, --json', {
     exit_code: 7, requests: createdAndEmailed(503),
     fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['password', '<secret>'],
-      ['revokeCode', '<id>.<secret>'], ['email', 'failed'], ['attachmentPassword', '<attachment password>']],
+      ['revokeCode', '<id>.<secret>'], ['email', 'failed']],
   }, { ...sent(result), fields: Object.entries(JSON.parse(normalize(result.stdout))) }, result);
 
   // The values shown after a failed email are the real ones.
