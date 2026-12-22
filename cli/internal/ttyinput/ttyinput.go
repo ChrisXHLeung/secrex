@@ -10,9 +10,14 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 )
 
-const maxLineBytes = 4096
+const (
+	maxLineBytes = 4096
+	// interruptGrace is how long an empty read waits for the interrupt that may have caused it.
+	interruptGrace = 200 * time.Millisecond
+)
 
 var (
 	// ErrNoHiddenInput indicates terminal echo could not be disabled, so nothing was read.
@@ -35,58 +40,82 @@ func ReadHidden(in *os.File, out io.Writer, prompt string) ([]byte, error) {
 	// Catch interrupts before touching the terminal so that echo is always restored.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigs)
 
 	restore, err := disableEcho(in)
 	if err != nil {
+		signal.Stop(sigs)
 		return nil, ErrNoHiddenInput
 	}
-	defer restore()
-
 	if _, err := io.WriteString(out, prompt); err != nil {
+		restore()
+		signal.Stop(sigs)
 		return nil, err
 	}
-	// The user's Enter is not echoed either.
-	defer func() { _, _ = io.WriteString(out, "\n") }()
 
 	type result struct {
-		line []byte
-		err  error
+		line     []byte
+		complete bool
+		err      error
 	}
 	done := make(chan result, 1)
 	go func() {
-		line, err := readLine(in)
-		done <- result{line, err}
+		line, complete, err := readLine(in)
+		done <- result{line, complete, err}
 	}()
+	var r result
+	canceled := false
 	select {
 	case <-sigs:
-		return nil, ErrCanceled
-	case r := <-done:
+		canceled = true
+	case r = <-done:
+	}
+	restore()
+	// The user's Enter is not echoed either.
+	_, _ = io.WriteString(out, "\n")
+
+	if r.complete || len(r.line) > 0 {
+		signal.Stop(sigs)
 		return r.line, r.err
 	}
+	// On a Windows console, Ctrl+C ends the read with an empty result that looks like end of input,
+	// and the interrupt itself is delivered separately, possibly later. Give it time to arrive. The
+	// signals also stay caught from here on: without any input the caller fails with its own message
+	// and exit code, and a late interrupt must not kill the process before that.
+	if !canceled {
+		select {
+		case <-sigs:
+			canceled = true
+		case <-time.After(interruptGrace):
+		}
+	}
+	if canceled {
+		return nil, ErrCanceled
+	}
+	return nil, r.err
 }
 
-func readLine(r io.Reader) ([]byte, error) {
-	line := make([]byte, 0, maxLineBytes)
+// readLine reads up to a newline or the end of input. complete reports whether a newline was read.
+func readLine(r io.Reader) (line []byte, complete bool, err error) {
+	line = make([]byte, 0, maxLineBytes)
 	buf := make([]byte, 1)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
 			if buf[0] == '\n' {
-				return line, nil
+				return line, true, nil
 			}
 			if len(line) == maxLineBytes {
 				clear(line)
-				return nil, ErrLineTooLong
+				return nil, false, ErrLineTooLong
 			}
 			line = append(line, buf[0])
 		}
 		if err == io.EOF {
-			return line, nil
+			return line, false, nil
 		}
 		if err != nil {
 			clear(line)
-			return nil, err
+			return nil, false, err
 		}
 	}
 }
