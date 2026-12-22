@@ -1,6 +1,6 @@
 """Run a command in a real terminal (Unix pty or Windows ConPTY) and type into it.
 
-Usage: tty.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, send}]}.
+Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, send}]}.
 Each step waits for text on the screen or for a file to exist, then types `send`.
 The result file receives {exit_code, echo_before, echo_after, screen}. Nothing is printed,
 because the screen may contain a leaked token; the caller checks it.

@@ -142,7 +142,7 @@ jobs:
         run: |
           set -eu
           # The default host is included so that these tests can never reach the real server.
-          entry='127.0.0.1 secrex.ci.test other.ci.test third.ci.test secrex.scaletag.top'
+          entry='127.0.0.1 secrex.ci.test other.ci.test third.ci.test untrusted.ci.test secrex.scaletag.top'
           if [[ "$RUNNER_OS" == Windows ]]; then
             printf '\r\n%s\r\n' "$entry" >>/c/Windows/System32/drivers/etc/hosts
             echo 'pywinpty==3.1.2 --hash=sha256:d968dc4300b497f048318387781ed9931dc0038815f25b4f642a1749448769cb' >"$RUNNER_TEMP/requirements.txt"

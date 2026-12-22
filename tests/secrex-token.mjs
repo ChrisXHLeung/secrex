@@ -8,6 +8,7 @@ import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync as read, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import { delimiter, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -19,9 +20,10 @@ const root = mkdtempSync(join(process.env.RUNNER_TEMP, 'secrex-token-'));
 const work = join(root, 'work');
 const bin = join(root, `secrex${exe}`);
 const recorder = join(root, 'recorder');
-const ca = join(root, 'site.pem');
+const ca = join(root, 'ca.pem');
 const defaultHost = 'secrex.scaletag.top';
-const [A, B, C] = ['secrex.ci.test', 'other.ci.test', 'third.ci.test'];
+const crlPort = 18080;
+const [A, B, C, untrusted] = ['secrex.ci.test', 'other.ci.test', 'third.ci.test', 'untrusted.ci.test'];
 mkdirSync(work);
 
 const newToken = () => `sxt_${randomBytes(32).toString('base64url')}`;
@@ -80,12 +82,13 @@ function describeTemp(body) {
   }));
 }
 
+// The labels leave out the word Bearer, because the runner masks whatever follows it in the log.
 function authLabel(header) {
   if (header === undefined) return 'none';
-  if (header === `Bearer ${tokenA}`) return 'Bearer <token A>';
-  if (header === `Bearer ${tokenB}`) return 'Bearer <token B>';
-  if (header === `Bearer ${unknownToken}`) return 'Bearer <unknown token>';
-  if (header === `Bearer ${revokedToken}`) return 'Bearer <revoked token>';
+  if (header === `Bearer ${tokenA}`) return 'token A';
+  if (header === `Bearer ${tokenB}`) return 'token B';
+  if (header === `Bearer ${unknownToken}`) return 'unknown token';
+  if (header === `Bearer ${revokedToken}`) return 'revoked token';
   return 'unexpected value';
 }
 
@@ -142,12 +145,12 @@ function makeHome(name) {
   const config = windows ? join(dir, 'AppData', 'Roaming') : join(dir, '.config');
   mkdirSync(tmp, { recursive: true });
   if (windows) mkdirSync(config, { recursive: true });
-  const env = { PATH: process.env.PATH, CURL_CA_BUNDLE: ca, NO_PROXY: '*' };
+  const env = { PATH: process.env.PATH, NO_PROXY: '*' };
   if (windows) {
     const { SystemRoot, PATHEXT, ComSpec } = process.env;
     Object.assign(env, { SystemRoot, PATHEXT, ComSpec, USERPROFILE: dir, APPDATA: config, TEMP: tmp, TMP: tmp });
   } else {
-    Object.assign(env, { HOME: dir, TMPDIR: tmp });
+    Object.assign(env, { HOME: dir, TMPDIR: tmp, CURL_CA_BUNDLE: ca });
   }
   return { env, tmp, tokens: join(config, 'secrex', 'tokens') };
 }
@@ -197,6 +200,30 @@ function findCurl() {
   throw Error('curl not found');
 }
 
+// The curl in Git for Windows uses the Windows certificate store and requires a revocation list.
+function certificates() {
+  const ssl = (...args) => execFileSync('openssl', args, { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
+  const write = (name, data) => writeFileSync(join(root, name), data);
+  const selfSigned = (name, subject) => ssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', `/CN=${subject}`, '-addext', `subjectAltName=DNS:${subject}`, '-keyout', `${name}.key`, '-out', `${name}.pem`);
+  selfSigned('ca', 'secrex-ci-ca.test');
+  selfSigned('untrusted', untrusted);
+  ssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${A}`, '-keyout', 'site.key', '-out', 'site.csr');
+  write('site.ext', [`subjectAltName=${[A, B, C, defaultHost].map(host => `DNS:${host}`).join(',')}`,
+    'extendedKeyUsage=serverAuth', `crlDistributionPoints=URI:http://${A}:${crlPort}/ca.crl`, ''].join('\n'));
+  ssl('x509', '-req', '-in', 'site.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '1',
+    '-extfile', 'site.ext', '-out', 'site.pem');
+  write('index.txt', '');
+  write('crlnumber', '01\n');
+  write('ca.cnf', ['[ca]', 'default_ca=main', '[main]', 'database=index.txt', 'crlnumber=crlnumber', 'default_md=sha256',
+    'default_crl_days=1', ''].join('\n'));
+  ssl('ca', '-gencrl', '-config', 'ca.cnf', '-keyfile', 'ca.key', '-cert', 'ca.pem', '-out', 'crl.pem');
+  ssl('crl', '-in', 'crl.pem', '-outform', 'DER', '-out', 'ca.crl');
+  if (windows) {
+    execFileSync(join(process.env.SystemRoot, 'System32', 'certutil.exe'), ['-addstore', '-f', 'Root', ca], { stdio: 'inherit' });
+  }
+}
+
 async function setup() {
   const goBuild = (out, target, cwd) => execFileSync('go',
     ['build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w', '-o', out, target],
@@ -204,11 +231,7 @@ async function setup() {
   goBuild(bin, './cmd/secrex', 'cli');
   mkdirSync(recorder);
   goBuild(join(recorder, `curl${exe}`), resolve('tests/curl-recorder.go'), root);
-  for (const [name, hosts] of [['site', [A, B, C, defaultHost]], ['untrusted', ['untrusted.ci.test']]]) {
-    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', `/CN=${hosts[0]}`,
-      '-addext', `subjectAltName=${hosts.map(host => `DNS:${host}`).join(',')}`,
-      '-keyout', `${name}.key`, '-out', `${name}.pem`], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
-  }
+  certificates();
   writeFileSync(join(work, 'message'), '密信 message\r\n');
 
   console.log(`platform: ${process.platform} ${process.arch}; node ${process.version}`);
@@ -217,14 +240,28 @@ async function setup() {
   console.log(`commit: ${execFileSync('git', ['rev-parse', 'HEAD'])}`);
 
   // Guard: without these hosts entries the tests would contact the real default server.
-  for (const host of [A, B, C, defaultHost]) {
+  for (const host of [A, B, C, untrusted, defaultHost]) {
     const addresses = (await dns.lookup(host, { all: true })).map(entry => entry.address);
     check(`${host} resolves to loopback`, ['127.0.0.1'], addresses);
     if (!isDeepStrictEqual(addresses, ['127.0.0.1'])) throw Error('Hosts are not isolated');
   }
-  const server = https.createServer({ key: read(join(root, 'site.key')), cert: read(ca) }, handle);
+  const server = https.createServer({ key: read(join(root, 'site.key')), cert: read(join(root, 'site.pem')) }, handle);
+  server.addContext(untrusted, { key: read(join(root, 'untrusted.key')), cert: read(join(root, 'untrusted.pem')) });
   server.listen(443, '127.0.0.1');
   await once(server, 'listening');
+  const crl = read(join(root, 'ca.crl'));
+  const crlServer = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'application/pkix-crl' }).end(crl));
+  crlServer.listen(crlPort, '127.0.0.1');
+  await once(crlServer, 'listening');
+
+  // Without this, a broken test certificate would look like a CLI failure.
+  const probe = spawn(findCurl(), ['-q', '-sS', '--max-time', '30', `https://${A}/`], { env: makeHome('probe').env });
+  const stderr = [];
+  probe.stderr.on('data', chunk => stderr.push(chunk));
+  const [code] = await once(probe, 'close');
+  check('curl trusts the mock server', { exit_code: 0, stderr: '' },
+    { exit_code: code, stderr: Buffer.concat(stderr).toString() });
+  if (code !== 0) throw Error('The mock server is not usable');
 }
 
 // ---- Checks ----
@@ -279,7 +316,7 @@ async function tokenInput() {
   }
 }
 
-// Runs the CLI in a real terminal and types into it. See tty.py.
+// Runs the CLI in a real terminal and types into it. See terminal.py.
 async function terminal(home, args, steps, env = {}) {
   requests.length = 0;
   watchedTmp = home.tmp;
@@ -288,7 +325,7 @@ async function terminal(home, args, steps, env = {}) {
   for (const path of [arrived, result, `${result}.inner`]) rmSync(path, { force: true });
   writeFileSync(spec, JSON.stringify({ argv: [bin, ...args], env: { ...home.env, ...env }, cwd: work, steps, result }),
     { mode: 0o600 });
-  const child = spawn(process.env.PYTHON, ['tests/tty.py', spec], { timeout: 100_000 });
+  const child = spawn(process.env.PYTHON, ['tests/terminal.py', spec], { timeout: 100_000 });
   const log = [];
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => log.push(chunk));
   await once(child, 'close');
@@ -457,15 +494,15 @@ const created = (host, auth) => ({ exit_code: 0, requests: [['create', host, aut
 async function hostBinding() {
   const home = await homeWith('hosts', tokenA, A);
   let result = await send(home, A);
-  check('same host has the token', created(A, 'Bearer <token A>'), sent(result), result);
+  check('same host has the token', created(A, 'token A'), sent(result), result);
   result = await send(home, B);
   check('other host has no token', created(B, 'none'), sent(result), result);
 
   await setToken(home, tokenB, B.toUpperCase());
   result = await send(home, B);
-  check('saved for upper-case host, sent to lower-case host', created(B, 'Bearer <token B>'), sent(result), result);
+  check('saved for upper-case host, sent to lower-case host', created(B, 'token B'), sent(result), result);
   result = await send(home, A.toUpperCase());
-  check('saved for lower-case host, sent to upper-case host', created(A, 'Bearer <token A>'), sent(result), result);
+  check('saved for lower-case host, sent to upper-case host', created(A, 'token A'), sent(result), result);
   result = await send(home, C);
   check('third host still has no token', created(C, 'none'), sent(result), result);
 
@@ -473,11 +510,11 @@ async function hostBinding() {
   result = await send(home, A);
   check('after deleting A, A is guest', created(A, 'none'), sent(result), result);
   result = await send(home, B);
-  check('after deleting A, B keeps its token', created(B, 'Bearer <token B>'), sent(result), result);
+  check('after deleting A, B keeps its token', created(B, 'token B'), sent(result), result);
 
   const main = await homeWith('default-host', tokenA, null);
   result = await send(main, null);
-  check('default host has its token', created(defaultHost, 'Bearer <token A>'), sent(result), result);
+  check('default host has its token', created(defaultHost, 'token A'), sent(result), result);
   result = await send(main, A);
   check('default host token is not sent to --host', created(A, 'none'), sent(result), result);
 }
@@ -506,7 +543,7 @@ async function sendWithToken() {
   const names = ['one.bin', 'two.bin', 'three.bin'];
   for (const name of names) writeFileSync(join(work, name), randomBytes(1024 * 1024));
   const result = await send(home, A, [...outputs('big'), ...names.flatMap(name => ['--attach', name])], recording(home));
-  check('request header', created(A, 'Bearer <token A>'), sent(result), result);
+  check('request header', created(A, 'token A'), sent(result), result);
   check('temporary body during and after success', { during: inFlightBody, after: [] },
     { during: requests[0]?.temp, after: readdirSync(home.tmp) });
   check('body is close to the limit', { over_4_MB: true }, { over_4_MB: requests[0]?.bytes > 4_000_000 });
@@ -563,8 +600,8 @@ async function rejectedToken() {
     + `created; save a valid token with 'secrex token set --host ${A}', or send as a guest after 'secrex token delete `
     + `--host ${A}'\n`;
   for (const [name, token, label] of [
-    ['send.invalid_token', unknownToken, 'Bearer <unknown token>'],
-    ['send.revoked_token', revokedToken, 'Bearer <revoked token>'],
+    ['send.invalid_token', unknownToken, 'unknown token'],
+    ['send.revoked_token', revokedToken, 'revoked token'],
   ]) {
     const home = await homeWith(name, token);
     const result = await send(home, A, outputs(name));
@@ -584,7 +621,8 @@ async function temporaryBody() {
   check('server error', { exit_code: 4, during: inFlightBody, after: [] },
     { exit_code: result.exit_code, during: requests[0]?.temp, after: readdirSync(home.tmp) }, result);
   mode = 'normal';
-  result = await send(home, A, [], { env: { CURL_CA_BUNDLE: join(root, 'untrusted.pem') } });
+  await setToken(home, tokenA, untrusted);
+  result = await send(home, untrusted);
   check('untrusted certificate', { exit_code: 3, requests: 0, after: [] },
     { exit_code: result.exit_code, requests: requests.length, after: readdirSync(home.tmp) }, result);
 
@@ -602,7 +640,7 @@ async function chineseProfile() {
   const home = await homeWith('测试用户', tokenA);
   const result = await send(home, A, ['--attach', 'message']);
   check('profile path with Chinese characters',
-    { ...created(A, 'Bearer <token A>'), during: inFlightBody, after: [] },
+    { ...created(A, 'token A'), during: inFlightBody, after: [] },
     { ...sent(result), during: requests[0]?.temp, after: readdirSync(home.tmp) }, result);
 }
 
@@ -610,7 +648,8 @@ async function sendOutput() {
   const home = await homeWith('output', tokenA);
   // Only values matching what the server received are replaced by labels.
   const normalize = text => {
-    const [id, { expiresAt }] = [...shares].at(-1);
+    const [id, { expiresAt } = {}] = [...shares].at(-1) ?? [];
+    if (!id) return text;
     return text.replaceAll(`https://${A}/secrex/${id}`, '<url>').replaceAll(id, '<id>')
       .replaceAll(new Date(expiresAt).toISOString().replace(/\.\d+Z$/, 'Z'), '<expiry>')
       .replaceAll(String(expiresAt), '"<expiry ms>"').replace(/(?<![\w-])[\w-]{43}(?![\w-])/g, '<secret>');
