@@ -172,7 +172,7 @@ A wrong attachment password does not use up the secret, so you can try again. On
 | `the attachment password is wrong or the file is damaged` | Check the password with the sender, or save the attachment from the email again. The secret has not been used up. |
 | `this server does not support sending email` | The secret was created, but only the official server can send email. Share the URL and password yourself through two different channels. |
 | `the email was not sent` | The secret was created. Share the URL and password yourself through two different channels. |
-| `could not be confirmed whether the email was sent` | Ask the recipient whether the email arrived. |
+| `could not be confirmed whether the email was sent` | The email may already have been sent. Ask the recipient before sending it again. |
 | Network error | Check your connection and that `curl` is installed. |
 | The link shows an error in a browser | Expected. Use `secrex receive`. |
 

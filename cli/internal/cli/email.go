@@ -126,7 +126,7 @@ func (a *App) emailShare(ctx context.Context, res client.SendResult, to, apiToke
 func failedEmail(status client.EmailStatus, attachmentPassword string, cause error) emailOutcome {
 	msg := fmt.Sprintf("the secret was created, but the email was not sent: %v; share the URL and password yourself through two different channels", cause)
 	if status == client.EmailUnconfirmed {
-		msg = fmt.Sprintf("the secret was created, but it could not be confirmed whether the email was sent: %v; ask the recipient before sending it again", cause)
+		msg = fmt.Sprintf("the secret was created, but it could not be confirmed whether the email was sent: %v; it may already have been sent, so check with the recipient before sending it again", cause)
 	}
 	return emailOutcome{
 		status:             status,

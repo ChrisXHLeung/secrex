@@ -374,7 +374,7 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 			Revocable  bool   `json:"revocable"`
 			Password   string `json:"password,omitempty"`
 			RevokeCode string `json:"revokeCode,omitempty"`
-			// Both fields are present only with --email-to.
+			// Present only with --email-to; the attachment password only if the email may have been sent.
 			Email              *client.EmailStatus `json:"email,omitempty"`
 			AttachmentPassword *string             `json:"attachmentPassword,omitempty"`
 		}{
@@ -393,7 +393,9 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 		if emailTo != "" {
 			outcome = a.emailShare(ctx, res, emailTo, apiToken, saveErr)
 			outObj.Email = &outcome.status
-			outObj.AttachmentPassword = &outcome.attachmentPassword
+			if outcome.status != client.EmailFailed {
+				outObj.AttachmentPassword = &outcome.attachmentPassword
+			}
 		}
 		enc := json.NewEncoder(a.stdout())
 		enc.SetEscapeHTML(false)

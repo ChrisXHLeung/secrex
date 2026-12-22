@@ -170,7 +170,7 @@ token 和邮件发送（`--email-to`）需要官方服务器。其余功能，�
 | `the attachment password is wrong or the file is damaged` | 附件密码有误或附件已损坏。向发件人核对密码，或从邮件重新保存附件。密信没有被消耗。 |
 | `this server does not support sending email` | 密信已创建，但只有官方服务器能发送邮件。请自己通过两个不同的渠道发送链接和密码。 |
 | `the email was not sent` | 密信已创建，但邮件没有发出。请自己通过两个不同的渠道发送链接和密码。 |
-| `could not be confirmed whether the email was sent` | 无法确认邮件是否发出。请先问收件人有没有收到。 |
+| `could not be confirmed whether the email was sent` | 邮件可能已经发出。请先问收件人有没有收到，再决定是否重发。 |
 | 网络错误 | 检查网络，并确认已安装 `curl`。 |
 | 浏览器打开链接显示错误 | 正常现象，请用 `secrex receive` 读取。 |
 

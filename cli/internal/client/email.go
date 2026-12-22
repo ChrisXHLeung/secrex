@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
@@ -77,13 +78,14 @@ func classifyEmailResponse(resp transport.Response) (EmailStatus, error) {
 	case resp.StatusCode == 200:
 		return EmailSent, nil
 	case resp.StatusCode == 202:
-		return fail(EmailUnconfirmed, "the mail service did not confirm the message")
+		// Not a server error: the message may well have been sent.
+		return EmailUnconfirmed, errors.New("the mail service did not confirm the message")
 	case resp.StatusCode == 503 && code == "email_failed":
 		return fail(EmailFailed, "the mail service did not accept the message")
 	case resp.StatusCode == 503 && code == "email_unavailable":
 		return fail(EmailFailed, "email is not set up on this server")
 	case resp.StatusCode >= 500:
-		return fail(EmailUnconfirmed, "unexpected server response")
+		return EmailUnconfirmed, fmt.Errorf("unexpected server response (HTTP %d)", resp.StatusCode)
 	case resp.StatusCode == 400:
 		return fail(EmailFailed, "the server rejected the email address or attachment")
 	case resp.StatusCode == 401:
