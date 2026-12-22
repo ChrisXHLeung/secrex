@@ -1,4 +1,4 @@
-// CI checks for the CLI API token and --email-to, run against a mock server on loopback (Linux and Windows).
+// CI checks for the CLI API token, --email-to and saving with receive, run against a mock server on loopback (Linux and Windows).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -10,10 +10,10 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { decrypt, encrypt, entry, fileName, newPassword, passwordBytes, readTarGz, tarGz } from './attachment.mjs';
+import { decrypt, encrypt, entry, fileName, newPassword, passwordBytes, readTarGz, sealSecret, tarGz } from './attachment.mjs';
 
 if (process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
 const windows = process.platform === 'win32';
@@ -97,9 +97,23 @@ function authLabel(header) {
   return 'unexpected value';
 }
 
+// Shares placed by the receive checks behave like the real server and can change files at a chosen moment.
+function strictShare(share, action, body) {
+  const { session } = JSON.parse(body);
+  if (share.ended || (share.session && share.session !== session)) return false;
+  share.session = session;
+  const hook = action === 'claim' ? 'onClaim' : 'onEnd';
+  share[hook]?.();
+  share[hook] = undefined;
+  share.ended = action === 'end';
+  return true;
+}
+
 function answer(action, id, auth, body) {
   if (action === 'email') return emailReply;
   if (action !== 'create') {
+    const share = shares.get(id);
+    if (share?.strict && !strictShare(share, action, body)) return [404, { error: 'unavailable' }];
     if (action === 'claim') {
       const { payload, expiresAt } = shares.get(id);
       const { body: data, bodyNonce, wrapped, wrapNonce } = payload;
@@ -166,12 +180,13 @@ function makeHome(name) {
   return { env, tmp, tokens: join(config, 'secrex', 'tokens') };
 }
 
-async function run(home, args, { input = '', env = {} } = {}) {
+async function run(home, args, { input = '', env = {}, cwd = work, closeStdout = false } = {}) {
   requests.length = 0;
   watchedTmp = home.tmp;
-  const child = spawn(bin, args, { cwd: work, env: { ...home.env, ...env }, timeout: 90_000 });
+  const child = spawn(bin, args, { cwd, env: { ...home.env, ...env }, timeout: 90_000 });
   const out = { stdout: [], stderr: [] };
   for (const name of ['stdout', 'stderr']) child[name].on('data', chunk => out[name].push(chunk));
+  if (closeStdout) child.stdout.destroy();
   child.stdin.on('error', () => {}); // the CLI may exit before reading its input
   child.stdin.end(input);
   const [code, signal] = await once(child, 'close');
@@ -1001,6 +1016,339 @@ async function unsavedOutput() {
   }, { ...sent(result), stdout: lines(result.stdout) }, result);
 }
 
+// ---- Where receive saves things ----
+let cases = 0;
+
+// Puts a secret on the mock server and gives it an empty folder of its own to be received in.
+// These shares are strict: like the real server, they accept only the first session, until it ends.
+function place(secret) {
+  const { id, password, payload } = sealSecret(secret);
+  const share = { payload, expiresAt: Date.now() + 300_000, strict: true };
+  shares.set(id, share);
+  const dir = join(root, 'cases', String(++cases));
+  const cwd = join(dir, 'cwd');
+  const inputs = join(root, 'cases', `${cases}-inputs`);
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(inputs);
+  const url = `https://${A}/secrex/${id}`;
+  const filePassword = newPassword();
+  const write = (name, data) => {
+    writeFileSync(join(inputs, name), data);
+    return join(inputs, name);
+  };
+  return {
+    share, dir, cwd,
+    link: ['--url-file', write('url', url), '--password-file', write('pw', password)],
+    attachment: ['--attachment',
+      write('share.enc', encrypt(tarGz(entry(fileName, `Secrex share v1\nURL: ${url}\nPassword: ${password}\n`)), filePassword)),
+      '--attachment-password-file', write('attachment.pw', filePassword)],
+  };
+}
+
+const receiveIn = (home, item, args, { from = 'link', ...options } = {}) =>
+  run(home, ['receive', ...at(A), ...item[from], ...args], { cwd: item.cwd, ...options });
+
+// What a file or automatic folder should look like. Windows has no permission bits to check.
+const f = (content, mode = '600') => (windows ? content : `${mode} ${content}`);
+const folder = windows ? 'folder' : '700 folder';
+const autoFolder = 'cwd/secrex-<n>/';
+
+// Everything below dir, except folders that the test itself made.
+function tree(dir, share) {
+  const found = {};
+  for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    const path = join(item.parentPath, item.name);
+    const key = relative(dir, path).split(sep).join('/').replace(/secrex-\d+/, 'secrex-<n>');
+    if (item.isSymbolicLink()) {
+      found[key] = 'link';
+      continue;
+    }
+    const mode = (statSync(path).mode & 0o777).toString(8);
+    if (item.isDirectory()) {
+      if (key.endsWith('secrex-<n>')) found[`${key}/`] = windows ? 'folder' : `${mode} folder`;
+      continue;
+    }
+    let content = read(path, 'utf8');
+    if (content.includes('"session"')) content = JSON.parse(content).session === share.session ? '<session>' : '<other session>';
+    found[key] = f(content, mode);
+  }
+  return found;
+}
+
+// Stops new files and folders from being created in dir.
+function lock(dir) {
+  if (!windows) return chmodSync(dir, 0o555);
+  return execFileSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), [dir, '/deny', '*S-1-1-0:(WD,AD)'],
+    { stdio: 'ignore' });
+}
+
+function messages(result, item, home) {
+  let text = normalize(result.stderr).replaceAll(item.cwd, '<cwd>').replaceAll(home.tmp, '<tmp>');
+  if (windows) text = text.replaceAll('\\', '/');
+  return text.replace(/secrex-\d+/g, 'secrex-<n>').replace(/NOT SAVED: .+/g, 'NOT SAVED: <reason>').split('\n');
+}
+
+const claimed = [['claim', A, 'none', 200]];
+const claimedAndEnded = [...claimed, ['end', A, 'none', 204]];
+const auto = '<cwd>/secrex-<n>';
+const folderNotice = `Secrex created the folder ${auto} for you. Delete it when you no longer need it.`;
+const bodyText = '正文 body\n';
+const full = { title: 'The title', text: bodyText, files: [['report.txt', 'first'], ['notes.txt', 'second']] };
+const summary = (files, end) => `Decrypted secret (text: ${Buffer.byteLength(bodyText)} bytes, attachments: ${files}, `
+  + `saved: ${files}). ${end ? 'Reading session ended and destroyed.' : 'Session expires at <expiry>.'}`;
+
+async function automaticFolder() {
+  const home = makeHome('automatic');
+  for (const from of ['link', 'attachment']) {
+    const item = place(full);
+    const result = await receiveIn(home, item, ['--stdout'], { from });
+    check(`only --stdout, from ${from}`, {
+      exit_code: 0, requests: claimed, stdout: bodyText,
+      stderr: [`Title: saved to ${auto}/secrex-title.txt`, `File "report.txt": saved to ${auto}/report.txt`,
+        `File "notes.txt": saved to ${auto}/notes.txt`, folderNotice, summary(2, false), ''],
+      files: { [autoFolder]: folder, [`${autoFolder}secrex-title.txt`]: f('The title'),
+        [`${autoFolder}report.txt`]: f('first'), [`${autoFolder}notes.txt`]: f('second') },
+    }, { ...sent(result), stdout: result.stdout, stderr: messages(result, item, home), files: tree(item.dir) }, result);
+  }
+
+  for (const from of ['link', 'attachment']) {
+    const item = place(full);
+    let atEnd;
+    item.share.onEnd = () => { atEnd = tree(item.dir); };
+    const result = await receiveIn(home, item, ['--out', 'text.txt', '--end'], { from });
+    const files = { 'cwd/text.txt': f(bodyText), [autoFolder]: folder, [`${autoFolder}secrex-title.txt`]: f('The title'),
+      [`${autoFolder}report.txt`]: f('first'), [`${autoFolder}notes.txt`]: f('second') };
+    check(`--end is sent once, after saving, from ${from}`, { exit_code: 0, requests: claimedAndEnded, when_ended: files, files },
+      { ...sent(result), when_ended: atEnd, files: tree(item.dir) }, result);
+  }
+
+  const { title, files } = full;
+  for (const [name, secret, args, stdout, expected] of [
+    ['only text, --stdout', { text: bodyText }, ['--stdout'], bodyText, {}],
+    ['only text, --attachments-dir', { text: bodyText }, ['--attachments-dir', 'files'], '',
+      { [autoFolder]: folder, [`${autoFolder}secrex-text.txt`]: f(bodyText) }],
+    ['only --attachments-dir', { ...full, title: '' }, ['--attachments-dir', 'files'], '',
+      { [autoFolder]: folder, [`${autoFolder}secrex-text.txt`]: f(bodyText), 'cwd/files/report.txt': f('first'),
+        'cwd/files/notes.txt': f('second') }],
+    ['only --title-out', { title, text: bodyText }, ['--title-out', 'title.txt'], '',
+      { [autoFolder]: folder, [`${autoFolder}secrex-text.txt`]: f(bodyText), 'cwd/title.txt': f(title) }],
+    ['every destination given', full, ['--stdout', '--title-out', 'title.txt', '--attachments-dir', 'files'], bodyText,
+      { 'cwd/title.txt': f(title), 'cwd/files/report.txt': f('first'), 'cwd/files/notes.txt': f('second') }],
+    ['only files, --stdout', { files }, ['--stdout'], '',
+      { [autoFolder]: folder, [`${autoFolder}report.txt`]: f('first'), [`${autoFolder}notes.txt`]: f('second') }],
+  ]) {
+    const item = place(secret);
+    mkdirSync(join(item.cwd, 'files'));
+    const result = await receiveIn(home, item, args);
+    const announced = autoFolder in expected;
+    check(name, { exit_code: 0, requests: claimed, stdout, folder_announced: announced, files: expected }, {
+      ...sent(result), stdout: result.stdout, folder_announced: messages(result, item, home).includes(folderNotice),
+      files: tree(item.dir),
+    }, result);
+  }
+}
+
+async function takenNames() {
+  const home = makeHome('taken');
+  const target = join(root, 'cases-link-target');
+  writeFileSync(target, 'target');
+  const original = (item, name) => writeFileSync(join(item.cwd, 'files', name), 'original', { mode: 0o644 });
+  const saveFiles = ['--stdout', '--attachments-dir', 'files'];
+  for (const [name, secret, args, prepare, renamed, expected] of [
+    ['name taken in the folder and within the secret', { files: [['report.pdf', '1'], ['report.pdf', '2'], ['.env', '3']] },
+      saveFiles, item => ['report.pdf', '.env'].forEach(file => original(item, file)), 3, {
+        'cwd/files/report.pdf': f('original', '644'), 'cwd/files/report (2).pdf': f('1'), 'cwd/files/report (3).pdf': f('2'),
+        'cwd/files/.env': f('original', '644'), 'cwd/files/.env (2)': f('3') }],
+    ['names differing only in case', { files: [['Readme.txt', '1'], ['README.txt', '2']] }, saveFiles, () => {}, windows ? 1 : 0,
+      { 'cwd/files/Readme.txt': f('1'), [windows ? 'cwd/files/README (2).txt' : 'cwd/files/README.txt']: f('2') }],
+    ['name taken by a symlink', { files: [['report.pdf', '1']] }, saveFiles,
+      item => symlinkSync(target, join(item.cwd, 'files', 'report.pdf'), 'file'), 1,
+      { 'cwd/files/report.pdf': 'link', 'cwd/files/report (2).pdf': f('1') }],
+    ['files named like the text and title', { ...full, files: [['secrex-title.txt', '1'], ['secrex-text.txt', '2']] },
+      ['--session-out', 'session.json'], () => {}, 2, {
+        'cwd/session.json': f('<session>'), [autoFolder]: folder, [`${autoFolder}secrex-text.txt`]: f(bodyText),
+        [`${autoFolder}secrex-title.txt`]: f('The title'), [`${autoFolder}secrex-title (2).txt`]: f('1'),
+        [`${autoFolder}secrex-text (2).txt`]: f('2') }],
+  ]) {
+    const item = place(secret);
+    mkdirSync(join(item.cwd, 'files'));
+    prepare(item);
+    const result = await receiveIn(home, item, args);
+    check(name, { exit_code: 0, requests: claimed, renamed, link_target: 'target', files: expected }, {
+      ...sent(result), renamed: result.stderr.split(' (renamed): saved to ').length - 1, link_target: read(target, 'utf8'),
+      files: tree(item.dir, item.share),
+    }, result);
+  }
+}
+
+async function dangerousNames() {
+  const home = makeHome('dangerous');
+  for (const [name, names, saved] of [
+    ['device name, colon, path traversal', ['CON.txt', 'a:b.txt', '../../x'], ['_CON.txt', 'a_b.txt', '.._.._x']],
+    ['backslashes and absolute paths', ['..\\..\\y', 'C:\\z.txt', '/etc/passwd'], ['.._.._y', 'C__z.txt', '_etc_passwd']],
+    ['trailing dots and spaces, control and direction characters', ['name.txt. . ', 'a\u0001b\u0085c\n.txt', 'x\u202efdp.exe'],
+      ['name.txt', 'a_b_c_.txt', 'x_fdp.exe']],
+    ['empty, only dots, too long', ['', '..', `${'long '.repeat(60)}.txt`], ['file', 'file (2)', `${'long '.repeat(35)}l.txt`]],
+    ['device name without extension, too many bytes, wildcards', ['nul', `${'密'.repeat(100)}.txt`, 'what?*<>|".txt'],
+      ['_nul', `${'密'.repeat(83)}.txt`, 'what______.txt']],
+  ]) {
+    const item = place({ files: names.map((file, i) => [file, `content ${i}`]) });
+    mkdirSync(join(item.cwd, 'files'));
+    const result = await receiveIn(home, item, ['--stdout', '--attachments-dir', 'files']);
+    check(name, {
+      exit_code: 0, requests: claimed, control_characters_shown: false,
+      files: Object.fromEntries(saved.map((file, i) => [`cwd/files/${file}`, f(`content ${i}`)])),
+    }, {
+      ...sent(result), control_characters_shown: /[\0-\x09\x0b-\x1f\x7f-\x9f\u202e]/.test(result.stderr), files: tree(item.dir),
+    }, result);
+  }
+}
+
+async function refusedBeforeClaiming() {
+  const home = makeHome('refused');
+  const locked = item => {
+    mkdirSync(join(item.cwd, 'locked'));
+    lock(join(item.cwd, 'locked'));
+  };
+  const taken = item => writeFileSync(join(item.cwd, 'taken.txt'), 'original', { mode: 0o644 });
+  const cannotSave = /^error: cannot save files in the current folder: /;
+  const cannotWrite = /^error: cannot write output file /;
+  const cannotUse = /^error: cannot (use|write to) --attachments-dir: /;
+  for (const [name, args, prepare, message, { exit_code = 6, files = {}, from = 'link' } = {}] of [
+    ['current folder not writable', ['--stdout'], item => lock(item.cwd), cannotSave],
+    ['current folder not writable, from attachment', ['--stdout'], item => lock(item.cwd), cannotSave, { from: 'attachment' }],
+    ['--attachments-dir missing', ['--stdout', '--attachments-dir', 'missing'], () => {}, cannotUse],
+    ['--attachments-dir not writable', ['--stdout', '--attachments-dir', 'locked'], locked, cannotUse],
+    ['--attachments-dir is a symlink', ['--stdout', '--attachments-dir', 'link'],
+      item => symlinkSync(root, join(item.cwd, 'link'), 'dir'), cannotUse, { files: { 'cwd/link': 'link' } }],
+    ['--out exists', ['--out', 'taken.txt'], taken, /^error: /, { files: { 'cwd/taken.txt': f('original', '644') } }],
+    ['--out parent not writable', ['--out', join('locked', 'text.txt')], locked, cannotWrite],
+    ['same path twice', ['--out', 'same.txt', '--title-out', 'same.txt'], () => {},
+      /^error: output file flags must specify distinct destination paths/, { exit_code: 2 }],
+    ['same file through a symlink', ['--out', join('real', 'sub', 'a.txt'), '--title-out', join('link', 'sub', 'a.txt')], item => {
+      mkdirSync(join(item.cwd, 'real', 'sub'), { recursive: true });
+      symlinkSync(join(item.cwd, 'real'), join(item.cwd, 'link'), 'dir');
+    }, cannotWrite, { files: { 'cwd/link': 'link' } }],
+  ]) {
+    const item = place(full);
+    prepare(item);
+    const result = await receiveIn(home, item, args, { from });
+    check(name, { exit_code, requests: [], stdout: '', message: true, files },
+      { ...sent(result), stdout: result.stdout, message: message.test(result.stderr), files: tree(item.dir) }, result);
+  }
+
+  let item = place(full);
+  const elsewhere = join(item.dir, 'elsewhere');
+  mkdirSync(elsewhere);
+  lock(item.cwd);
+  let result = await receiveIn(home, item, ['--stdout', '--title-out', join(elsewhere, 'title.txt'), '--attachments-dir', elsewhere]);
+  check('current folder not writable but not needed', {
+    exit_code: 0, requests: claimed,
+    files: { 'elsewhere/title.txt': f('The title'), 'elsewhere/report.txt': f('first'), 'elsewhere/notes.txt': f('second') },
+  }, { ...sent(result), files: tree(item.dir) }, result);
+
+  item = place(full);
+  writeFileSync(item.attachment[3], newPassword());
+  result = await receiveIn(home, item, ['--stdout'], { from: 'attachment' });
+  check('wrong attachment password creates no folder', { exit_code: 5, requests: [], stdout: '', files: {} },
+    { ...sent(result), stdout: result.stdout, files: tree(item.dir) }, result);
+}
+
+const again = path => 'error: part of the secret could not be saved, as listed above. It was not destroyed on the server. '
+  + 'Until <expiry> you can receive it again: use the same link or attachment and password, add --session-file with the path '
+  + `${path}, and choose output paths that do not exist yet`;
+
+// Follows the printed instructions from another folder. The mock accepts only the original session.
+async function receiveAgain(name, home, item, result) {
+  const session = /with the path (.+), and choose/.exec(result.stderr)?.[1];
+  if (!session) throw Error('No session file was reported');
+  const cwd = join(item.dir, 'again');
+  mkdirSync(cwd);
+  const retry = await receiveIn(home, item, ['--session-file', resolve(item.cwd, session), '--stdout', '--end'], { cwd });
+  check(`${name}: receiving again`, {
+    exit_code: 0, requests: claimedAndEnded, stdout: bodyText,
+    files: { 'secrex-<n>/': folder, 'secrex-<n>/secrex-title.txt': f('The title'), 'secrex-<n>/report.txt': f('first') },
+  }, { ...sent(retry), stdout: retry.stdout, files: tree(cwd) }, retry);
+}
+
+async function partlySaved() {
+  const secret = { ...full, files: [['report.txt', 'first']] };
+  const savedFile = `File "report.txt": saved to ${auto}/report.txt`;
+  const report = (result, item, home) =>
+    ({ ...sent(result), stdout: result.stdout, stderr: messages(result, item, home), files: tree(item.dir, item.share) });
+  const failure = { exit_code: 6, requests: claimed };
+
+  let name = '--out is taken after the check';
+  let home = makeHome('partly-out');
+  let item = place(secret);
+  item.share.onClaim = () => writeFileSync(join(item.cwd, 'text.txt'), 'other', { mode: 0o644 });
+  let result = await receiveIn(home, item, ['--out', 'text.txt', '--title-out', 'title.txt', '--end'], { from: 'attachment' });
+  check(name, {
+    ...failure, stdout: '',
+    stderr: [savedFile, folderNotice, 'Title: saved to title.txt', 'Text: NOT SAVED: <reason>', again(`${auto}/secrex-session.json`), ''],
+    files: { 'cwd/text.txt': f('other', '644'), 'cwd/title.txt': f('The title'), [autoFolder]: folder,
+      [`${autoFolder}report.txt`]: f('first'), [`${autoFolder}secrex-session.json`]: f('<session>') },
+  }, report(result, item, home), result);
+  await receiveAgain(name, home, item, result);
+
+  item = place(secret);
+  mkdirSync(join(item.cwd, 'files'));
+  item.share.onClaim = () => rmSync(join(item.cwd, 'files'), { recursive: true });
+  result = await receiveIn(home, item, ['--stdout', '--attachments-dir', 'files', '--end']);
+  check('--attachments-dir disappears after the check', {
+    ...failure, stdout: bodyText,
+    stderr: [`Title: saved to ${auto}/secrex-title.txt`, folderNotice, 'Text: written to stdout',
+      'File "report.txt": NOT SAVED: <reason>', again(`${auto}/secrex-session.json`), ''],
+    files: { [autoFolder]: folder, [`${autoFolder}secrex-title.txt`]: f('The title'),
+      [`${autoFolder}secrex-session.json`]: f('<session>') },
+  }, report(result, item, home), result);
+
+  item = place(secret);
+  item.share.onClaim = () => writeFileSync(join(item.cwd, 'text.txt'), 'other', { mode: 0o644 });
+  result = await receiveIn(home, item, ['--out', 'text.txt', '--session-out', 'mine.json', '--end']);
+  check('the --session-out file is offered', {
+    ...failure, stdout: '',
+    stderr: [`Title: saved to ${auto}/secrex-title.txt`, savedFile, folderNotice, 'Session file: saved to mine.json',
+      'Text: NOT SAVED: <reason>', again('mine.json'), ''],
+    files: { 'cwd/text.txt': f('other', '644'), 'cwd/mine.json': f('<session>'), [autoFolder]: folder,
+      [`${autoFolder}secrex-title.txt`]: f('The title'), [`${autoFolder}report.txt`]: f('first') },
+  }, report(result, item, home), result);
+
+  const nothingSaved = ['Text: written to stdout', 'Title: NOT SAVED: <reason>', 'File "report.txt": NOT SAVED: <reason>'];
+  name = 'current folder becomes unwritable';
+  item = place(secret);
+  item.share.onClaim = () => lock(item.cwd);
+  result = await receiveIn(home, item, ['--stdout', '--end']);
+  check(name, {
+    ...failure, stdout: bodyText, stderr: [...nothingSaved, again('<tmp>/secrex-<n>/secrex-session.json'), ''], files: {},
+    temporary: { 'secrex-<n>/': folder, 'secrex-<n>/secrex-session.json': f('<session>') },
+  }, { ...report(result, item, home), temporary: tree(home.tmp, item.share) }, result);
+  await receiveAgain(name, home, item, result);
+
+  home = makeHome('partly-nothing');
+  item = place(secret);
+  item.share.onClaim = () => [item.cwd, home.tmp].forEach(lock);
+  result = await receiveIn(home, item, ['--stdout', '--end']);
+  check('the session cannot be saved either', {
+    ...failure, stdout: bodyText, files: {}, temporary: {},
+    stderr: [...nothingSaved, 'error: part of the secret could not be saved, as listed above. The reading session could not be saved '
+      + 'either, so the secret cannot be received again. Keep what was saved, and ask the sender to send the rest again', ''],
+  }, { ...report(result, item, home), temporary: tree(home.tmp, item.share) }, result);
+
+  name = 'stdout closed by the reader';
+  home = makeHome('partly-stdout');
+  item = place(secret);
+  result = await receiveIn(home, item, ['--stdout', '--end'], { closeStdout: true });
+  check(name, {
+    ...failure, stdout: '',
+    stderr: [`Title: saved to ${auto}/secrex-title.txt`, savedFile, folderNotice, 'Text: NOT SAVED: <reason>',
+      again(`${auto}/secrex-session.json`), ''],
+    files: { [autoFolder]: folder, [`${autoFolder}secrex-title.txt`]: f('The title'), [`${autoFolder}report.txt`]: f('first'),
+      [`${autoFolder}secrex-session.json`]: f('<session>') },
+  }, report(result, item, home), result);
+  await receiveAgain(name, home, item, result);
+}
+
 function docs() {
   for (const [file, patterns] of [
     ['README.md', { guest: /sent as a guest/, host: /sent only to the host it was saved for/, password: /never needs your account password/ }],
@@ -1038,9 +1386,14 @@ if (ready) {
   await group('E4 receive --attachment', receiveAttachment);
   await group('E5 unsafe attachment contents', unsafeAttachments);
   if (!windows) await group('E6 output file cannot be saved', unsavedOutput);
+  await group('R1 automatic folder', automaticFolder);
+  await group('R2 taken names', takenNames);
+  await group('R3 dangerous names', dangerousNames);
+  await group('R4 refused before claiming', refusedBeforeClaiming);
+  await group('R5 partly saved', partlySaved);
   if (!windows) await group('C4 user guides', docs);
 }
-console.log('\nNOT VERIFIED here: macOS at run time; a real Git Bash (mintty) window; a real email service'
+console.log('\nNOT VERIFIED here: macOS at run time, including its case-insensitive file names; a real Git Bash (mintty) window; a real email service'
   + (windows ? '; refusing input when a Windows console cannot hide it; a real Windows account with a Chinese name '
     + '(only its paths are simulated); the curl.exe shipped in System32.' : '.'));
 console.log(JSON.stringify({ total: passed + failed, passed, failed }));

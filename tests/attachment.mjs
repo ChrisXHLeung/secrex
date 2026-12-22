@@ -70,3 +70,32 @@ export function readTarGz(archive) {
   }
   return entries;
 }
+
+const base64url = data => Buffer.from(data).toString('base64url');
+function gcm(key, plaintext, id, purpose) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.concat(['secrex-v1', id, purpose].flatMap(part => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(part.length);
+    return [length, Buffer.from(part)];
+  })));
+  return [base64url(Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()])), base64url(nonce)];
+}
+
+// Encrypts a secret like a sender, but keeps file names that the CLI itself would never send.
+export function sealSecret({ title = '', text = '', files = [] }) {
+  const contents = files.map(([, data]) => Buffer.from(data));
+  const header = Buffer.from(JSON.stringify({
+    v: 2, title, text, files: files.map(([name], i) => ({ name, type: 'text/plain', size: contents[i].length })),
+  }));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(header.length);
+  const bundle = Buffer.concat([Buffer.from('005358460201fffe', 'hex'), gzipSync(Buffer.concat([length, header, ...contents]))]);
+  const [idBytes, passwordKey, dataKey] = [randomBytes(16), randomBytes(32), randomBytes(32)];
+  const id = base64url(idBytes);
+  const wrapKey = Buffer.from(hkdfSync('sha256', passwordKey, idBytes, 'secrex-v1-wrap', 32));
+  const [body, bodyNonce] = gcm(dataKey, bundle, id, 'body');
+  const [wrapped, wrapNonce] = gcm(wrapKey, dataKey, id, 'wrap');
+  return { id, password: base64url(passwordKey), payload: { body, bodyNonce, wrapped, wrapNonce } };
+}
