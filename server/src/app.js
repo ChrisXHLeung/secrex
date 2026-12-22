@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
 import express from "express";
 import { AppError } from "./errors.js";
 import { createSecrexRouter } from "./secrex.js";
+
+const installScript = readFileSync(new URL("./install.sh", import.meta.url), "utf8");
 
 export function createApp(
   store,
@@ -57,6 +60,10 @@ export function createApp(
     } catch {
       res.status(503).json({ status: "unavailable" });
     }
+  });
+
+  app.get("/cli/install.sh", (_req, res) => {
+    res.set("Content-Type", "text/plain; charset=utf-8").send(installScript);
   });
 
   app.use("/api/secrex", createSecrexRouter(store, { createLimit }));

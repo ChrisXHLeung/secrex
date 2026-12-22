@@ -11,7 +11,8 @@ secrex/
 │   ├── .env.example
 │   └── src/
 │       ├── server.js             # Entrypoint, env validation, periodic cleanup, graceful shutdown
-│       ├── app.js                # Pure-API Express app (JSON-only responses, no HTML/SPA)
+│       ├── app.js                # Pure-API Express app (JSON responses plus the CLI install script, no HTML/SPA)
+│       ├── install.sh            # CLI installer served at GET /cli/install.sh
 │       ├── secrex.js             # /api/secrex routes, strict input validation, rate limiting
 │       ├── secrex-store.js       # SQLite schema, atomic single-claim, capacity & TTL cleanup
 │       ├── database.js           # SQLCipher database opener backed by DB_ENCRYPTION_KEY
@@ -39,7 +40,7 @@ secrex/
 - **Database encryption at rest**: `Secrex_server` encrypts its SQLite database with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY` read solely from the process environment. Missing or malformed keys fail fast at startup without logging key material.
 - **Single-read atomicity**: Claiming a secret uses SQLite `IMMEDIATE` write transactions so concurrent claim attempts result in at most one winning session; all competing or subsequent claims with other sessions are rejected with `404`.
 - **Non-leaking logs**: Startup, cleanup, and error logs never print plaintext, passwords, share URLs, claim/session/revoke credentials, encrypted payloads, or `DB_ENCRYPTION_KEY`.
-- **Pure API**: `Secrex_server` serves no web pages, HTML, SPA fallback, or static assets. Every unknown route or error returns a structured JSON `4xx`/`5xx` response (`application/json`).
+- **Pure API**: `Secrex_server` serves no web pages, HTML, SPA fallback, or static assets; its only plain-text endpoint is the CLI installer at `GET /cli/install.sh`. Every unknown route or error returns a structured JSON `4xx`/`5xx` response (`application/json`).
 
 ---
 
@@ -85,6 +86,7 @@ All `POST /api/secrex/*` requests require `Origin: <PUBLIC_ORIGIN>` and `Content
 | `POST /api/secrex/:id/revoke` | JSON `{ revoke }` (32 B) | `204 No Content` | Revokes an unopened secret before first claim using the sender's independent revoke secret; rejected with `404` once claimed or expired. |
 | `GET /healthz` | — | `200 OK` `{ status: "ok", version: "1.0.0" }` | Liveness probe. |
 | `GET /readyz` | — | `200 OK` `{ status: "ok", instance, revision }` / `503` | Readiness probe (verifies database open and server not draining). |
+| `GET /cli/install.sh` | — | `200 OK` `text/plain; charset=utf-8` | CLI install script (see [Install](#install)). |
 | Any other path/method | — | `404 Not Found` `{ error: "Endpoint not found." }` | Always JSON (`application/json`), never HTML. |
 
 Error responses use structured JSON (`{ "error": "..." }`) with standard status codes: `400` (malformed JSON or invalid fields), `403` (invalid `Origin` or `Content-Type`), `404` (not found/expired/already claimed/wrong credential), `409` (duplicate ID), `413` (payload too large), `429` (rate limited or Argon2 concurrency cap), `503` (storage capacity exceeded or draining).
@@ -97,6 +99,16 @@ Error responses use structured JSON (`{ "error": "..." }`) with standard status 
 
 - **Default HTTPS endpoint**: `https://secrex.scaletag.top` (override with `--host <your-https-domain>` for self-hosted `Secrex_server` deployments).
 - **Safe secret handling**: Sensitive inputs (message, title, password, share URL with optional `#fragment`, session token, revoke code) are accepted only from local files or stdin (`-`), never as CLI flags or positional arguments. Output files are created atomically with `O_CREATE|O_EXCL|O_WRONLY` (`0600`) and never overwrite existing files or follow symlinks.
+
+### Install
+
+```sh
+curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
+```
+
+Supported platforms: Linux x64 (including WSL), macOS arm64, and Windows x64. **On Windows, run the command in Git Bash or WSL**, not in PowerShell or Command Prompt.
+
+The script downloads a pinned GitHub Release over HTTPS, verifies its SHA-256 before extracting it, and installs to `~/.local/bin` without `sudo`. If that directory is not on your `PATH`, the script prints the command to add it. Run the install command again to update.
 
 ### Build
 

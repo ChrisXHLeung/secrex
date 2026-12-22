@@ -5,6 +5,18 @@ Standalone, zero-dependency Go 1.22+ CLI client for `Secrex_server` (`secrex-v1`
 - **Default HTTPS endpoint**: `https://secrex.scaletag.top`
 - **Custom HTTPS servers**: Override with `--host <hostname>` (strictly HTTPS port `443`, valid DNS hostname; HTTP, non-443 ports, IP literals, `localhost`, userinfo, redirects, and arbitrary paths are rejected).
 
+## Install
+
+```sh
+curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
+```
+
+Supported platforms: Linux x64 (including WSL), macOS arm64, and Windows x64. **On Windows, run the command in Git Bash or WSL**, not in PowerShell or Command Prompt.
+
+The script downloads a pinned GitHub Release over HTTPS, verifies its SHA-256 before extracting it, and installs to `~/.local/bin` without `sudo`. If that directory is not on your `PATH`, the script prints the command to add it. Run the install command again to update.
+
+The installed command is `secrex`; the examples below use `./secrex` for a local build.
+
 ## Requirements & Build
 
 - **Go 1.22+** (standard library only — zero third-party dependencies, no `go.sum`)
