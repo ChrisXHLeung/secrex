@@ -62,7 +62,8 @@ jobs:
     if: ${{ success() && needs.validate-evidence.outputs.eligible == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions: {}
+    permissions:
+      contents: read
     steps:
       - name: Checkout trusted diagnosis scripts from main
         uses: actions/checkout@v4
