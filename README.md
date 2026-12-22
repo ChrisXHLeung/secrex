@@ -1,5 +1,119 @@
 # Secrex
 
+**[中文使用指南](README.zh-CN.md)**
+
+Send a password, note, or small file that can be read only once. It is encrypted on your computer, and the server never sees the contents.
+
+## User Guide
+
+The sender and the recipient both need the Secrex CLI. Share links do not open in a browser.
+
+### Install
+
+```sh
+curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
+```
+
+| System | Where to run it |
+| --- | --- |
+| Windows x64 | **Git Bash** ([download](https://git-scm.com/downloads/win)) or WSL, not PowerShell or Command Prompt |
+| Linux x64 | Terminal |
+| macOS arm64 | Terminal (not yet tested) |
+
+If the installer says `~/.local/bin` is not on your `PATH`, copy and run the command it prints. Then check that it works:
+
+```sh
+secrex --help
+```
+
+Run the install command again to update. No `sudo` is needed, and the download is checked before it is installed.
+
+### Send a secret
+
+1. Put the text in a file. Run this, paste the text, press Enter, then press Ctrl+D:
+
+   ```sh
+   cat > note.txt
+   ```
+
+2. Encrypt and send it:
+
+   ```sh
+   secrex send --message-file note.txt --expires 1h
+   ```
+
+   Secrex prints:
+
+   ```text
+   Share URL:   https://secrex.scaletag.top/secrex/...
+   Expires at:  ...
+   Password:    ...
+   Revoke code: ...
+   ```
+
+3. Send the **Share URL** and the **Password** to the recipient through two different channels, such as email and chat. Keep the **Revoke code** to yourself.
+4. Delete the original: `rm note.txt`
+
+`--expires` accepts `15m`, `1h`, `1d`, or `7d` (the default).
+
+To send files, add `--attach` once per file, up to 3 files of 1 MiB each:
+
+```sh
+secrex send --message-file note.txt --attach report.pdf --attach photo.png
+```
+
+### Read a secret
+
+1. Save the link you received. Run this, paste the link, press Enter, then press Ctrl+D:
+
+   ```sh
+   cat > url.txt
+   ```
+
+   Save the password the same way:
+
+   ```sh
+   cat > pass.txt
+   ```
+
+2. Show the text, save any attached files to the `received` folder, and destroy the secret on the server:
+
+   ```sh
+   mkdir -p received
+   secrex receive --url-file url.txt --password-file pass.txt --stdout --attachments-dir received --end
+   ```
+
+**You can read it only once.** Save the text before closing the terminal. Keep `--attachments-dir` in the command: without it, attached files are destroyed unsaved. To save the text to a file, replace `--stdout` with `--out message.txt`, using a file name that does not exist yet.
+
+### Cancel a secret
+
+This works only if nobody has opened it. Save your revoke code. Run this, paste the code, press Enter, then press Ctrl+D:
+
+```sh
+cat > revoke.txt
+```
+
+Then revoke the secret:
+
+```sh
+secrex revoke --revoke-file revoke.txt
+```
+
+### Troubleshooting
+
+| Problem | What to do |
+| --- | --- |
+| `secrex: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"`, or run the install command again and follow its `PATH` instructions. |
+| `secret is unavailable, expired, already claimed, or credential is incorrect` | The secret has expired, was already read, or was revoked, or the link or password is wrong. Check both, or ask the sender for a new one. |
+| Network error | Check your connection and that `curl` is installed. |
+| The link shows an error in a browser | Expected. Use `secrex receive`. |
+
+Run `secrex send --help` or `secrex receive --help` for every option. To uninstall, delete `~/.local/bin/secrex` (`secrex.exe` on Windows).
+
+---
+
+# Developer Documentation
+
 End-to-end encrypted, single-read secret sharing consisting of a pure-API Node.js server (`Secrex_server` in `server/`) and a standalone zero-dependency Go CLI client (`Secrex_cli` in `cli/`).
 
 ## Repository Layout
@@ -100,16 +214,6 @@ Error responses use structured JSON (`{ "error": "..." }`) with standard status 
 - **Default HTTPS endpoint**: `https://secrex.scaletag.top` (override with `--host <your-https-domain>` for self-hosted `Secrex_server` deployments).
 - **Safe secret handling**: Sensitive inputs (message, title, password, share URL with optional `#fragment`, session token, revoke code) are accepted only from local files or stdin (`-`), never as CLI flags or positional arguments. Output files are created atomically with `O_CREATE|O_EXCL|O_WRONLY` (`0600`) and never overwrite existing files or follow symlinks.
 
-### Install
-
-```sh
-curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
-```
-
-Supported platforms: Linux x64 (including WSL), macOS arm64, and Windows x64. **On Windows, run the command in Git Bash or WSL**, not in PowerShell or Command Prompt.
-
-The script downloads a pinned GitHub Release over HTTPS, verifies its SHA-256 before extracting it, and installs to `~/.local/bin` without `sudo`. If that directory is not on your `PATH`, the script prints the command to add it. Run the install command again to update.
-
 ### Build
 
 ```sh
@@ -117,81 +221,11 @@ cd cli
 go build -o secrex ./cmd/secrex
 ```
 
-### Workflow & Fictional File Examples
-
-#### 1. Send a one-time secret (`send`)
-
-```sh
-# Encrypt a fictional secret from stdin and save share URL, password, and revoke record to 0600 files
-printf '%s' 'example-staging-token-placeholder' | \
-  ./secrex send \
-    --message-file - \
-    --expires 1h \
-    --url-out ./example-share.url \
-    --password-out ./example-share.pass \
-    --revoke-out ./example-revoke.json
-
-# Encrypt a fictional note with title and attachments against a custom HTTPS host
-./secrex send \
-  --host secrex.example.com \
-  --title-file ./example-title.txt \
-  --message-file ./example-note.txt \
-  --attach ./example-config.yaml \
-  --expires 15m \
-  --url-out ./example-share.url \
-  --password-out ./example-share.pass \
-  --revoke-out ./example-revoke.json
-```
-
-Supported `--expires` values: `15m` (`15`), `1h` (`60`), `1d` (`1440`), `7d` (`10080`, default).
-
-#### 2. Receive, decrypt, and destroy (`receive`)
-
-```sh
-# Claim, decrypt to 0600 files, save attachments into a 0700 directory, and destroy immediately
-mkdir -m 0700 ./example-received
-./secrex receive \
-  --url-file ./example-share.url \
-  --password-file ./example-share.pass \
-  --title-out ./example-title.out \
-  --out ./example-note.out \
-  --attachments-dir ./example-received \
-  --end
-
-# Or claim and keep the reading session open for up to 5 minutes, saving session state for later 'end'
-./secrex receive \
-  --url-file ./example-share.url \
-  --password-file ./example-share.pass \
-  --stdout \
-  --session-out ./example-session.json
-```
-
-When receiving from a self-hosted server, pass `--host secrex.example.com` to explicitly authorize the non-default HTTPS host.
-
-#### 3. End an active reading session (`end`)
-
-```sh
-./secrex end --session-file ./example-session.json
-
-# Or with a raw session token file and share URL file
-./secrex end --url-file ./example-share.url --session-file ./example-session.tok
-```
-
-#### 4. Revoke an unopened secret (`revoke`)
-
-```sh
-# Using the JSON revoke file produced by send --revoke-out
-./secrex revoke --revoke-file ./example-revoke.json
-
-# Or using a plain <id>.<revokeSecret> file against the default endpoint (https://secrex.scaletag.top)
-./secrex revoke --revoke-file ./example-revoke-code.txt
-```
-
-See [cli/README.md](cli/README.md) for full CLI exit codes and protocol details.
+See [cli/README.md](cli/README.md) for scripting examples, exit codes, and protocol details.
 
 ---
 
-## Testing, CI/CD, and Deployment Notice
+## Testing and Deployment
 
-- **Testing**: All automated tests and runtime verification are owned and executed separately by QA in GitHub Actions CI. This initial source branch intentionally contains no test files.
-- **CI/CD & Deployment**: This repository currently does not include `.github/workflows`, container images, or deployment scripts; those are managed outside this initial code deliverable.
+- **Testing**: Tests run only in GitHub Actions, through the manually triggered [`secrex-ci.yml`](.github/workflows/secrex-ci.yml).
+- **Release and deployment**: See [deploy/README.md](deploy/README.md).
