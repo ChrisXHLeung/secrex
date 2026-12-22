@@ -136,4 +136,4 @@ docker rm -f secrex
 | 发送附件时出现 `413` | 把反向代理的请求大小上限调到 5 MB。 |
 | CLI 提示与默认 host 不一致 | 加上 `--host secrex.example.com`。 |
 
-[`deploy/`](../deploy/README.md) 里的脚本和发布 workflow 只用于维护者自己的服务器，自己部署时不需要。
+发布 workflow 供维护者发布 CLI 安装包和 Docker 镜像，自己部署时不需要。

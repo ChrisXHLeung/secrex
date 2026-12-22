@@ -4,7 +4,6 @@
 .gitattributes
 cli
 tests
-deploy
 **/node_modules
 data
 server/data

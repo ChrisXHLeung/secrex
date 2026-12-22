@@ -1,10 +1,10 @@
-name: Secrex Release and Deploy
+name: Secrex Release
 
 on:
   workflow_dispatch:
     inputs:
       target_sha:
-        description: Exact 40-char main commit SHA to release and deploy
+        description: Exact 40-char main commit SHA to release
         required: true
         type: string
       ci_run_id:
@@ -15,7 +15,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: secrex-production-deploy
+  group: secrex-release
   cancel-in-progress: false
 
 jobs:
@@ -61,7 +61,7 @@ jobs:
                 Accept: "application/vnd.github+json",
                 Authorization: `Bearer ${token}`,
                 "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "secrex-release-deploy",
+                "User-Agent": "secrex-release",
               },
               redirect: "error",
               signal: AbortSignal.timeout(15_000),
@@ -154,8 +154,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    outputs:
-      image_digest: ${{ steps.emit_digest.outputs.image_digest }}
     steps:
       - name: Checkout verified main SHA
         uses: actions/checkout@v4
@@ -200,8 +198,7 @@ jobs:
           build-args: |
             TARGET_SHA=${{ needs.verify-trusted-main.outputs.target_sha }}
 
-      - name: Validate and output immutable image digest only
-        id: emit_digest
+      - name: Validate and report immutable image digest only
         shell: bash
         env:
           RAW_DIGEST: ${{ steps.build.outputs.digest }}
@@ -211,9 +208,9 @@ jobs:
             echo "::error::Unexpected image digest returned by build-push-action."
             exit 1
           fi
-          # CRITICAL: emit ONLY image_digest (never include DOCKERHUB_USERNAME in outputs).
-          echo "image_digest=${RAW_DIGEST}" >> "$GITHUB_OUTPUT"
+          # CRITICAL: report ONLY the digest (never include DOCKERHUB_USERNAME in logs or the summary).
           echo "Published immutable image digest: ${RAW_DIGEST}"
+          echo "Published immutable image digest: \`${RAW_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Log out of Docker Hub
         if: always()
@@ -226,8 +223,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-    outputs:
-      release_tag: ${{ needs.verify-trusted-main.outputs.release_tag }}
     steps:
       - name: Checkout verified main SHA
         uses: actions/checkout@v4
@@ -350,92 +345,3 @@ jobs:
             sha256sum -c SHA256SUMS.txt
           )
           echo "Verified all uploaded GitHub Release assets for ${TAG}."
-
-  deploy-ocidata:
-    needs:
-      - verify-trusted-main
-      - build-push-image
-      - build-publish-cli-release
-    runs-on:
-      - self-hosted
-      - Linux
-      - X64
-      - ocidata
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout verified deploy script only
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.verify-trusted-main.outputs.target_sha }}
-          persist-credentials: false
-          sparse-checkout: deploy
-
-      - name: Deploy immutable image digest to ocidata
-        shell: bash
-        env:
-          TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
-          IMAGE_DIGEST: ${{ needs.build-push-image.outputs.image_digest }}
-          CI_RUN_ID: ${{ needs.verify-trusted-main.outputs.ci_run_id }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
-          SUDO_PASS: ${{ secrets.SUDO_PASS }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Invalid TARGET_SHA."
-            exit 1
-          fi
-          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Invalid IMAGE_DIGEST."
-            exit 1
-          fi
-          if [[ -z "${DOCKERHUB_USERNAME:-}" || -z "${DOCKERHUB_TOKEN:-}" ]]; then
-            echo "::error::Missing Docker Hub credentials."
-            exit 1
-          fi
-          if [[ ! "${DB_ENCRYPTION_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            echo "::error::Missing or invalid DB_ENCRYPTION_KEY (expected 64 hex chars)."
-            exit 1
-          fi
-
-          SECRET_DIR="$(umask 077 && mktemp -d "${RUNNER_TEMP:-/tmp}/secrex-secrets.XXXXXX")"
-          trap 'rm -rf -- "$SECRET_DIR"' EXIT
-          chmod 0700 "$SECRET_DIR"
-
-          USER_FILE="${SECRET_DIR}/dockerhub_user"
-          TOKEN_FILE="${SECRET_DIR}/dockerhub_token"
-          KEY_FILE="${SECRET_DIR}/db_key"
-
-          umask 077
-          printf '%s\n' "$DOCKERHUB_USERNAME" > "$USER_FILE"
-          printf '%s\n' "$DOCKERHUB_TOKEN" > "$TOKEN_FILE"
-          printf '%s\n' "$DB_ENCRYPTION_KEY" > "$KEY_FILE"
-          chmod 0600 "$USER_FILE" "$TOKEN_FILE" "$KEY_FILE"
-
-          unset DOCKERHUB_USERNAME DOCKERHUB_TOKEN DB_ENCRYPTION_KEY
-
-          DEPLOY_ARGS=(
-            deploy
-            --target-sha "$TARGET_SHA"
-            --image-digest "$IMAGE_DIGEST"
-            --ci-run-id "$CI_RUN_ID"
-            --dockerhub-user-file "$USER_FILE"
-            --dockerhub-token-file "$TOKEN_FILE"
-            --db-key-file "$KEY_FILE"
-          )
-
-          if [[ "$(id -u)" -eq 0 ]]; then
-            /usr/bin/env bash "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${DEPLOY_ARGS[@]}"
-          elif sudo -n true 2>/dev/null; then
-            sudo -H -n /usr/bin/env bash "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${DEPLOY_ARGS[@]}"
-          else
-            if [[ -z "${SUDO_PASS:-}" ]]; then
-              echo "::error::Missing SUDO_PASS and runner is neither root nor configured for passwordless sudo."
-              exit 1
-            fi
-            printf '%s\n' "$SUDO_PASS" | sudo -H -k -S -p '' /usr/bin/env bash \
-              "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${DEPLOY_ARGS[@]}"
-          fi
