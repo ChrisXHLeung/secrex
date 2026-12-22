@@ -1056,7 +1056,10 @@ const autoFolder = 'cwd/secrex-<n>/';
 // Everything below dir, except folders that the test itself made.
 function tree(dir, share) {
   const found = {};
-  for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+  // The recursive option of readdirSync would follow links to folders.
+  const list = parent => readdirSync(parent, { withFileTypes: true })
+    .flatMap(item => [item, ...(item.isDirectory() ? list(join(parent, item.name)) : [])]);
+  for (const item of list(dir)) {
     const path = join(item.parentPath, item.name);
     const key = relative(dir, path).split(sep).join('/').replace(/secrex-\d+/, 'secrex-<n>');
     if (item.isSymbolicLink()) {
@@ -1075,10 +1078,11 @@ function tree(dir, share) {
   return found;
 }
 
-// Stops new files and folders from being created in dir.
+// Stops new files from being created in dir. On Windows the rule is inherited, because an administrator
+// can still create a folder in dir, but then no files in that folder.
 function lock(dir) {
   if (!windows) return chmodSync(dir, 0o555);
-  return execFileSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), [dir, '/deny', '*S-1-1-0:(WD,AD)'],
+  return execFileSync(join(process.env.SystemRoot, 'System32', 'icacls.exe'), [dir, '/deny', '*S-1-1-0:(OI)(CI)(WD,AD)'],
     { stdio: 'ignore' });
 }
 
@@ -1305,7 +1309,7 @@ async function partlySaved() {
 
   item = place(secret);
   item.share.onClaim = () => writeFileSync(join(item.cwd, 'text.txt'), 'other', { mode: 0o644 });
-  result = await receiveIn(home, item, ['--out', 'text.txt', '--session-out', 'mine.json', '--end']);
+  result = await receiveIn(home, item, ['--out', 'text.txt', '--session-out', 'mine.json']);
   check('the --session-out file is offered', {
     ...failure, stdout: '',
     stderr: [`Title: saved to ${auto}/secrex-title.txt`, savedFile, folderNotice, 'Session file: saved to mine.json',
