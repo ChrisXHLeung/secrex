@@ -18,6 +18,7 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
+	"github.com/ChrisXHLeung/secrex/cli/internal/tokenstore"
 	"github.com/ChrisXHLeung/secrex/cli/internal/transport"
 )
 
@@ -107,6 +108,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.handleResult(a.runEnd(ctx, rest))
 	case "revoke":
 		return a.handleResult(a.runRevoke(ctx, rest))
+	case "token":
+		return a.handleResult(a.runToken(rest))
 	default:
 		fmt.Fprintf(a.stderr(), "error: unknown command (run 'secrex --help' for usage)\n")
 		return ExitUsage
@@ -144,8 +147,11 @@ func (a *App) runHelp(args []string) int {
 	case "revoke":
 		a.printRevokeHelp(a.stdout())
 		return ExitOK
+	case "token":
+		a.printTokenHelp(a.stdout())
+		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use send, receive, end, or revoke)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use send, receive, end, revoke, or token)\n")
 		return ExitUsage
 	}
 }
@@ -255,6 +261,12 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 		return err
 	}
 
+	// Resolve the token before reading any input. A broken token file must not fall back to guest.
+	apiToken, err := tokenstore.Load(origin)
+	if err != nil {
+		return tokenFileError(origin, "read", err)
+	}
+
 	var textBytes []byte
 	if *messageFile != "" {
 		textBytes, err = filesafe.ReadLimitedInput(*messageFile, a.stdin(), crypto.MaxTextBytes)
@@ -314,8 +326,20 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 		Text:             string(textBytes),
 		Files:            bundleFiles,
 		ExpiresInMinutes: lifetime,
+		APIToken:         apiToken,
 	})
 	if err != nil {
+		var serverErr *client.ServerError
+		if apiToken != "" && errors.As(err, &serverErr) && serverErr.StatusCode == 401 {
+			return &Error{
+				Code: ExitServer,
+				Message: fmt.Sprintf(
+					"server error (HTTP 401): the saved API token is invalid or has been revoked, so no secret was created; save a valid token with 'secrex token set%s', or send as a guest after 'secrex token delete%s'",
+					hostArg(origin), hostArg(origin),
+				),
+				Err: err,
+			}
+		}
 		return err
 	}
 
@@ -398,6 +422,7 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	} else {
 		fmt.Fprintf(a.stdout(), "Revoke code: unavailable on server\n")
 	}
+	fmt.Fprintf(a.stdout(), "Secret ID:   %s\n", res.ID)
 	return nil
 }
 
@@ -793,16 +818,18 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  receive  Claim a reading session and decrypt a secret\n")
 	b.WriteString("  end      End and destroy an active claimed reading session\n")
 	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
+	b.WriteString("  token    Save, check, or delete the API token used by send\n")
 	b.WriteString("  help     Show help for a command\n\n")
 	b.WriteString("Security model:\n")
 	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
 	b.WriteString("  - Plaintext, passwords, tokens, and revoke codes are read from files or stdin, never CLI flags.\n")
+	b.WriteString("  - A saved API token is sent only by 'send', and only to the host it was saved for.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
 	b.WriteString("Exit codes:\n")
 	b.WriteString(fmt.Sprintf("  %d  Success\n", ExitOK))
 	b.WriteString(fmt.Sprintf("  %d  Usage, argument, input format, URL/origin, or payload size limit error\n", ExitUsage))
 	b.WriteString(fmt.Sprintf("  %d  Network, curl execution, TLS/certificate, redirect, or timeout error\n", ExitNetwork))
-	b.WriteString(fmt.Sprintf("  %d  Server business/state error (not found, expired, already claimed, rate limit, capacity)\n", ExitServer))
+	b.WriteString(fmt.Sprintf("  %d  Server business/state error (not found, expired, already claimed, API token rejected, rate limit, capacity)\n", ExitServer))
 	b.WriteString(fmt.Sprintf("  %d  Cryptographic authentication/decryption or bundle integrity failure\n", ExitCrypto))
 	b.WriteString(fmt.Sprintf("  %d  Local file I/O, permission, output collision, or attachment path-safety error\n", ExitFile))
 	_, _ = w.Write(b.Bytes())
@@ -814,6 +841,10 @@ func (a *App) printSendHelp(w io.Writer) {
 
 Encrypts text and/or up to 3 files (max 1 MiB each) locally with AES-256-GCM
 and uploads only ciphertext to Secrex_server.
+
+If an API token is saved for the host (see 'secrex token --help'), it is sent with the
+request. Otherwise the secret is sent as a guest. A rejected token is an error; the
+command never retries as a guest.
 
 Flags:
   --host <host>           Secrex HTTPS host (default: secrex.scaletag.top)

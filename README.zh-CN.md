@@ -47,6 +47,7 @@ secrex --help
    Expires at:  ...                                      （过期时间）
    Password:    ...                                      （密码）
    Revoke code: ...                                      （撤回码）
+   Secret ID:   ...                                      （密信编号）
    ```
 
 3. 把**分享链接**和**密码**通过两个不同的渠道发给对方，例如一个用邮件，一个用微信。**撤回码**自己留着，不要发给对方。
@@ -97,12 +98,35 @@ cat > revoke.txt
 secrex revoke --revoke-file revoke.txt
 ```
 
+## 5. 使用 API token（可选）
+
+不需要账户或 token 也能使用：没有 token 时，以访客（guest）身份发送。如果你有 Secrex API token（以 `sxt_` 开头），保存一次，之后 `secrex send` 会自动使用：
+
+```sh
+secrex token set
+```
+
+粘贴 token，按回车。输入时屏幕上不会显示任何内容。如果终端无法隐藏输入，命令会停止；这时把 token 存成文件，运行 `secrex token set < token.txt`，然后删除该文件。
+
+```sh
+secrex token status   # 查看本机是否已保存 token
+secrex token delete   # 从本机删除 token，恢复访客发送
+```
+
+- token 只会发往保存时对应的服务器。使用其他服务器时，`token` 命令也要加上 `--host`。
+- 只有发送时才会用到 token。接收、结束阅读和撤回都不需要。
+- 如果服务器拒绝 token，发送会失败，不会自动改用访客身份。
+- CLI 不需要你的账户密码，请不要在这里输入。
+- `secrex token delete` 不会吊销服务器上的 token。
+
 ## 常见问题
 
 | 问题 | 处理方法 |
 | --- | --- |
 | `secrex: command not found` | 运行 `export PATH="$HOME/.local/bin:$PATH"`，或重新运行安装命令，按提示设置 `PATH`。 |
 | `secret is unavailable, expired, already claimed, or credential is incorrect` | 内容已过期、已被读取或已撤回，也可能是链接或密码有误。先核对，仍不行就请对方重新发送。 |
+| `the saved API token is invalid or has been revoked` | token 无效或已吊销，内容没有发送。用 `secrex token set` 保存有效的 token，或用 `secrex token delete` 改为访客发送。 |
+| `the token file is corrupted` | 本机保存的 token 文件已损坏。重新运行 `secrex token set`，或用 `secrex token delete` 改为访客发送。 |
 | 网络错误 | 检查网络，并确认已安装 `curl`。 |
 | 浏览器打开链接显示错误 | 正常现象，请用 `secrex receive` 读取。 |
 

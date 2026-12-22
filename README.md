@@ -49,6 +49,7 @@ Run the install command again to update. No `sudo` is needed, and the download i
    Expires at:  ...
    Password:    ...
    Revoke code: ...
+   Secret ID:   ...
    ```
 
 3. Send the **Share URL** and the **Password** to the recipient through two different channels, such as email and chat. Keep the **Revoke code** to yourself.
@@ -99,12 +100,35 @@ Then revoke the secret:
 secrex revoke --revoke-file revoke.txt
 ```
 
+### Use an API token (optional)
+
+You do not need an account or a token: without one, your secrets are sent as a guest. If you have a Secrex API token (it starts with `sxt_`), save it once and `secrex send` will use it:
+
+```sh
+secrex token set
+```
+
+Paste the token and press Enter. Nothing appears while you type. If your terminal cannot hide the input, the command stops; save the token in a file, run `secrex token set < token.txt`, then delete the file.
+
+```sh
+secrex token status   # is a token saved on this computer?
+secrex token delete   # delete it from this computer and go back to sending as a guest
+```
+
+- The token is sent only to the host it was saved for. For another server, add `--host` to the `token` command as well.
+- Only `send` uses the token. Reading, ending, and revoking a secret never need it.
+- If the server rejects the token, `send` fails. It never falls back to sending as a guest.
+- The CLI never needs your account password. Do not enter it here.
+- `secrex token delete` does not revoke the token on the server.
+
 ### Troubleshooting
 
 | Problem | What to do |
 | --- | --- |
 | `secrex: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"`, or run the install command again and follow its `PATH` instructions. |
 | `secret is unavailable, expired, already claimed, or credential is incorrect` | The secret has expired, was already read, or was revoked, or the link or password is wrong. Check both, or ask the sender for a new one. |
+| `the saved API token is invalid or has been revoked` | Nothing was sent. Run `secrex token set` with a valid token, or `secrex token delete` to send as a guest. |
+| `the token file is corrupted` | Run `secrex token set` again, or `secrex token delete` to send as a guest. |
 | Network error | Check your connection and that `curl` is installed. |
 | The link shows an error in a browser | Expected. Use `secrex receive`. |
 
@@ -137,12 +161,14 @@ secrex/
 │   ├── README.md
 │   ├── cmd/secrex/main.go
 │   └── internal/
-│       ├── cli/                  # Subcommands (send, receive, end, revoke, help) & exit codes
+│       ├── cli/                  # Subcommands (send, receive, end, revoke, token, help) & exit codes
 │       ├── client/               # Secrex v1 API client
 │       ├── crypto/               # HKDF-SHA-256, AES-256-GCM, gzip v2 bundle framing & wipe
 │       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses
 │       ├── protocol/             # HTTPS origin/host/endpoint/share-link validation & types
-│       └── transport/            # Hardened curl HTTPS transport (TLS >= 1.2, no redirects)
+│       ├── tokenstore/           # Per-host API token storage in the user config directory
+│       ├── transport/            # Hardened curl HTTPS transport (TLS >= 1.2, no redirects)
+│       └── ttyinput/             # Hidden terminal input (Unix, Windows console, Git Bash)
 ├── LICENSE
 └── README.md
 ```
@@ -211,10 +237,11 @@ Error responses use structured JSON (`{ "error": "..." }`) with standard status 
 
 ## `Secrex_cli` (`cli/`)
 
-`Secrex_cli` is a standalone Go 1.22+ client with zero third-party Go dependencies (uses the Go standard library only and invokes `curl` directly over HTTPS port `443` with TLS 1.2+, certificate verification enabled, redirects disabled, `-q` first argument, `CURL_HOME` stripped, and request bodies passed via stdin).
+`Secrex_cli` is a standalone Go 1.22+ client with zero third-party Go dependencies (uses the Go standard library only and invokes `curl` directly over HTTPS port `443` with TLS 1.2+, certificate verification enabled, redirects disabled, `-q` first argument, `CURL_HOME` stripped, and request bodies passed via stdin, or via a private temporary file when stdin carries an API token).
 
 - **Default HTTPS endpoint**: `https://secrex.scaletag.top` (override with `--host <your-https-domain>` for self-hosted `Secrex_server` deployments).
 - **Safe secret handling**: Sensitive inputs (message, title, password, share URL with optional `#fragment`, session token, revoke code) are accepted only from local files or stdin (`-`), never as CLI flags or positional arguments. Output files are created atomically with `O_CREATE|O_EXCL|O_WRONLY` (`0600`) and never overwrite existing files or follow symlinks.
+- **Optional API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. The open-source `Secrex_server` in this repository has no accounts and ignores tokens.
 
 ### Build
 
