@@ -1,12 +1,13 @@
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync as read, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync as read, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { encrypt, entry, fileName, newPassword, tarGz } from './attachment.mjs';
 
 const { TMPDIR: tmp, GITHUB_RUN_ID: run_id, GITHUB_RUN_ATTEMPT: run_attempt } = process.env;
 if (!tmp || !run_id || process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
@@ -69,7 +70,7 @@ function build() {
   const commands = [
     ['go.build', 'cli', 'go', ['build', '-o', bin, './cmd/secrex']],
     ['go.vet', 'cli', 'go', ['vet', './...']],
-    ['server.install', 'server', 'npm', ['install', '--no-package-lock', '--no-audit', '--no-fund']],
+    ['server.install', 'server', 'npm', ['ci', '--no-audit', '--no-fund']],
   ];
   let ready = true;
   for (const [name, cwd, cmd, args] of commands) {
@@ -196,16 +197,23 @@ async function stop() {
   child = undefined;
 }
 
-function invoke(args, target = host, trust = ca) {
-  const [command, ...flags] = args;
+function invoke([command, ...flags], target = host, trust = ca, env = {}) {
+  return execute([command, '--host', target, ...flags], trust, env);
+}
+
+function execute(args, trust, env, input = '', closeStdout = false) {
   return new Promise(resolve => {
-    execFile(bin, [command, '--host', target, ...flags], {
+    const child = execFile(bin, args, {
       cwd: tmp, timeout: 75_000, encoding: 'buffer',
-      env: { PATH: process.env.PATH, CURL_CA_BUNDLE: trust, NO_PROXY: '*' },
+      env: { PATH: process.env.PATH, CURL_CA_BUNDLE: trust, NO_PROXY: '*', ...env },
     }, (error, stdout, stderr) => {
-      logs.push(stdout, stderr);
-      resolve({ exit_code: error ? (Number.isInteger(error.code) ? error.code : -1) : 0, stderr });
+      // send prints the secret ID on purpose; it must not appear anywhere else.
+      logs.push(stdout.toString().replace(/^Secret ID: {3}[\w-]+$/m, ''), stderr);
+      resolve({ exit_code: error ? (Number.isInteger(error.code) ? error.code : -1) : 0, stdout, stderr });
     });
+    if (closeStdout) child.stdout.destroy();
+    child.stdin.on('error', () => {}); // the CLI may exit before reading its input
+    child.stdin.end(input);
   });
 }
 
@@ -332,6 +340,63 @@ async function transport() {
   }
 }
 
+function emailFile(name) {
+  const secret = remember(text(join(tmp, `${name}.pw`)));
+  const password = remember(newPassword());
+  file(`${name}.enc`,
+    encrypt(tarGz(entry(fileName, `Secrex share v1\nURL: ${text(join(tmp, `${name}.url`))}\nPassword: ${secret}\n`)), password));
+  file(`${name}.attachment-password`, password);
+  return ['--attachment', `${name}.enc`, '--attachment-password-file', `${name}.attachment-password`];
+}
+
+// Opens an attachment with stdout closed, then receives the same secret again by link.
+async function automatic() {
+  file('auto.message', 'automatic folder\n');
+  file('auto.title', 'Automatic title');
+  for (const dir of ['first', 'second']) {
+    mkdirSync(join(tmp, dir));
+    file(join(dir, 'same.txt'), dir);
+  }
+  await send('auto', ['--message-file', 'auto.message', '--title-file', 'auto.title',
+    '--attach', join('first', 'same.txt'), '--attach', join('second', 'same.txt')]);
+  const known = new Set();
+  const newFolders = () => readdirSync(tmp).filter(name => /^secrex-\d+$/.test(name) && !known.has(name)).map(folder => {
+    known.add(folder);
+    return [folder, Object.fromEntries(readdirSync(join(tmp, folder)).map(name =>
+      [name, name === 'secrex-session.json' ? 'session' : text(join(tmp, folder, name))]))];
+  });
+  const saved = { 'secrex-title.txt': 'Automatic title', 'same.txt': 'first', 'same (2).txt': 'second' };
+  newFolders();
+
+  statuses.length = 0;
+  let result = await execute(['receive', '--host', host, ...emailFile('auto'), '--stdout', '--end'], ca, {}, '', true);
+  let folders = newFolders();
+  check('auto.interrupted', { exit_code: 6, http_status: [200], folders: [{ ...saved, 'secrex-session.json': 'session' }] },
+    { exit_code: result.exit_code, http_status: statuses.slice(), folders: folders.map(([, files]) => files) });
+
+  statuses.length = 0;
+  result = await execute(['receive', '--host', host, '--url-file', 'auto.url', '--password-file', 'auto.pw',
+    '--session-file', join(folders[0][0], 'secrex-session.json'), '--stdout', '--end'], ca, {});
+  folders = newFolders();
+  check('auto.again', { exit_code: 0, http_status: [200, 204], stdout: 'automatic folder\n', folders: [saved] }, {
+    exit_code: result.exit_code, http_status: statuses.slice(), stdout: result.stdout.toString(),
+    folders: folders.map(([, files]) => files),
+  });
+}
+
+// This server has no email endpoint. The secret must still be created and readable.
+async function email() {
+  const env = { HOME: join(tmp, 'email-home') };
+  mkdirSync(env.HOME);
+  const saved = await execute(['token', 'set', '--host', host], ca, env, `sxt_${token()}`);
+  check('email.token', { exit_code: 0 }, { exit_code: saved.exit_code });
+  await cli('email.unsupported', sendArgs('email', ['--email-to', 'name@example.com']), 7, [201, 404],
+    /this server does not support sending email/, host, ca, env);
+  await cli('email.receive', ['receive', ...emailFile('email'),
+    '--out', 'email.out', '--end'], 0, [200, 204]);
+  compare('email.text', 'message', 'email.out');
+}
+
 async function expiry() {
   const id = await send('expiry');
   // Observe the periodic sweep before any claim can invoke lazy expiry.
@@ -378,6 +443,8 @@ async function run() {
   await group('race', race);
   await group('invalid', boundaries);
   await group('transport', transport);
+  await group('email', email);
+  await group('auto', automatic);
   await group('restart', async () => {
     await send('persist');
     await stop();

@@ -78,9 +78,10 @@ secrex send --host secrex.example.com --message-file note.txt --expires 1h
 ```
 
 ```sh
-mkdir -p received
-secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout --attachments-dir received --end
+secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout
 ```
+
+The title and attached files are saved automatically: see [Read a secret](../README.md#read-a-secret).
 
 ```sh
 secrex revoke --host secrex.example.com --revoke-file revoke.txt
@@ -89,6 +90,8 @@ secrex revoke --host secrex.example.com --revoke-file revoke.txt
 Tell your recipients to use `--host` too.
 
 Anyone who can reach your server can create secrets on it. There are no user accounts. To keep it private, restrict access with a firewall or VPN.
+
+Accounts, API tokens, and sending by email (`--email-to`) are available only on the official server. Every other CLI feature works with yours.
 
 ## Back up
 

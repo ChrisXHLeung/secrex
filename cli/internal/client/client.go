@@ -54,6 +54,8 @@ type SendInput struct {
 	Text             string
 	Files            []crypto.BundleFileInput
 	ExpiresInMinutes int
+	// APIToken authenticates the sender. Empty means sending as a guest.
+	APIToken string
 }
 
 // SendResult holds the share link, password, and optional private revoke code returned by Send.
@@ -119,6 +121,8 @@ func defaultStatusMessage(statusCode int) string {
 	switch statusCode {
 	case 400:
 		return "invalid Secrex request"
+	case 401:
+		return "API token is missing, invalid, or revoked"
 	case 403:
 		return "invalid request origin"
 	case 404:
@@ -138,7 +142,8 @@ func defaultStatusMessage(statusCode int) string {
 
 func parseServerError(resp transport.Response) error {
 	msg := ""
-	if len(resp.Body) > 0 {
+	// A 401 body carries only the machine code "invalid_token", so the readable default is used instead.
+	if len(resp.Body) > 0 && resp.StatusCode != 401 {
 		var errResp protocol.ErrorResponse
 		if err := json.Unmarshal(resp.Body, &errResp); err == nil {
 			msg = sanitizeServerMessage(errResp.Error)
@@ -201,6 +206,7 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 		Path:           "/api/secrex/",
 		Body:           reqBody,
 		RevokeVerifier: revokeCreds.Verifier,
+		APIToken:       in.APIToken,
 	})
 	if err != nil {
 		return SendResult{}, err

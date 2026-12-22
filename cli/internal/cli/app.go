@@ -18,6 +18,7 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
+	"github.com/ChrisXHLeung/secrex/cli/internal/tokenstore"
 	"github.com/ChrisXHLeung/secrex/cli/internal/transport"
 )
 
@@ -107,6 +108,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.handleResult(a.runEnd(ctx, rest))
 	case "revoke":
 		return a.handleResult(a.runRevoke(ctx, rest))
+	case "token":
+		return a.handleResult(a.runToken(rest))
 	default:
 		fmt.Fprintf(a.stderr(), "error: unknown command (run 'secrex --help' for usage)\n")
 		return ExitUsage
@@ -144,8 +147,11 @@ func (a *App) runHelp(args []string) int {
 	case "revoke":
 		a.printRevokeHelp(a.stdout())
 		return ExitOK
+	case "token":
+		a.printTokenHelp(a.stdout())
+		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use send, receive, end, or revoke)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use send, receive, end, revoke, or token)\n")
 		return ExitUsage
 	}
 }
@@ -225,6 +231,8 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	jsonOut := fs.Bool("json", false, "")
 	var attachFiles stringListFlag
 	fs.Var(&attachFiles, "attach", "")
+	var emailFlags stringListFlag
+	fs.Var(&emailFlags, "email-to", "")
 
 	if err := parseFlags(fs, args, "send"); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -253,6 +261,22 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	}
 	if err := validateDistinctOutputPaths(*urlOut, *passwordOut, *revokeOut); err != nil {
 		return err
+	}
+	emailTo, err := parseEmailTo(emailFlags)
+	if err != nil {
+		return err
+	}
+
+	// Resolve the token before reading any input. A broken token file must not fall back to guest.
+	apiToken, err := tokenstore.Load(origin)
+	if err != nil {
+		return tokenFileError(origin, "read", err)
+	}
+	if emailTo != "" && apiToken == "" {
+		return &Error{
+			Code:    ExitUsage,
+			Message: fmt.Sprintf("--email-to requires an API token, but none is saved for %s; run 'secrex token set%s' first", hostOf(origin), hostArg(origin)),
+		}
 	}
 
 	var textBytes []byte
@@ -308,45 +332,38 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 		})
 	}
 
+	if emailTo != "" {
+		var stop context.CancelFunc
+		ctx, stop = catchTermination(ctx)
+		defer stop()
+	}
+
 	res, err := a.client().Send(ctx, client.SendInput{
 		Origin:           origin,
 		Title:            string(titleBytes),
 		Text:             string(textBytes),
 		Files:            bundleFiles,
 		ExpiresInMinutes: lifetime,
+		APIToken:         apiToken,
 	})
 	if err != nil {
+		var serverErr *client.ServerError
+		if apiToken != "" && errors.As(err, &serverErr) && serverErr.StatusCode == 401 {
+			return &Error{
+				Code: ExitServer,
+				Message: fmt.Sprintf(
+					"server error (HTTP 401): the saved API token is invalid or has been revoked, so no secret was created; save a valid token with 'secrex token set%s', or send as a guest after 'secrex token delete%s'",
+					hostArg(origin), hostArg(origin),
+				),
+				Err: err,
+			}
+		}
 		return err
 	}
 
-	if *urlOut != "" {
-		if err := filesafe.WritePrivateFile(*urlOut, []byte(res.ShareURL+"\n")); err != nil {
-			return &Error{Code: ExitFile, Message: "failed to write share URL file", Err: err}
-		}
-	}
-	if *passwordOut != "" {
-		pwBytes := []byte(res.Password + "\n")
-		err = filesafe.WritePrivateFile(*passwordOut, pwBytes)
-		crypto.Wipe(pwBytes)
-		if err != nil {
-			return &Error{Code: ExitFile, Message: "failed to write password file", Err: err}
-		}
-	}
-	if *revokeOut != "" && res.Revocable && res.RevokeCode != "" {
-		recBytes, mErr := json.MarshalIndent(protocol.RevokeRecord{
-			Origin:     res.Origin,
-			ID:         res.ID,
-			RevokeCode: res.RevokeCode,
-		}, "", "  ")
-		if mErr != nil {
-			return &Error{Code: ExitFile, Message: "failed to encode revoke record", Err: mErr}
-		}
-		recBytes = append(recBytes, '\n')
-		err = filesafe.WritePrivateFile(*revokeOut, recBytes)
-		crypto.Wipe(recBytes)
-		if err != nil {
-			return &Error{Code: ExitFile, Message: "failed to write revoke file", Err: err}
-		}
+	saved, saveErr := saveSendOutputs(res, *urlOut, *passwordOut, *revokeOut)
+	if saveErr != nil && emailTo == "" {
+		return saveErr
 	}
 
 	if *jsonOut {
@@ -357,40 +374,58 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 			Revocable  bool   `json:"revocable"`
 			Password   string `json:"password,omitempty"`
 			RevokeCode string `json:"revokeCode,omitempty"`
+			// Present only with --email-to; the attachment password only if the email may have been sent.
+			Email              *client.EmailStatus `json:"email,omitempty"`
+			AttachmentPassword *string             `json:"attachmentPassword,omitempty"`
 		}{
 			URL:       res.ShareURL,
 			ID:        res.ID,
 			ExpiresAt: res.ExpiresAt,
 			Revocable: res.Revocable,
 		}
-		if *passwordOut == "" {
+		if !saved.password {
 			outObj.Password = res.Password
 		}
-		if *revokeOut == "" && res.Revocable {
+		if !saved.revoke && res.Revocable {
 			outObj.RevokeCode = res.RevokeCode
+		}
+		var outcome emailOutcome
+		if emailTo != "" {
+			outcome = a.emailShare(ctx, res, emailTo, apiToken, saveErr)
+			outObj.Email = &outcome.status
+			if outcome.status != client.EmailFailed {
+				outObj.AttachmentPassword = &outcome.attachmentPassword
+			}
 		}
 		enc := json.NewEncoder(a.stdout())
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(outObj); err != nil {
+			if emailTo != "" {
+				// Do not lose the only copy of the secret's link, password, and revoke code.
+				enc = json.NewEncoder(a.stderr())
+				enc.SetEscapeHTML(false)
+				_ = enc.Encode(outObj)
+				return &Error{Code: ExitEmail, Message: "failed to write JSON output to stdout; it was written to stderr instead", Err: err}
+			}
 			return &Error{Code: ExitFile, Message: "failed to write JSON output", Err: err}
 		}
-		return nil
+		return outcome.err
 	}
 
-	if *urlOut != "" {
+	if saved.url {
 		fmt.Fprintf(a.stdout(), "Share URL:   saved to %s (0600)\n", *urlOut)
 	} else {
 		fmt.Fprintf(a.stdout(), "Share URL:   %s\n", res.ShareURL)
 	}
 	fmt.Fprintf(a.stdout(), "Expires at:  %s\n", formatExpiryISO(res.ExpiresAt))
-	if *passwordOut != "" {
+	if saved.password {
 		fmt.Fprintf(a.stdout(), "Password:    saved to %s (0600)\n", *passwordOut)
 	} else {
 		fmt.Fprintf(a.stdout(), "Password:    %s\n", res.Password)
 	}
 	if res.Revocable {
-		if *revokeOut != "" {
+		if saved.revoke {
 			fmt.Fprintf(a.stdout(), "Revoke code: saved to %s (0600)\n", *revokeOut)
 		} else {
 			fmt.Fprintf(a.stdout(), "Revoke code: %s\n", res.RevokeCode)
@@ -398,7 +433,14 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	} else {
 		fmt.Fprintf(a.stdout(), "Revoke code: unavailable on server\n")
 	}
-	return nil
+	fmt.Fprintf(a.stdout(), "Secret ID:   %s\n", res.ID)
+	if emailTo == "" {
+		return nil
+	}
+	// The secret's details are already shown, so nothing that happens to the email can lose them.
+	outcome := a.emailShare(ctx, res, emailTo, apiToken, saveErr)
+	a.printEmailOutcome(emailTo, outcome)
+	return outcome.err
 }
 
 func (a *App) runReceive(ctx context.Context, args []string) error {
@@ -413,6 +455,8 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 	attachmentsDir := fs.String("attachments-dir", "", "")
 	sessionOut := fs.String("session-out", "", "")
 	endAfter := fs.Bool("end", false, "")
+	attachmentFile := fs.String("attachment", "", "")
+	attachmentPasswordFile := fs.String("attachment-password-file", "", "")
 
 	if err := parseFlags(fs, args, "receive"); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -434,10 +478,23 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 			Message: "specify at least one explicit output target (--out, --stdout, --title-out, --attachments-dir, or --session-out)",
 		}
 	}
-	if *urlFile == "" && *sessionFile == "" {
-		return &Error{Code: ExitUsage, Message: "--url-file <path|-> is required"}
+	if *attachmentFile != "" {
+		if *urlFile != "" || *passwordFile != "" {
+			return &Error{Code: ExitUsage, Message: "--attachment already contains the share URL and password; do not combine it with --url-file or --password-file"}
+		}
+		if *attachmentFile == "-" {
+			return &Error{Code: ExitUsage, Message: "--attachment requires a local file path, not stdin ('-')"}
+		}
+		if *sessionFile == "-" && *attachmentPasswordFile == "" {
+			return &Error{Code: ExitUsage, Message: "--session-file - requires --attachment-password-file <path>, because stdin is already in use"}
+		}
+	} else if *attachmentPasswordFile != "" {
+		return &Error{Code: ExitUsage, Message: "--attachment-password-file requires --attachment <file>"}
 	}
-	if err := checkSingleStdin(*urlFile, *passwordFile, *sessionFile); err != nil {
+	if *urlFile == "" && *sessionFile == "" && *attachmentFile == "" {
+		return &Error{Code: ExitUsage, Message: "--url-file <path|-> or --attachment <file> is required"}
+	}
+	if err := checkSingleStdin(*urlFile, *passwordFile, *sessionFile, *attachmentPasswordFile); err != nil {
 		return err
 	}
 
@@ -454,12 +511,22 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 		return err
 	}
 	if *attachmentsDir != "" {
-		if _, err := filesafe.PrepareAttachmentWrites(*attachmentsDir, nil); err != nil {
-			return &Error{Code: ExitFile, Message: err.Error(), Err: err}
+		if _, err := filesafe.CheckOutputDir(*attachmentsDir); err != nil {
+			return &Error{Code: ExitFile, Message: "cannot use --attachments-dir: " + err.Error(), Err: err}
 		}
 	}
 
 	var origin, id, password, session string
+
+	if *attachmentFile != "" {
+		link, secretPassword, err := a.openAttachment(*attachmentFile, *attachmentPasswordFile)
+		if err != nil {
+			return err
+		}
+		origin = link.Origin
+		id = link.ID
+		password = secretPassword
+	}
 
 	if *urlFile != "" {
 		rawURL, err := filesafe.ReadLimitedInput(*urlFile, a.stdin(), maxControlFileBytes)
@@ -530,6 +597,19 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 		return &Error{Code: ExitUsage, Message: "--password-file <path|-> is required when share URL has no password fragment"}
 	}
 
+	targets := receiveTargets{
+		out:            *outFile,
+		stdout:         *useStdout,
+		titleOut:       *titleOut,
+		attachmentsDir: *attachmentsDir,
+		sessionOut:     *sessionOut,
+		sessionFile:    *sessionFile,
+	}
+	// The secret can be read only once, so find local problems before claiming it.
+	if err := targets.check(); err != nil {
+		return err
+	}
+
 	res, err := a.client().Receive(ctx, client.ReceiveInput{
 		Origin:   origin,
 		ID:       id,
@@ -541,75 +621,9 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 	}
 	defer res.Bundle.Wipe()
 
-	// Pre-validate all attachment filenames and paths BEFORE writing any file or stdout.
-	var attachmentInputs []filesafe.Attachment
-	if *attachmentsDir != "" && len(res.Bundle.Files) > 0 {
-		attachmentInputs = make([]filesafe.Attachment, 0, len(res.Bundle.Files))
-		for _, f := range res.Bundle.Files {
-			attachmentInputs = append(attachmentInputs, filesafe.Attachment{
-				RawName: f.RawName,
-				Bytes:   f.Bytes,
-			})
-		}
-		if _, err := filesafe.PrepareAttachmentWrites(*attachmentsDir, attachmentInputs); err != nil {
-			return &Error{Code: ExitFile, Message: err.Error(), Err: err}
-		}
-	}
-
-	// Re-verify single output targets immediately before writing.
-	if err := validateDistinctOutputPaths(*outFile, *titleOut, *sessionOut); err != nil {
+	savedAttachments, err := a.saveReceived(res, targets)
+	if err != nil {
 		return err
-	}
-
-	if *outFile != "" {
-		textData := []byte(res.Bundle.Text)
-		writeErr := filesafe.WritePrivateFile(*outFile, textData)
-		crypto.Wipe(textData)
-		if writeErr != nil {
-			return &Error{Code: ExitFile, Message: "failed to write decrypted text file", Err: writeErr}
-		}
-	}
-
-	if *titleOut != "" {
-		titleData := []byte(res.Bundle.Title)
-		writeErr := filesafe.WritePrivateFile(*titleOut, titleData)
-		crypto.Wipe(titleData)
-		if writeErr != nil {
-			return &Error{Code: ExitFile, Message: "failed to write decrypted title file", Err: writeErr}
-		}
-	}
-
-	savedAttachments := 0
-	if *attachmentsDir != "" && len(attachmentInputs) > 0 {
-		writtenPaths, err := filesafe.WriteAttachments(*attachmentsDir, attachmentInputs)
-		if err != nil {
-			return &Error{Code: ExitFile, Message: err.Error(), Err: err}
-		}
-		savedAttachments = len(writtenPaths)
-	}
-
-	if *sessionOut != "" {
-		recBytes, err := json.MarshalIndent(protocol.SessionRecord{
-			Origin:    res.Origin,
-			ID:        res.ID,
-			Session:   res.Session,
-			ExpiresAt: res.ExpiresAt,
-		}, "", "  ")
-		if err != nil {
-			return &Error{Code: ExitFile, Message: "failed to encode session file", Err: err}
-		}
-		recBytes = append(recBytes, '\n')
-		writeErr := filesafe.WritePrivateFile(*sessionOut, recBytes)
-		crypto.Wipe(recBytes)
-		if writeErr != nil {
-			return &Error{Code: ExitFile, Message: "failed to write session file", Err: writeErr}
-		}
-	}
-
-	if *useStdout {
-		if _, err := io.WriteString(a.stdout(), res.Bundle.Text); err != nil {
-			return &Error{Code: ExitFile, Message: "failed to write decrypted text to stdout", Err: err}
-		}
 	}
 
 	if *endAfter {
@@ -793,18 +807,21 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  receive  Claim a reading session and decrypt a secret\n")
 	b.WriteString("  end      End and destroy an active claimed reading session\n")
 	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
+	b.WriteString("  token    Save, check, or delete the API token used by send\n")
 	b.WriteString("  help     Show help for a command\n\n")
 	b.WriteString("Security model:\n")
 	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
 	b.WriteString("  - Plaintext, passwords, tokens, and revoke codes are read from files or stdin, never CLI flags.\n")
+	b.WriteString("  - A saved API token is sent only by 'send', and only to the host it was saved for.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
 	b.WriteString("Exit codes:\n")
 	b.WriteString(fmt.Sprintf("  %d  Success\n", ExitOK))
 	b.WriteString(fmt.Sprintf("  %d  Usage, argument, input format, URL/origin, or payload size limit error\n", ExitUsage))
 	b.WriteString(fmt.Sprintf("  %d  Network, curl execution, TLS/certificate, redirect, or timeout error\n", ExitNetwork))
-	b.WriteString(fmt.Sprintf("  %d  Server business/state error (not found, expired, already claimed, rate limit, capacity)\n", ExitServer))
+	b.WriteString(fmt.Sprintf("  %d  Server business/state error (not found, expired, already claimed, API token rejected, rate limit, capacity)\n", ExitServer))
 	b.WriteString(fmt.Sprintf("  %d  Cryptographic authentication/decryption or bundle integrity failure\n", ExitCrypto))
 	b.WriteString(fmt.Sprintf("  %d  Local file I/O, permission, output collision, or attachment path-safety error\n", ExitFile))
+	b.WriteString(fmt.Sprintf("  %d  Secret created, but its email was not sent or could not be confirmed\n", ExitEmail))
 	_, _ = w.Write(b.Bytes())
 }
 
@@ -815,6 +832,14 @@ func (a *App) printSendHelp(w io.Writer) {
 Encrypts text and/or up to 3 files (max 1 MiB each) locally with AES-256-GCM
 and uploads only ciphertext to Secrex_server.
 
+If an API token is saved for the host (see 'secrex token --help'), it is sent with the
+request. Otherwise the secret is sent as a guest. A rejected token is an error; the
+command never retries as a guest.
+
+With --email-to, the attachment password is shown only to you. Give it to the recipient by
+phone or chat, never by email. If the secret is created but its email is not sent or cannot
+be confirmed, the details are still shown and the command exits with code 7.
+
 Flags:
   --host <host>           Secrex HTTPS host (default: secrex.scaletag.top)
   --message-file <path|-> Read UTF-8 secret text from file or '-' for stdin (max 12,000 bytes)
@@ -824,6 +849,8 @@ Flags:
   --url-out <file>        Save share URL to a new 0600 file
   --password-out <file>   Save share password to a new 0600 file (omitted from stdout)
   --revoke-out <file>     Save private revoke JSON record to a new 0600 file (omitted from stdout)
+  --email-to <address>    Email an encrypted attachment with the URL and password to one recipient
+                          (requires a saved API token; see below)
   --json                  Write machine-readable JSON summary to stdout
   -h, --help              Show this help
 `)
@@ -834,20 +861,32 @@ func (a *App) printReceiveHelp(w io.Writer) {
   secrex receive [flags]
 
 Claims a single-read Secrex session, authenticates and decrypts the bundle in memory,
-and writes plaintext/attachments only to user-specified targets. On decryption or
-attachment path-safety failure, nothing is printed or written to disk.
+and writes the contents to the targets you choose (at least one is required). Nothing is
+printed or written if decryption fails.
+
+Text, title, and attachments without a target of their own are saved in a new secrex-*
+folder in the current folder. Its location is shown; delete it when you are done. Use
+--stdout if you do not want the text written to disk. An attachment is renamed if its name
+is taken or not allowed.
+
+Local problems are reported before the secret is claimed. If something still cannot be
+saved, the rest is saved, the secret is not destroyed (even with --end), and the exit code is 6.
 
 Flags:
   --url-file <path|->      Read share URL (https://secrex.scaletag.top/secrex/<id>) from file or stdin
   --password-file <path|-> Read share password from file or stdin (omit if URL file contains #<password>)
+  --attachment <file>      Open an emailed secrex-share.tar.gz.enc instead of --url-file and --password-file
+  --attachment-password-file <path|->
+                           Read the attachment password from file or stdin (default: hidden prompt)
   --session-file <path|->  Reuse an existing reading session file or raw session token
   --host <host>            Expected Secrex HTTPS host (default: secrex.scaletag.top)
   --out <file>             Write decrypted text to a new 0600 file (mutually exclusive with --stdout)
   --stdout                 Write decrypted text to stdout (mutually exclusive with --out)
-  --title-out <file>       Write decrypted title to a new 0600 file
+  --title-out <file>       Write decrypted title to a new 0600 file (default: automatic folder)
   --attachments-dir <dir>  Save decrypted attachments into an existing non-symlink directory (0600)
+                           (default: automatic folder)
   --session-out <file>     Save active session record to a new 0600 file for later 'secrex end'
-  --end                    Immediately end and destroy the server session after saving outputs
+  --end                    End and destroy the server session once everything has been saved
   -h, --help               Show this help
 `)
 }
