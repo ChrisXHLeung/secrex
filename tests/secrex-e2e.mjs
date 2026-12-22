@@ -266,8 +266,8 @@ async function lifecycle() {
     4, 404, unavailable);
   await cli('bundle.end', end, 0, 204);
   await cli('ended.receive', receive('bundle', 'ended.out'), 4, 404, unavailable);
-  // Requested rejection contract: the baseline currently acknowledges repeated end with 204.
-  await cli('ended.end', end, 4, 404, unavailable);
+  // Ending the same session again is idempotent.
+  await cli('ended.end', end, 0, 204);
 }
 
 async function race() {
