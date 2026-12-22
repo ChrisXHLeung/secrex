@@ -69,7 +69,7 @@ function build() {
   const commands = [
     ['go.build', 'cli', 'go', ['build', '-o', bin, './cmd/secrex']],
     ['go.vet', 'cli', 'go', ['vet', './...']],
-    ['server.install', 'server', 'npm', ['install', '--no-package-lock', '--no-audit', '--no-fund']],
+    ['server.install', 'server', 'npm', ['ci', '--no-audit', '--no-fund']],
   ];
   let ready = true;
   for (const [name, cwd, cmd, args] of commands) {
@@ -203,7 +203,8 @@ function invoke(args, target = host, trust = ca) {
       cwd: tmp, timeout: 75_000, encoding: 'buffer',
       env: { PATH: process.env.PATH, CURL_CA_BUNDLE: trust, NO_PROXY: '*' },
     }, (error, stdout, stderr) => {
-      logs.push(stdout, stderr);
+      // send prints the secret ID on purpose; it must not appear anywhere else.
+      logs.push(stdout.toString().replace(/^Secret ID: {3}[\w-]+$/m, ''), stderr);
       resolve({ exit_code: error ? (Number.isInteger(error.code) ? error.code : -1) : 0, stderr });
     });
   });

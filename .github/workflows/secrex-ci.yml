@@ -6,18 +6,21 @@ on:
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '24.x'
-      - uses: actions/setup-go@v5
+          node-version: '24.24.0'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.22.12'
           cache: false
@@ -62,7 +65,7 @@ jobs:
           fi
           cat artifacts/secrex-ci-summary.md artifacts/secrex-ci-evidence.json
           exit "${failed:-0}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: secrex-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
@@ -72,19 +75,100 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  cli-build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.22.12'
+          cache: false
+      - name: Check formatting, vet and build every release target
+        run: |
+          set -u
+          failed=0
+          # report NAME EXPECTED ACTUAL
+          report() {
+            local result=PASS
+            [[ "$2" == "$3" ]] || { result=FAIL; failed=1; }
+            printf '[%s] %s | expected: %s | actual: %s\n' "$result" "$1" "$2" "$3"
+          }
+          report 'go version' 'go1.22.12' "$(go env GOVERSION)"
+          files=$(gofmt -l cli tests 2>&1)
+          report 'gofmt' 'files=' "files=${files//$'\n'/ }"
+          gofmt -d cli tests || true
+          cd cli
+          for target in linux/amd64 darwin/arm64 windows/amd64; do
+            export CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/}
+            code=0; go vet ./... || code=$?
+            report "go vet $target" 'exit_code=0' "exit_code=$code"
+            code=0
+            go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$RUNNER_TEMP/secrex-$GOOS" ./cmd/secrex || code=$?
+            report "go build $target" 'exit_code=0' "exit_code=$code"
+            file "$RUNNER_TEMP/secrex-$GOOS" || true
+          done
+          exit "$failed"
+
+  cli-token:
+    needs: cli-build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.22.12'
+          cache: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13.17'
+      - name: Prepare loopback hosts and the terminal driver
+        run: |
+          set -eu
+          # The default host is included so that these tests can never reach the real server.
+          entry='127.0.0.1 secrex.ci.test other.ci.test third.ci.test secrex.scaletag.top'
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            printf '\r\n%s\r\n' "$entry" >>/c/Windows/System32/drivers/etc/hosts
+            echo 'pywinpty==3.1.2 --hash=sha256:d968dc4300b497f048318387781ed9931dc0038815f25b4f642a1749448769cb' >"$RUNNER_TEMP/requirements.txt"
+            python -m pip install --disable-pip-version-check --no-deps --only-binary :all: --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+            echo 'PYTHON=python' >>"$GITHUB_ENV"
+          else
+            echo "$entry" | sudo tee -a /etc/hosts
+            sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+            echo 'PYTHON=python3' >>"$GITHUB_ENV"
+          fi
+      - name: Check API token behavior against a mock server
+        run: node tests/secrex-token.mjs
+
   cli-install:
     strategy:
       fail-fast: false
       matrix:
         # macOS install is not verified in CI for now (no macOS runner was assigned).
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-26.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Install and update from the real release
