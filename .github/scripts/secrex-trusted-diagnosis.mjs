@@ -1083,7 +1083,7 @@ async function runAnalyze() {
     runId: metrics.runId,
     runAttempt: metrics.runAttempt,
     headSha: metrics.headSha,
-    metricsSha256: actualSha,
+    metricsSha256Prefix: actualSha.slice(0, 16),
     diagnosis: parsedDiagnosis,
   }, apiKey);
 }
