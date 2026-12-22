@@ -1,0 +1,17 @@
+name: Secrex Isolated Verification
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  bootstrap-notice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Manual dispatch bootstrap notice
+        run: |
+          echo "main currently holds the minimal manual bootstrap entry for Secrex Isolated Verification."
+          echo "Dispatch this workflow against a feature/release branch using: gh workflow run secrex-ci.yml --ref <branch>"
+          echo "Full verification runs on main once the product and CI workflow merge into main."
