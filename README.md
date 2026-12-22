@@ -1,6 +1,6 @@
 # Secrex
 
-**[中文使用指南](README.zh-CN.md)**
+**[中文使用指南](README.zh-CN.md)** · **[Run your own server](docs/SELF_HOSTING.md)** · **[自己部署](docs/SELF_HOSTING.zh-CN.md)**
 
 Send a password, note, or small file that can be read only once. It is encrypted on your computer, and the server never sees the contents.
 
@@ -180,6 +180,8 @@ All secrets must be supplied via environment variables at runtime (never commit 
 | `CLEANUP_INTERVAL_MS` | `30000` (30 seconds) | No | Background interval for sweeping expired pending and active records (expired records are also purged on access). |
 | `INSTANCE_ID` | `single` | No | Instance identifier reported by `GET /readyz`. |
 | `APP_REVISION` | `v1` | No | Revision label reported by `GET /readyz`. |
+
+For step-by-step setup with Docker and HTTPS, see [Self-Host Secrex](docs/SELF_HOSTING.md).
 
 ### Container Listening Convention
 

@@ -1,0 +1,139 @@
+# 自己部署 Secrex
+
+[English](SELF_HOSTING.md)
+
+用 Docker 在一台 Linux 服务器上运行自己的 Secrex。请把所有命令里的 `secrex.example.com` 换成你的域名。
+
+## 准备
+
+- 一台装有 Docker 和 Git 的 Linux x64 服务器。本项目就是在这个平台上构建和测试的。
+- 一个指向该服务器的域名。CLI 不接受 IP 地址、`localhost`、HTTP 和 443 以外的端口。
+- 开放 80 和 443 端口，供 Caddy 申请 HTTPS 证书。
+
+## 1. 构建镜像
+
+```sh
+git clone https://github.com/ChrisXHLeung/secrex.git
+cd secrex
+docker build -t secrex .
+```
+
+## 2. 生成配置
+
+只需运行一次。它会生成 `.env`，里面有一个新的数据库密钥。
+
+```sh
+(umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
+```
+
+**请把 `.env` 备份到安全的地方。** `DB_ENCRYPTION_KEY` 一旦丢失或改动，现有数据库就打不开了。不要把这个文件提交到 Git。
+
+`PUBLIC_ORIGIN` 必须与你的域名完全一致，以 `https://` 开头，末尾不带斜杠。
+
+## 3. 启动服务
+
+```sh
+docker run -d --name secrex --restart unless-stopped \
+  --publish 127.0.0.1:9999:9999 \
+  --env-file .env \
+  --volume secrex-data:/var/lib/secrex/data \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --cap-drop=ALL --security-opt=no-new-privileges:true \
+  secrex
+```
+
+在服务器上检查，返回内容应包含 `"status":"ok"`：
+
+```sh
+curl http://127.0.0.1:9999/readyz
+```
+
+如果没有启动成功，运行 `docker logs secrex` 查看原因。
+
+## 4. 配置 HTTPS
+
+9999 端口只能从服务器本机访问，需要用反向代理提供 HTTPS。最简单的是 [Caddy](https://caddyserver.com/docs/install)，它会自动申请和续期证书。在 `/etc/caddy/Caddyfile` 中写入：
+
+```caddyfile
+secrex.example.com {
+    reverse_proxy 127.0.0.1:9999
+}
+```
+
+然后重新加载，并检查公网地址：
+
+```sh
+sudo systemctl reload caddy
+curl https://secrex.example.com/readyz
+```
+
+如果用 nginx，请设置 `client_max_body_size 5m;`，默认的 1 MB 会拦住较大的附件。不要对请求做跳转或改写，CLI 会拒绝跳转。
+
+## 5. 使用自己的服务器
+
+按[使用指南](../README.zh-CN.md#1-安装)安装 CLI，然后在**每条**命令里加上 `--host`。不加的话，CLI 会使用 `secrex.scaletag.top`。
+
+```sh
+secrex send --host secrex.example.com --message-file note.txt --expires 1h
+```
+
+```sh
+mkdir -p received
+secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout --attachments-dir received --end
+```
+
+```sh
+secrex revoke --host secrex.example.com --revoke-file revoke.txt
+```
+
+也要告诉接收方加上 `--host`。
+
+Secrex 没有用户账号，能访问你服务器的人都可以在上面创建内容。如果只想自己人用，请用防火墙或 VPN 限制访问。
+
+## 备份
+
+复制时先停止服务，保证数据库完整：
+
+```sh
+docker stop secrex
+docker cp secrex:/var/lib/secrex/data "./secrex-backup-$(date +%F)"
+docker start secrex
+```
+
+备份必须配合 `.env` 里的 `DB_ENCRYPTION_KEY` 才能读取，两者请分开存放。另外，恢复旧备份可能会让备份之后已读取或已撤回的内容重新出现。
+
+## 更新
+
+先备份，再到 `secrex` 目录运行：
+
+```sh
+git pull
+docker build -t secrex .
+docker rm -f secrex
+```
+
+然后用第 3 步的 `docker run` 命令重新启动。数据保存在 `secrex-data` 卷里，不会丢失。
+
+## 其他设置
+
+把需要的设置加到 `.env`，然后删除容器并重新启动：
+
+| 设置 | 默认值 | 含义 |
+| --- | --- | --- |
+| `MAX_RECORDS` | `2000` | 同时最多保存多少条 |
+| `MAX_TOTAL_BYTES` | `268435456` | 加密数据的总容量，单位为字节（256 MiB） |
+| `CREATE_LIMIT_PER_MINUTE` | `20` | 整个服务器每分钟最多创建多少条 |
+
+完整列表见 [README](../README.md#environment-variables)。
+
+## 常见问题
+
+| 问题 | 处理方法 |
+| --- | --- |
+| 日志显示 `Production requires an HTTPS PUBLIC_ORIGIN` | `PUBLIC_ORIGIN` 要以 `https://` 开头。 |
+| `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect` | 从 `.env` 的备份中恢复原来的密钥。 |
+| `403` 或 `Invalid request origin.` | `PUBLIC_ORIGIN` 与 `--host` 使用的域名不一致。 |
+| 发送附件时出现 `413` | 把反向代理的请求大小上限调到 5 MB。 |
+| CLI 提示与默认 host 不一致 | 加上 `--host secrex.example.com`。 |
+
+[`deploy/`](../deploy/README.md) 里的脚本和发布 workflow 只用于维护者自己的服务器，自己部署时不需要。

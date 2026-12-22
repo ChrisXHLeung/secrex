@@ -1,6 +1,6 @@
 # Secrex 使用指南
 
-[English](README.md)
+[English](README.md) · **[自己部署服务器](docs/SELF_HOSTING.zh-CN.md)**
 
 用来发送只能读取一次的密码、文字或小文件。内容在你的电脑上加密，服务器看不到原文。
 
@@ -110,4 +110,4 @@ secrex revoke --revoke-file revoke.txt
 
 卸载：删除 `~/.local/bin/secrex`，Windows 上是 `secrex.exe`。
 
-自建服务器和 API 说明见 [README.md](README.md#developer-documentation)。
+想用自己的服务器，见[自己部署 Secrex](docs/SELF_HOSTING.zh-CN.md)。API 和开发说明见 [README.md](README.md#developer-documentation)。
