@@ -362,7 +362,8 @@ jobs:
       - X64
       - ocidata
     timeout-minutes: 15
-    permissions: {}
+    permissions:
+      contents: read
     steps:
       - name: Checkout verified deploy script only
         uses: actions/checkout@v4
@@ -399,10 +400,6 @@ jobs:
             echo "::error::Missing or invalid DB_ENCRYPTION_KEY (expected 64 hex chars)."
             exit 1
           fi
-          if [[ -z "${SUDO_PASS:-}" ]]; then
-            echo "::error::Missing SUDO_PASS."
-            exit 1
-          fi
 
           SECRET_DIR="$(umask 077 && mktemp -d "${RUNNER_TEMP:-/tmp}/secrex-secrets.XXXXXX")"
           trap 'rm -rf -- "$SECRET_DIR"' EXIT
@@ -420,11 +417,25 @@ jobs:
 
           unset DOCKERHUB_USERNAME DOCKERHUB_TOKEN DB_ENCRYPTION_KEY
 
-          printf '%s\n' "$SUDO_PASS" | sudo -H -k -S -p '' /usr/bin/env bash \
-            "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" deploy \
-            --target-sha "$TARGET_SHA" \
-            --image-digest "$IMAGE_DIGEST" \
-            --ci-run-id "$CI_RUN_ID" \
-            --dockerhub-user-file "$USER_FILE" \
-            --dockerhub-token-file "$TOKEN_FILE" \
+          DEPLOY_ARGS=(
+            deploy
+            --target-sha "$TARGET_SHA"
+            --image-digest "$IMAGE_DIGEST"
+            --ci-run-id "$CI_RUN_ID"
+            --dockerhub-user-file "$USER_FILE"
+            --dockerhub-token-file "$TOKEN_FILE"
             --db-key-file "$KEY_FILE"
+          )
+
+          if [[ "$(id -u)" -eq 0 ]]; then
+            /usr/bin/env bash "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${DEPLOY_ARGS[@]}"
+          elif sudo -n true 2>/dev/null; then
+            sudo -H -n /usr/bin/env bash "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${DEPLOY_ARGS[@]}"
+          else
+            if [[ -z "${SUDO_PASS:-}" ]]; then
+              echo "::error::Missing SUDO_PASS and runner is neither root nor configured for passwordless sudo."
+              exit 1
+            fi
+            printf '%s\n' "$SUDO_PASS" | sudo -H -k -S -p '' /usr/bin/env bash \
+              "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${DEPLOY_ARGS[@]}"
+          fi

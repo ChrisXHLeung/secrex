@@ -79,8 +79,8 @@ jobs:
               exit 1
             fi
           fi
-          if [[ -z "${DOCKERHUB_USERNAME:-}" || -z "${DOCKERHUB_TOKEN:-}" || -z "${SUDO_PASS:-}" ]]; then
-            echo "::error::Missing required Docker Hub or SUDO_PASS secret."
+          if [[ -z "${DOCKERHUB_USERNAME:-}" || -z "${DOCKERHUB_TOKEN:-}" ]]; then
+            echo "::error::Missing required Docker Hub credentials."
             exit 1
           fi
 
@@ -120,5 +120,15 @@ jobs:
 
           unset DOCKERHUB_USERNAME DOCKERHUB_TOKEN DB_ENCRYPTION_KEY
 
-          printf '%s\n' "$SUDO_PASS" | sudo -H -k -S -p '' /usr/bin/env bash \
-            "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${ARGS[@]}"
+          if [[ "$(id -u)" -eq 0 ]]; then
+            /usr/bin/env bash "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${ARGS[@]}"
+          elif sudo -n true 2>/dev/null; then
+            sudo -H -n /usr/bin/env bash "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${ARGS[@]}"
+          else
+            if [[ -z "${SUDO_PASS:-}" ]]; then
+              echo "::error::Missing SUDO_PASS and runner is neither root nor configured for passwordless sudo."
+              exit 1
+            fi
+            printf '%s\n' "$SUDO_PASS" | sudo -H -k -S -p '' /usr/bin/env bash \
+              "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${ARGS[@]}"
+          fi

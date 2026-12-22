@@ -71,6 +71,7 @@ read_secret_file() {
 }
 
 ensure_host_dirs() {
+  [[ "$(id -u)" -eq 0 ]] || die "deploy/secrex-deploy.sh must run as root (via sudo) to manage /etc/secrex and /var/lib/secrex."
   umask 077
   install -d -m 0700 -o root -g root "$BASE_DIR" "$BACKUP_DIR" "$STATE_DIR" "$ENV_DIR"
   install -d -m 0700 -o "$CONTAINER_UID" -g "$CONTAINER_GID" "$DATA_DIR"
@@ -100,9 +101,9 @@ docker_login_pull_verify() {
   DOCKER_CONFIG="$DOCKER_TMP_CONFIG" docker pull "$image_ref" >/dev/null
 
   local repo_digests matched="0"
-  repo_digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image_ref")"
+  repo_digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${repo}@${target_digest}" 2>/dev/null || docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image_ref")"
   while IFS= read -r line; do
-    if [[ "$line" == "${repo}@${target_digest}" || "$line" == "docker.io/${repo}@${target_digest}" ]]; then
+    if [[ "$line" == "${repo}@${target_digest}" || "$line" == "docker.io/${repo}@${target_digest}" || "$line" == "index.docker.io/${repo}@${target_digest}" ]]; then
       matched="1"
       break
     fi
@@ -111,7 +112,7 @@ docker_login_pull_verify() {
   [[ "$matched" == "1" ]] || die "Pulled image RepoDigest verification failed for ${target_digest}."
 
   DOCKER_CONFIG="$DOCKER_TMP_CONFIG" docker logout >/dev/null 2>&1 || true
-  PULLED_IMAGE_REF="$image_ref"
+  PULLED_IMAGE_REF="${repo}@${target_digest}"
 }
 
 extract_existing_db_key() {
@@ -198,13 +199,13 @@ take_cold_backup() {
 
   # Prune old backups beyond retention count.
   if [[ "$BACKUP_RETENTION" =~ ^[1-9][0-9]*$ ]]; then
-    local old_dirs
+    local -a old_dirs=()
     mapfile -t old_dirs < <(
       find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'secrex-*' -printf '%f\n' \
         | sort -r \
-        | tail -n +"$((BACKUP_RETENTION + 1))"
+        | tail -n +"$((BACKUP_RETENTION + 1))" || true
     )
-    for d in "${old_dirs[@]}"; do
+    for d in "${old_dirs[@]+"${old_dirs[@]}"}"; do
       if [[ -n "$d" && "$d" =~ ^secrex-[A-Za-z0-9._-]+$ ]]; then
         rm -rf -- "${BACKUP_DIR}/${d}"
       fi
@@ -369,8 +370,10 @@ verify_public_tls_and_health() {
     || die "Public ${PUBLIC_ORIGIN}/readyz did not match expected revision ${expected_sha}."
 
   echo "Public TLS certificate inspection (${PUBLIC_HOST}:443):"
-  openssl s_client -servername "$PUBLIC_HOST" -connect "${PUBLIC_HOST}:443" </dev/null 2>/dev/null \
-    | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
+  local tls_chain
+  tls_chain="$(openssl s_client -servername "$PUBLIC_HOST" -connect "${PUBLIC_HOST}:443" </dev/null 2>/dev/null || true)"
+  [[ "$tls_chain" == *"-----BEGIN CERTIFICATE-----"* ]] || die "Failed to retrieve TLS certificate from ${PUBLIC_HOST}:443."
+  printf '%s\n' "$tls_chain" | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
 }
 
 rollback_to_previous_container() {
@@ -379,6 +382,11 @@ rollback_to_previous_container() {
   local db_key="$3"
 
   echo "Local verification failed; initiating automatic rollback..." >&2
+  if container_exists "$CONTAINER_NAME"; then
+    local failed_state
+    failed_state="$(docker container inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$CONTAINER_NAME" 2>/dev/null || echo 'unknown')"
+    echo "Failed container state: ${failed_state}" >&2
+  fi
   docker stop --time 10 "$CONTAINER_NAME" >/dev/null 2>&1 || true
   docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
 
