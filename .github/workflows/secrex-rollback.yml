@@ -1,0 +1,124 @@
+name: Secrex Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_sha:
+        description: Exact 40-char commit SHA to roll back to
+        required: true
+        type: string
+      target_digest:
+        description: Exact immutable image digest (sha256:<64-hex>)
+        required: true
+        type: string
+      restore_backup:
+        description: Optional backup directory basename inside /var/lib/secrex/backups
+        required: false
+        default: ''
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: secrex-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  rollback-ocidata:
+    if: >-
+      github.repository_id == '1507144666' &&
+      github.repository == 'ChrisXHLeung/secrex' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch'
+    runs-on:
+      - self-hosted
+      - Linux
+      - X64
+      - ocidata
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted deploy script from main
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: deploy
+
+      - name: Execute verified rollback on ocidata
+        shell: bash
+        env:
+          REPO_ID: ${{ github.repository_id }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          CURRENT_REF: ${{ github.ref }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          TARGET_DIGEST: ${{ inputs.target_digest }}
+          RESTORE_BACKUP: ${{ inputs.restore_backup }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
+          SUDO_PASS: ${{ secrets.SUDO_PASS }}
+        run: |
+          set -euo pipefail
+          if [[ "$REPO_ID" != "1507144666" || "$REPO_FULL_NAME" != "ChrisXHLeung/secrex" || "$CURRENT_REF" != "refs/heads/main" ]]; then
+            echo "::error::Rollback workflow must run from refs/heads/main in ChrisXHLeung/secrex (1507144666)."
+            exit 1
+          fi
+          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::target_sha must be a 40-character lowercase hex commit SHA."
+            exit 1
+          fi
+          if [[ ! "$TARGET_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::target_digest must be sha256:<64-hex>."
+            exit 1
+          fi
+          if [[ -n "$RESTORE_BACKUP" ]]; then
+            if [[ ! "$RESTORE_BACKUP" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ || "$RESTORE_BACKUP" == *".."* ]]; then
+              echo "::error::Invalid restore_backup basename."
+              exit 1
+            fi
+          fi
+          if [[ -z "${DOCKERHUB_USERNAME:-}" || -z "${DOCKERHUB_TOKEN:-}" || -z "${SUDO_PASS:-}" ]]; then
+            echo "::error::Missing required Docker Hub or SUDO_PASS secret."
+            exit 1
+          fi
+
+          SECRET_DIR="$(umask 077 && mktemp -d "${RUNNER_TEMP:-/tmp}/secrex-rollback.XXXXXX")"
+          trap 'rm -rf -- "$SECRET_DIR"' EXIT
+          chmod 0700 "$SECRET_DIR"
+
+          USER_FILE="${SECRET_DIR}/dockerhub_user"
+          TOKEN_FILE="${SECRET_DIR}/dockerhub_token"
+          umask 077
+          printf '%s\n' "$DOCKERHUB_USERNAME" > "$USER_FILE"
+          printf '%s\n' "$DOCKERHUB_TOKEN" > "$TOKEN_FILE"
+          chmod 0600 "$USER_FILE" "$TOKEN_FILE"
+
+          ARGS=(
+            rollback
+            --target-sha "$TARGET_SHA"
+            --target-digest "$TARGET_DIGEST"
+            --dockerhub-user-file "$USER_FILE"
+            --dockerhub-token-file "$TOKEN_FILE"
+          )
+
+          if [[ -n "${DB_ENCRYPTION_KEY:-}" ]]; then
+            if [[ ! "$DB_ENCRYPTION_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "::error::Invalid DB_ENCRYPTION_KEY format."
+              exit 1
+            fi
+            KEY_FILE="${SECRET_DIR}/db_key"
+            printf '%s\n' "$DB_ENCRYPTION_KEY" > "$KEY_FILE"
+            chmod 0600 "$KEY_FILE"
+            ARGS+=(--db-key-file "$KEY_FILE")
+          fi
+
+          if [[ -n "$RESTORE_BACKUP" ]]; then
+            ARGS+=(--restore-backup "$RESTORE_BACKUP")
+          fi
+
+          unset DOCKERHUB_USERNAME DOCKERHUB_TOKEN DB_ENCRYPTION_KEY
+
+          printf '%s\n' "$SUDO_PASS" | sudo -H -k -S -p '' /usr/bin/env bash \
+            "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" "${ARGS[@]}"

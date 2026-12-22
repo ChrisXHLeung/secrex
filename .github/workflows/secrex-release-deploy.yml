@@ -1,0 +1,430 @@
+name: Secrex Release and Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_sha:
+        description: Exact 40-char main commit SHA to release and deploy
+        required: true
+        type: string
+      ci_run_id:
+        description: Passing main Secrex Isolated Verification workflow run ID
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: secrex-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  verify-trusted-main:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      target_sha: ${{ steps.verify.outputs.target_sha }}
+      ci_run_id: ${{ steps.verify.outputs.ci_run_id }}
+      release_tag: ${{ steps.verify.outputs.release_tag }}
+    steps:
+      - name: Verify trusted main SHA and passing main CI run
+        id: verify
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_ID: ${{ github.repository_id }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          CURRENT_REF: ${{ github.ref }}
+          CURRENT_SHA: ${{ github.sha }}
+          INPUT_TARGET_SHA: ${{ inputs.target_sha }}
+          INPUT_CI_RUN_ID: ${{ inputs.ci_run_id }}
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+
+          const EXPECTED_REPO_ID = 1507144666;
+          const EXPECTED_REPO = "ChrisXHLeung/secrex";
+          const EXPECTED_WORKFLOW_PATH = ".github/workflows/secrex-ci.yml";
+          const EXPECTED_WORKFLOW_NAME = "Secrex Isolated Verification";
+
+          function fail(msg) {
+            console.error(`::error::${msg}`);
+            process.exit(1);
+          }
+
+          async function ghJson(path, token) {
+            const res = await fetch(`https://api.github.com${path}`, {
+              headers: {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${token}`,
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "secrex-release-deploy",
+              },
+              redirect: "error",
+              signal: AbortSignal.timeout(15_000),
+            });
+            if (!res.ok) fail(`GitHub API request failed (${res.status}) for ${path}`);
+            return res.json();
+          }
+
+          (async () => {
+            const {
+              GITHUB_TOKEN,
+              REPO_ID,
+              REPO_FULL_NAME,
+              EVENT_NAME,
+              CURRENT_REF,
+              CURRENT_SHA,
+              INPUT_TARGET_SHA,
+              INPUT_CI_RUN_ID,
+              GITHUB_OUTPUT,
+            } = process.env;
+
+            if (REPO_ID !== String(EXPECTED_REPO_ID) || REPO_FULL_NAME !== EXPECTED_REPO) {
+              fail("Repository identity check failed.");
+            }
+            if (EVENT_NAME !== "workflow_dispatch") {
+              fail("Release workflow may only run via manual workflow_dispatch.");
+            }
+            if (CURRENT_REF !== "refs/heads/main") {
+              fail("Release workflow must be dispatched from refs/heads/main.");
+            }
+            if (!/^[0-9a-f]{40}$/.test(INPUT_TARGET_SHA || "")) {
+              fail("target_sha must be a 40-character lowercase hex commit SHA.");
+            }
+            if (INPUT_TARGET_SHA !== CURRENT_SHA) {
+              fail(`target_sha (${INPUT_TARGET_SHA}) does not match current main HEAD (${CURRENT_SHA}).`);
+            }
+            if (!/^[1-9][0-9]{0,18}$/.test(INPUT_CI_RUN_ID || "")) {
+              fail("ci_run_id must be a positive numeric workflow run ID.");
+            }
+
+            const run = await ghJson(`/repos/${EXPECTED_REPO}/actions/runs/${INPUT_CI_RUN_ID}`, GITHUB_TOKEN);
+            if (run.repository?.id !== EXPECTED_REPO_ID || run.head_repository?.id !== EXPECTED_REPO_ID) {
+              fail("CI run repository identity mismatch or fork run.");
+            }
+            if (run.path !== EXPECTED_WORKFLOW_PATH || run.name !== EXPECTED_WORKFLOW_NAME) {
+              fail(`CI run ${INPUT_CI_RUN_ID} is not ${EXPECTED_WORKFLOW_NAME} (${EXPECTED_WORKFLOW_PATH}).`);
+            }
+            if (run.head_branch !== "main") {
+              fail(`CI run ${INPUT_CI_RUN_ID} ran on branch '${run.head_branch}', expected 'main'.`);
+            }
+            if (run.head_sha !== INPUT_TARGET_SHA) {
+              fail(`CI run ${INPUT_CI_RUN_ID} head_sha (${run.head_sha}) does not match target_sha (${INPUT_TARGET_SHA}).`);
+            }
+            if (run.status !== "completed" || run.conclusion !== "success") {
+              fail(`CI run ${INPUT_CI_RUN_ID} is not a completed success (status=${run.status}, conclusion=${run.conclusion}).`);
+            }
+
+            const attempt = Number(run.run_attempt || 1);
+            const jobsResp = await ghJson(
+              `/repos/${EXPECTED_REPO}/actions/runs/${INPUT_CI_RUN_ID}/attempts/${attempt}/jobs?per_page=100`,
+              GITHUB_TOKEN,
+            );
+            const jobs = Array.isArray(jobsResp.jobs) ? jobsResp.jobs : [];
+            if (jobs.length === 0) {
+              fail(`CI run ${INPUT_CI_RUN_ID} reported zero jobs.`);
+            }
+            const verifyJob = jobs.find((j) => j.name === "verify");
+            if (!verifyJob) {
+              fail(`CI run ${INPUT_CI_RUN_ID} is missing required 'verify' job.`);
+            }
+            for (const job of jobs) {
+              if (job.status !== "completed" || job.conclusion !== "success") {
+                fail(`CI job '${job.name}' did not succeed (status=${job.status}, conclusion=${job.conclusion}).`);
+              }
+            }
+
+            const releaseTag = `secrex-${INPUT_TARGET_SHA.slice(0, 12)}`;
+            fs.appendFileSync(
+              GITHUB_OUTPUT,
+              `target_sha=${INPUT_TARGET_SHA}\nci_run_id=${INPUT_CI_RUN_ID}\nrelease_tag=${releaseTag}\n`,
+            );
+            console.log(`Verified main SHA ${INPUT_TARGET_SHA} via passing CI run ${INPUT_CI_RUN_ID} (tag ${releaseTag}).`);
+          })().catch((err) => fail(err?.message || "Verification failed."));
+          NODE
+
+  build-push-image:
+    needs:
+      - verify-trusted-main
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      image_digest: ${{ steps.emit_digest.outputs.image_digest }}
+    steps:
+      - name: Checkout verified main SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          persist-credentials: false
+
+      - name: Resolve Docker Hub tag
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          user="${DOCKERHUB_USERNAME,,}"
+          if [[ ! "$user" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo "::error::Invalid or missing DOCKERHUB_USERNAME secret."
+            exit 1
+          fi
+          echo "IMAGE_TAG=${user}/secrex:${TARGET_SHA}" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push linux/amd64 image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.IMAGE_TAG }}
+          build-args: |
+            TARGET_SHA=${{ needs.verify-trusted-main.outputs.target_sha }}
+
+      - name: Validate and output immutable image digest only
+        id: emit_digest
+        shell: bash
+        env:
+          RAW_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RAW_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected image digest returned by build-push-action."
+            exit 1
+          fi
+          # CRITICAL: emit ONLY image_digest (never include DOCKERHUB_USERNAME in outputs).
+          echo "image_digest=${RAW_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Published immutable image digest: ${RAW_DIGEST}"
+
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout || true
+
+  build-publish-cli-release:
+    needs:
+      - verify-trusted-main
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ needs.verify-trusted-main.outputs.release_tag }}
+    steps:
+      - name: Checkout verified main SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.12'
+          cache: false
+
+      - name: Cross-compile CLI release archives and checksums
+        shell: bash
+        env:
+          TAG: ${{ needs.verify-trusted-main.outputs.release_tag }}
+          TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="${GITHUB_WORKSPACE}/dist"
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "$STAGE_DIR"' EXIT
+          mkdir -p "$DIST_DIR"
+
+          build_target() {
+            local goos="$1" goarch="$2" ext="$3" archive_type="$4"
+            local out_dir="${STAGE_DIR}/${goos}_${goarch}"
+            mkdir -p "$out_dir"
+            local bin_name="secrex${ext}"
+            (
+              cd "${GITHUB_WORKSPACE}/cli"
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+                go build -trimpath -buildvcs=false -ldflags="-s -w" -o "${out_dir}/${bin_name}" ./cmd/secrex
+            )
+            cp "${GITHUB_WORKSPACE}/LICENSE" "${out_dir}/LICENSE"
+            cp "${GITHUB_WORKSPACE}/cli/README.md" "${out_dir}/README.md"
+
+            if [[ "$archive_type" == "tar.gz" ]]; then
+              tar -C "$out_dir" -czf "${DIST_DIR}/secrex_${TAG}_${goos}_${goarch}.tar.gz" "$bin_name" LICENSE README.md
+            else
+              (cd "$out_dir" && zip -q "${DIST_DIR}/secrex_${TAG}_${goos}_${goarch}.zip" "$bin_name" LICENSE README.md)
+            fi
+          }
+
+          build_target linux amd64 "" tar.gz
+          build_target darwin arm64 "" tar.gz
+          build_target windows amd64 ".exe" zip
+
+          (
+            cd "$DIST_DIR"
+            sha256sum \
+              "secrex_${TAG}_linux_amd64.tar.gz" \
+              "secrex_${TAG}_darwin_arm64.tar.gz" \
+              "secrex_${TAG}_windows_amd64.zip" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Publish GitHub Release and verify uploaded asset digests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify-trusted-main.outputs.release_tag }}
+          TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          CI_RUN_ID: ${{ needs.verify-trusted-main.outputs.ci_run_id }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="${GITHUB_WORKSPACE}/dist"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+
+          cat > "$NOTES_FILE" <<EOF
+          Secrex CLI release for verified \`main\` commit \`${TARGET_SHA}\`.
+
+          - Commit SHA: \`${TARGET_SHA}\`
+          - Passing CI Run ID: \`${CI_RUN_ID}\`
+          - Toolchain: Go 1.22.12 (\`CGO_ENABLED=0 -trimpath\`)
+
+          ### SHA-256 Checksums
+          \`\`\`
+          $(cat "${DIST_DIR}/SHA256SUMS.txt")
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" --repo ChrisXHLeung/secrex >/dev/null 2>&1; then
+            EXISTING_SHA="$(gh api "repos/ChrisXHLeung/secrex/git/ref/tags/${TAG}" --jq '.object.sha')"
+            EXISTING_TYPE="$(gh api "repos/ChrisXHLeung/secrex/git/ref/tags/${TAG}" --jq '.object.type')"
+            if [[ "$EXISTING_TYPE" == "tag" ]]; then
+              EXISTING_SHA="$(gh api "repos/ChrisXHLeung/secrex/git/tags/${EXISTING_SHA}" --jq '.object.sha')"
+            fi
+            if [[ "$EXISTING_SHA" != "$TARGET_SHA" ]]; then
+              echo "::error::Tag ${TAG} already exists on different commit ${EXISTING_SHA} (expected ${TARGET_SHA})."
+              exit 1
+            fi
+            echo "Release ${TAG} already exists on exact commit ${TARGET_SHA}; updating assets with --clobber."
+            gh release upload "$TAG" \
+              "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" \
+              "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" \
+              "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" \
+              "${DIST_DIR}/SHA256SUMS.txt" \
+              --repo ChrisXHLeung/secrex \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" \
+              "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" \
+              "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" \
+              "${DIST_DIR}/SHA256SUMS.txt" \
+              --repo ChrisXHLeung/secrex \
+              --target "$TARGET_SHA" \
+              --title "Secrex ${TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi
+
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "$VERIFY_DIR"' EXIT
+          gh release download "$TAG" --repo ChrisXHLeung/secrex --dir "$VERIFY_DIR"
+          cmp -s "${DIST_DIR}/SHA256SUMS.txt" "${VERIFY_DIR}/SHA256SUMS.txt"
+          (
+            cd "$VERIFY_DIR"
+            sha256sum -c SHA256SUMS.txt
+          )
+          echo "Verified all uploaded GitHub Release assets for ${TAG}."
+
+  deploy-ocidata:
+    needs:
+      - verify-trusted-main
+      - build-push-image
+      - build-publish-cli-release
+    runs-on:
+      - self-hosted
+      - Linux
+      - X64
+      - ocidata
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Checkout verified deploy script only
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          persist-credentials: false
+          sparse-checkout: deploy
+
+      - name: Deploy immutable image digest to ocidata
+        shell: bash
+        env:
+          TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          IMAGE_DIGEST: ${{ needs.build-push-image.outputs.image_digest }}
+          CI_RUN_ID: ${{ needs.verify-trusted-main.outputs.ci_run_id }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
+          SUDO_PASS: ${{ secrets.SUDO_PASS }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid TARGET_SHA."
+            exit 1
+          fi
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid IMAGE_DIGEST."
+            exit 1
+          fi
+          if [[ -z "${DOCKERHUB_USERNAME:-}" || -z "${DOCKERHUB_TOKEN:-}" ]]; then
+            echo "::error::Missing Docker Hub credentials."
+            exit 1
+          fi
+          if [[ ! "${DB_ENCRYPTION_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Missing or invalid DB_ENCRYPTION_KEY (expected 64 hex chars)."
+            exit 1
+          fi
+          if [[ -z "${SUDO_PASS:-}" ]]; then
+            echo "::error::Missing SUDO_PASS."
+            exit 1
+          fi
+
+          SECRET_DIR="$(umask 077 && mktemp -d "${RUNNER_TEMP:-/tmp}/secrex-secrets.XXXXXX")"
+          trap 'rm -rf -- "$SECRET_DIR"' EXIT
+          chmod 0700 "$SECRET_DIR"
+
+          USER_FILE="${SECRET_DIR}/dockerhub_user"
+          TOKEN_FILE="${SECRET_DIR}/dockerhub_token"
+          KEY_FILE="${SECRET_DIR}/db_key"
+
+          umask 077
+          printf '%s\n' "$DOCKERHUB_USERNAME" > "$USER_FILE"
+          printf '%s\n' "$DOCKERHUB_TOKEN" > "$TOKEN_FILE"
+          printf '%s\n' "$DB_ENCRYPTION_KEY" > "$KEY_FILE"
+          chmod 0600 "$USER_FILE" "$TOKEN_FILE" "$KEY_FILE"
+
+          unset DOCKERHUB_USERNAME DOCKERHUB_TOKEN DB_ENCRYPTION_KEY
+
+          printf '%s\n' "$SUDO_PASS" | sudo -H -k -S -p '' /usr/bin/env bash \
+            "${GITHUB_WORKSPACE}/deploy/secrex-deploy.sh" deploy \
+            --target-sha "$TARGET_SHA" \
+            --image-digest "$IMAGE_DIGEST" \
+            --ci-run-id "$CI_RUN_ID" \
+            --dockerhub-user-file "$USER_FILE" \
+            --dockerhub-token-file "$TOKEN_FILE" \
+            --db-key-file "$KEY_FILE"
