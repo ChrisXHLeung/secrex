@@ -100,7 +100,7 @@ secrex revoke --revoke-file revoke.txt
 
 ## 5. 使用 API token（可选）
 
-不需要账户或 token 也能使用：没有 token 时，以访客（guest）身份发送。如果你有 Secrex API token（以 `sxt_` 开头），保存一次，之后 `secrex send` 会自动使用：
+不需要账户或 token 也能使用：没有 token 时，以访客（guest）身份发送。如果你有 Secrex API token（以 `sxt_` 开头），保存一次，之后 `secrex send` 会自动使用。token 只在官方服务器（`secrex.scaletag.top`）上有效：
 
 ```sh
 secrex token set
@@ -114,10 +114,50 @@ secrex token delete   # 从本机删除 token，恢复访客发送
 ```
 
 - token 只会发往保存时对应的服务器。使用其他服务器时，`token` 命令也要加上 `--host`。
-- 只有发送时才会用到 token。接收、结束阅读和撤回都不需要。
+- 只有发送时才会用到 token，包括 `--email-to`。接收、结束阅读和撤回都不需要。
 - 如果服务器拒绝 token，发送会失败，不会自动改用访客身份。
 - CLI 不需要你的账户密码，请不要在这里输入。
 - `secrex token delete` 不会吊销服务器上的 token。
+
+## 6. 用邮件发送（可选）
+
+Secrex 可以把链接和密码放进加密附件，替你发邮件。需要先保存 [API token](#5-使用-api-token可选)，并使用官方服务器。
+
+token 和邮件发送（`--email-to`）需要官方服务器。其余功能，包括用 `receive --attachment` 打开附件，[开源服务端](docs/SELF_HOSTING.zh-CN.md)都支持。
+
+**发件人**
+
+1. 发送给一个邮箱地址：
+
+   ```sh
+   secrex send --message-file note.txt --expires 1h --email-to name@example.com
+   ```
+
+   除了平时的内容，屏幕还会显示：
+
+   ```text
+   Email:       sent to name@example.com                 （邮件已发出）
+   Attachment password: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX   （附件密码）
+   ```
+
+2. 通过电话或聊天把**附件密码**告诉收件人。**附件密码不要用邮件发送。** 它只显示一次，不会保存在任何地方。
+3. **撤回码**自己留着，邮件里没有它。
+
+如果提示邮件没有发出，密信仍然有效，请自己通过两个不同的渠道把链接和密码发给对方。如果提示无法确认是否发出，先问收件人有没有收到，再决定是否重发。Secrex 不会自动重发。
+
+**收件人**
+
+1. [安装 Secrex](#1-安装)，把邮件附件 `secrex-share.tar.gz.enc` 保存到电脑上。不要自己解压。
+2. 在附件所在的文件夹运行：
+
+   ```sh
+   mkdir -p received
+   secrex receive --attachment secrex-share.tar.gz.enc --stdout --attachments-dir received --end
+   ```
+
+3. 输入或粘贴发件人通过电话或聊天告诉你的附件密码，按回车。输入时屏幕上不会显示任何内容。大小写、空格和 `-` 都不影响。
+
+附件密码输错不会消耗密信，可以重试。打开之后，内容**只能读取一次**，注意事项见[接收](#3-接收)。
 
 ## 常见问题
 
@@ -127,8 +167,14 @@ secrex token delete   # 从本机删除 token，恢复访客发送
 | `secret is unavailable, expired, already claimed, or credential is incorrect` | 内容已过期、已被读取或已撤回，也可能是链接或密码有误。先核对，仍不行就请对方重新发送。 |
 | `the saved API token is invalid or has been revoked` | token 无效或已吊销，内容没有发送。用 `secrex token set` 保存有效的 token，或用 `secrex token delete` 改为访客发送。 |
 | `the token file is corrupted` | 本机保存的 token 文件已损坏。重新运行 `secrex token set`，或用 `secrex token delete` 改为访客发送。 |
+| `the attachment password is wrong or the file is damaged` | 附件密码有误或附件已损坏。向发件人核对密码，或从邮件重新保存附件。密信没有被消耗。 |
+| `this server does not support sending email` | 密信已创建，但只有官方服务器能发送邮件。请自己通过两个不同的渠道发送链接和密码。 |
+| `the email was not sent` | 密信已创建，但邮件没有发出。请自己通过两个不同的渠道发送链接和密码。 |
+| `could not be confirmed whether the email was sent` | 无法确认邮件是否发出。请先问收件人有没有收到。 |
 | 网络错误 | 检查网络，并确认已安装 `curl`。 |
 | 浏览器打开链接显示错误 | 正常现象，请用 `secrex receive` 读取。 |
+
+命令失败时，脚本可以根据退出码判断原因，见[退出码说明](cli/README.md#exit-codes)。
 
 查看全部选项：`secrex send --help`、`secrex receive --help`。
 

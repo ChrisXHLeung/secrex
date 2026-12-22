@@ -47,7 +47,7 @@ type Request struct {
 	Path           string
 	Body           []byte
 	RevokeVerifier string
-	// APIToken is sent as a bearer token. It is only permitted on secret creation.
+	// APIToken is sent as a bearer token. It is only permitted for creating and emailing secrets.
 	APIToken string
 }
 
@@ -67,6 +67,8 @@ type Error struct {
 	Message  string
 	ExitCode int
 	Err      error
+	// NotSent reports that the request certainly did not reach the server.
+	NotSent bool
 }
 
 func (e *Error) Error() string {
@@ -120,9 +122,10 @@ func durationSeconds(d, fallback time.Duration) int {
 //   - Redirects are strictly disabled (--proto =https, --proto-redir =https for curl 8.18+ compatibility, --max-redirs 0, no -L, and 3xx responses rejected in Go).
 //   - Request body is piped via stdin (--data-binary @-), never placed in argv.
 //   - An API token is never placed in argv or the environment. It takes over stdin as a curl config
-//     (-K -), and the already encrypted body moves to a private temporary file. This is preferred over
-//     a header file because older curl versions only warn when "-H @file" cannot be read and would
-//     then silently send the request without the token.
+//     (-K -), and the body moves to a private temporary file. Such a body holds only encrypted content
+//     plus, for email, the recipient address. This is preferred over a header file because older curl
+//     versions only warn when "-H @file" cannot be read and would then silently send the request
+//     without the token.
 //   - Origin header matches the validated origin; Content-Type and Accept are application/json.
 func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, string, error) {
 	origin, endpointURL, err := protocol.BuildEndpointURL(req.Origin, req.Path)
@@ -144,8 +147,8 @@ func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, st
 		}
 	}
 	if req.APIToken != "" {
-		if req.Path != "/api/secrex/" {
-			return nil, "", errors.New("API token is only permitted on secret creation")
+		if req.Path != "/api/secrex/" && !strings.HasSuffix(req.Path, "/email") {
+			return nil, "", errors.New("API token is only permitted for creating and emailing secrets")
 		}
 		if !protocol.IsValidAPIToken(req.APIToken) {
 			return nil, "", errors.New("invalid API token format")
@@ -262,19 +265,35 @@ func summarizeCurlExit(code int) string {
 	}
 }
 
-// notifyInterrupt returns a context canceled by termination signals, except those the parent
+// TerminationSignals lists the signals that normally end the process, except those the parent
 // process asked to ignore (for example SIGHUP under nohup).
-func notifyInterrupt(ctx context.Context) (context.Context, context.CancelFunc) {
+func TerminationSignals() []os.Signal {
 	var sigs []os.Signal
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
 		if !signal.Ignored(sig) {
 			sigs = append(sigs, sig)
 		}
 	}
+	return sigs
+}
+
+// notifyInterrupt returns a context canceled by termination signals.
+func notifyInterrupt(ctx context.Context) (context.Context, context.CancelFunc) {
+	sigs := TerminationSignals()
 	if len(sigs) == 0 {
 		return context.WithCancel(ctx)
 	}
 	return signal.NotifyContext(ctx, sigs...)
+}
+
+// failedBeforeSending reports whether a curl exit code rules out that the request was sent:
+// option errors, unreadable input, DNS, connection, and TLS setup failures.
+func failedBeforeSending(code int) bool {
+	switch code {
+	case 1, 2, 3, 4, 5, 6, 7, 26, 35, 51, 53, 54, 58, 59, 60, 66, 77, 82, 83, 90, 91:
+		return true
+	}
+	return false
 }
 
 // Do invokes curl directly (without a shell). The JSON request body is piped via stdin, or read
@@ -293,7 +312,7 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 
 	args, _, err := BuildCurlArgs(req, connectSec, maxSec)
 	if err != nil {
-		return Response{}, &Error{Message: err.Error(), Err: err}
+		return Response{}, &Error{Message: err.Error(), Err: err, NotSent: true}
 	}
 
 	stdin := req.Body
@@ -306,7 +325,7 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 
 		dir, cleanup, err := filesafe.WriteTempPrivateFile(bodyFileName, req.Body)
 		if err != nil {
-			return Response{}, &Error{Message: "failed to prepare request body file", Err: err}
+			return Response{}, &Error{Message: "failed to prepare request body file", Err: err, NotSent: true}
 		}
 		defer cleanup()
 		workDir = dir
@@ -325,7 +344,7 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 		if cmd.Err == nil && !filepath.IsAbs(cmd.Path) {
 			absPath, err := filepath.Abs(cmd.Path)
 			if err != nil {
-				return Response{}, &Error{Message: "failed to execute curl transport", Err: err}
+				return Response{}, &Error{Message: "failed to execute curl transport", Err: err, NotSent: true}
 			}
 			cmd.Path = absPath
 		}
@@ -339,8 +358,9 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 
 	runErr := cmd.Run()
 	if runErr != nil {
+		notStarted := cmd.Process == nil
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
-			return Response{}, &Error{Message: "network request canceled or timed out", Err: ctx.Err()}
+			return Response{}, &Error{Message: "network request canceled or timed out", Err: ctx.Err(), NotSent: notStarted}
 		}
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
@@ -349,17 +369,20 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 				Message:  "network transport error: " + summarizeCurlExit(code),
 				ExitCode: code,
 				Err:      runErr,
+				NotSent:  failedBeforeSending(code),
 			}
 		}
 		if errors.Is(runErr, exec.ErrNotFound) {
 			return Response{}, &Error{
 				Message: "required curl binary was not found in PATH",
 				Err:     runErr,
+				NotSent: true,
 			}
 		}
 		return Response{}, &Error{
 			Message: "failed to execute curl transport",
 			Err:     runErr,
+			NotSent: notStarted,
 		}
 	}
 
@@ -375,6 +398,8 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 		return Response{}, &Error{
 			Message: "network transport error: " + err.Error(),
 			Err:     err,
+			// A redirect response means the request itself was not carried out.
+			NotSent: errors.Is(err, ErrRedirectBlocked),
 		}
 	}
 	if int64(len(resp.Body)) > maxResp {

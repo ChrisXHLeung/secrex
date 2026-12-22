@@ -81,20 +81,13 @@ func (a *App) runToken(args []string) error {
 func (a *App) readToken(origin string) ([]byte, error) {
 	if f, ok := a.stdin().(*os.File); ok && ttyinput.IsTerminal(f) {
 		raw, err := ttyinput.ReadHidden(f, a.stderr(), fmt.Sprintf("API token for %s (input is hidden): ", hostOf(origin)))
-		switch {
-		case err == nil:
-			return raw, nil
-		case errors.Is(err, ttyinput.ErrNoHiddenInput):
-			return nil, &Error{
-				Code:    ExitUsage,
-				Message: fmt.Sprintf("cannot hide typed input in this terminal; pass the token through stdin instead, for example: secrex token set%s < token.txt", hostArg(origin)),
-				Err:     err,
-			}
-		case errors.Is(err, ttyinput.ErrCanceled), errors.Is(err, ttyinput.ErrLineTooLong):
-			return nil, &Error{Code: ExitUsage, Message: err.Error() + "; no token was saved", Err: err}
-		default:
-			return nil, &Error{Code: ExitFile, Message: "failed to read the API token", Err: err}
+		if err != nil {
+			return nil, hiddenInputError(err,
+				fmt.Sprintf("cannot hide typed input in this terminal; pass the token through stdin instead, for example: secrex token set%s < token.txt", hostArg(origin)),
+				"no token was saved",
+				"failed to read the API token")
 		}
+		return raw, nil
 	}
 
 	raw, err := filesafe.ReadLimitedInput("-", a.stdin(), maxControlFileBytes)

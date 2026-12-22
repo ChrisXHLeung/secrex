@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 
+	"github.com/ChrisXHLeung/secrex/cli/internal/attachment"
 	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
@@ -24,6 +25,8 @@ const (
 	ExitCrypto = 5
 	// ExitFile indicates local file I/O error, output safety restriction, or attachment path-safety rejection.
 	ExitFile = 6
+	// ExitEmail indicates the secret was created, but its email was not sent or could not be confirmed.
+	ExitEmail = 7
 )
 
 // Error pairs a safe user-facing message with a deterministic CLI exit code.
@@ -69,6 +72,9 @@ func ClassifyError(err error) int {
 	}
 
 	if errors.Is(err, crypto.ErrAuthFailed) ||
+		errors.Is(err, attachment.ErrInvalid) ||
+		errors.Is(err, attachment.ErrDecrypt) ||
+		errors.Is(err, attachment.ErrContent) ||
 		errors.Is(err, crypto.ErrInvalidBundle) ||
 		errors.Is(err, crypto.ErrInvalidEncoding) {
 		return ExitCrypto

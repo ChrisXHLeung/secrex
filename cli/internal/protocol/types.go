@@ -73,6 +73,12 @@ type RevokeRequest struct {
 	Revoke string `json:"revoke"`
 }
 
+// EmailRequest is the JSON request body for POST /api/secrex/<id>/email.
+type EmailRequest struct {
+	To         string `json:"to"`
+	Attachment string `json:"attachment"`
+}
+
 // ErrorResponse is the JSON error envelope returned by Secrex_server APIs.
 type ErrorResponse struct {
 	Error string `json:"error"`

@@ -102,7 +102,7 @@ secrex revoke --revoke-file revoke.txt
 
 ### Use an API token (optional)
 
-You do not need an account or a token: without one, your secrets are sent as a guest. If you have a Secrex API token (it starts with `sxt_`), save it once and `secrex send` will use it:
+You do not need an account or a token: without one, your secrets are sent as a guest. If you have a Secrex API token (it starts with `sxt_`), save it once and `secrex send` will use it. Tokens work only with the official server (`secrex.scaletag.top`):
 
 ```sh
 secrex token set
@@ -116,10 +116,50 @@ secrex token delete   # delete it from this computer and go back to sending as a
 ```
 
 - The token is sent only to the host it was saved for. For another server, add `--host` to the `token` command as well.
-- Only `send` uses the token. Reading, ending, and revoking a secret never need it.
+- Only `send` uses the token, including `--email-to`. Reading, ending, and revoking a secret never need it.
 - If the server rejects the token, `send` fails. It never falls back to sending as a guest.
 - The CLI never needs your account password. Do not enter it here.
 - `secrex token delete` does not revoke the token on the server.
+
+### Send by email (optional)
+
+Secrex can email the link and password for you in an encrypted attachment. You need a saved [API token](#use-an-api-token-optional) and the official server.
+
+API tokens and `--email-to` need the official server. Everything else, including opening an attachment with `receive --attachment`, also works with the [open-source server](docs/SELF_HOSTING.md).
+
+**Sender**
+
+1. Send the secret to one email address:
+
+   ```sh
+   secrex send --message-file note.txt --expires 1h --email-to name@example.com
+   ```
+
+   After the usual details, Secrex prints:
+
+   ```text
+   Email:       sent to name@example.com
+   Attachment password: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
+   ```
+
+2. Give the **Attachment password** to the recipient by phone or chat. **Do not send it by email.** It is shown only once and is not saved anywhere.
+3. Keep the **Revoke code**. It is not in the email.
+
+If the email was not sent, the secret still exists: share the URL and password yourself through two different channels. If Secrex cannot confirm whether the email was sent, ask the recipient before trying again. Secrex never resends by itself.
+
+**Recipient**
+
+1. [Install Secrex](#install) and save the attachment `secrex-share.tar.gz.enc` from the email. Do not try to unpack it.
+2. In the folder with the attachment, run:
+
+   ```sh
+   mkdir -p received
+   secrex receive --attachment secrex-share.tar.gz.enc --stdout --attachments-dir received --end
+   ```
+
+3. Type or paste the attachment password you got by phone or chat, and press Enter. Nothing appears while you type. Upper or lower case, spaces, and `-` do not matter.
+
+A wrong attachment password does not use up the secret, so you can try again. Once it opens, **you can read the secret only once**, as described in [Read a secret](#read-a-secret).
 
 ### Troubleshooting
 
@@ -129,8 +169,14 @@ secrex token delete   # delete it from this computer and go back to sending as a
 | `secret is unavailable, expired, already claimed, or credential is incorrect` | The secret has expired, was already read, or was revoked, or the link or password is wrong. Check both, or ask the sender for a new one. |
 | `the saved API token is invalid or has been revoked` | Nothing was sent. Run `secrex token set` with a valid token, or `secrex token delete` to send as a guest. |
 | `the token file is corrupted` | Run `secrex token set` again, or `secrex token delete` to send as a guest. |
+| `the attachment password is wrong or the file is damaged` | Check the password with the sender, or save the attachment from the email again. The secret has not been used up. |
+| `this server does not support sending email` | The secret was created, but only the official server can send email. Share the URL and password yourself through two different channels. |
+| `the email was not sent` | The secret was created. Share the URL and password yourself through two different channels. |
+| `could not be confirmed whether the email was sent` | Ask the recipient whether the email arrived. |
 | Network error | Check your connection and that `curl` is installed. |
 | The link shows an error in a browser | Expected. Use `secrex receive`. |
+
+When a command fails, its exit code tells scripts why: see [Exit Codes](cli/README.md#exit-codes).
 
 Run `secrex send --help` or `secrex receive --help` for every option. To uninstall, delete `~/.local/bin/secrex` (`secrex.exe` on Windows).
 
@@ -161,6 +207,7 @@ secrex/
 │   ├── README.md
 │   ├── cmd/secrex/main.go
 │   └── internal/
+│       ├── attachment/           # Encrypted email attachment (create and open, in memory)
 │       ├── cli/                  # Subcommands (send, receive, end, revoke, token, help) & exit codes
 │       ├── client/               # Secrex v1 API client
 │       ├── crypto/               # HKDF-SHA-256, AES-256-GCM, gzip v2 bundle framing & wipe
@@ -241,7 +288,7 @@ Error responses use structured JSON (`{ "error": "..." }`) with standard status 
 
 - **Default HTTPS endpoint**: `https://secrex.scaletag.top` (override with `--host <your-https-domain>` for self-hosted `Secrex_server` deployments).
 - **Safe secret handling**: Sensitive inputs (message, title, password, share URL with optional `#fragment`, session token, revoke code) are accepted only from local files or stdin (`-`), never as CLI flags or positional arguments. Output files are created atomically with `O_CREATE|O_EXCL|O_WRONLY` (`0600`) and never overwrite existing files or follow symlinks.
-- **Optional API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. The open-source `Secrex_server` in this repository has no accounts and ignores tokens.
+- **Optional API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. The open-source `Secrex_server` in this repository has no accounts, ignores tokens, and does not support `--email-to`. All other commands work with it.
 
 ### Build
 

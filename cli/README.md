@@ -54,6 +54,19 @@ Supported `--expires` lifetimes: `15m` (`15`), `1h` (`60`), `1d` (`1440`), `7d` 
 
 The summary ends with a `Secret ID:` line; with `--json`, the same value is in the `id` field.
 
+#### Email the share (`--email-to`)
+
+```sh
+./secrex send --message-file ./example-note.txt --email-to name@example.com
+```
+
+- Needs the official server. On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including `receive --attachment`, work with both servers.
+- Accepts one plain address and requires a saved API token for the host. Both are checked before anything is created.
+- The share URL and secret password are encrypted locally into `secrex-share.tar.gz.enc` (max 8 KiB). The server receives only that file and the recipient address, never the attachment password.
+- The attachment password is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
+- With `--json`, the output also has `email` (`sent`, `failed`, or `unconfirmed`) and `attachmentPassword` (empty if none was created).
+- If the secret is created but the email is not sent or cannot be confirmed, or an output file cannot be saved, the URL, password, and revoke code are still shown (values already saved with `--*-out` stay in their files) and the exit code is `7`. Nothing is retried.
+
 ### 2. `receive` — Claim a reading session and decrypt
 
 Plaintext is never printed or written unless an explicit output flag (`--out`, `--stdout`, `--title-out`, `--attachments-dir`, or `--session-out`) is specified.
@@ -74,6 +87,16 @@ mkdir -m 0700 ./example-received
   --stdout \
   --session-out ./example-session.json
 ```
+
+Open an emailed attachment instead of `--url-file` and `--password-file`:
+
+```sh
+./secrex receive --attachment ./secrex-share.tar.gz.enc --out ./example-decrypted.txt --end
+./secrex receive --attachment ./secrex-share.tar.gz.enc \
+  --attachment-password-file ./example-attachment.pass --stdout --end
+```
+
+The attachment password is read from a hidden prompt, or from a file or stdin (`-`) with `--attachment-password-file`. A wrong password or damaged attachment is detected before any network request, so the secret is not consumed. For another server, add `--host` as usual.
 
 ### 3. `end` — Destroy an active claimed reading session
 
@@ -99,7 +122,7 @@ mkdir -m 0700 ./example-received
 ```
 
 - **Guest by default**: without a saved token, `send` creates secrets as a guest.
-- **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send` targets exactly that host. `receive`, `end`, and `revoke` never send a token.
+- **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send` (including `--email-to`) targets exactly that host. `receive`, `end`, and `revoke` never send a token.
 - **No fallback**: a rejected token (HTTP `401`) exits with `4`, and an unreadable or corrupted token file exits with `6`. Neither is retried as a guest.
 - **Input**: the token is read only from the hidden prompt or stdin. If echo cannot be turned off, the prompt is refused. The CLI never asks for an account password.
 - **Storage**: `secrex/tokens/` in the user configuration directory (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows), directory `0700`, files `0600`, written atomically, symlinks rejected. On Windows, access is controlled by the permissions of your user profile.
@@ -121,11 +144,13 @@ mkdir -m 0700 ./example-received
 | `2` | `ExitUsage` | Invalid arguments, flags, input format, URL/origin/host validation error, or payload limit error. |
 | `3` | `ExitNetwork` | Network, `curl` execution, DNS, TLS/certificate verification, timeout, redirect, or transport error. |
 | `4` | `ExitServer` | Server business/state error (`401` API token rejected, `404`, `409`, `429`, `503`, etc.). |
-| `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, or bundle integrity error. |
+| `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, bundle integrity error, or an email attachment that cannot be opened. |
 | `6` | `ExitFile` | Local file I/O error, unreadable or corrupted API token file, permission error, existing-file collision, symlink rejection, or attachment path-safety error. |
+| `7` | `ExitEmail` | The secret was created, but its email was not sent or could not be confirmed, or a later local step failed (`--email-to` only). The output still contains the details. |
 
 ## Security & Protocol Guarantees
 
 - **Crypto (`secrex-v1`, Go stdlib only)**: RFC 5869 HKDF-SHA-256 (`salt = id (16 B)`, `IKM = password (32 B)`), AES-256-GCM (`12 B` random nonces, `16 B` tag, length-prefixed big-endian AAD), gzip v2 bundle framing (with v1 and legacy UTF-8 decryption compatibility), and independent sender revocation (`X-Secrex-Revoke-Verifier`).
-- **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir =https`, `--max-redirs 0` (no `-L`, plus explicit `3xx` rejection), `--tlsv1.2`, `--data-binary @-` (body via stdin), timeouts, and `5 MiB` response cap. When an API token is used, it is passed to `curl` through stdin (`-K -`), never through arguments or environment variables, and the encrypted request body is read from a `0600` temporary file that is removed afterwards.
+- **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir =https`, `--max-redirs 0` (no `-L`, plus explicit `3xx` rejection), `--tlsv1.2`, `--data-binary @-` (body via stdin), timeouts, and `5 MiB` response cap. When an API token is used, it is passed to `curl` through stdin (`-K -`), never through arguments or environment variables, and the request body (encrypted content, plus the recipient address for `--email-to`) is read from a `0600` temporary file that is removed afterwards.
+- **Email attachment**: `SECREXA1` (8 B), salt (16 B), nonce (12 B), then AES-256-GCM ciphertext and tag, with the first 36 bytes as AAD. The key is HKDF-SHA-256 of the 160-bit attachment password (`info = secrex-attachment-v1`). The plaintext is a `tar.gz` with the single file `secrex-share.txt`; it is unpacked only in memory, with strict size and content checks.
 - **Zero write on failure**: Full AEAD authentication, bounded decompression, bundle validation, and attachment filename/symlink/containment checks finish in memory before any plaintext is written to stdout or disk.
