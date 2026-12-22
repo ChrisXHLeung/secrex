@@ -78,9 +78,10 @@ secrex send --host secrex.example.com --message-file note.txt --expires 1h
 ```
 
 ```sh
-mkdir -p received
-secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout --attachments-dir received --end
+secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout
 ```
+
+标题和附带的文件会自动保存，见[接收](../README.zh-CN.md#3-接收)。
 
 ```sh
 secrex revoke --host secrex.example.com --revoke-file revoke.txt

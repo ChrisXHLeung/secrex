@@ -75,14 +75,21 @@ secrex send --message-file note.txt --attach report.pdf --attach photo.png
    cat > pass.txt
    ```
 
-2. 显示文字，把附件存到 `received` 文件夹，并立即销毁服务器上的内容：
+2. 显示文字，并保存标题和附带的文件：
 
    ```sh
-   mkdir -p received
-   secrex receive --url-file url.txt --password-file pass.txt --stdout --attachments-dir received --end
+   secrex receive --url-file url.txt --password-file pass.txt --stdout
    ```
 
-**只能读取一次。** 关闭终端前，请先保存需要的文字。不要去掉 `--attachments-dir`，否则附件会未经保存就被销毁。想把文字存成文件，把 `--stdout` 换成 `--out message.txt`，文件名不能与已有文件重复。
+**只能读取一次。** 关闭终端前，请先保存需要的文字。
+
+- **文件存在哪里**：标题和附带的文件会自动存进当前文件夹下新建的 `secrex-` 开头的文件夹，屏幕会显示位置。用完后请自行删除。没有标题和文件时，不会留下文件夹。
+- **文件名**：不会覆盖已有文件。遇到同名时换名保存，例如 `report (2).pdf`；系统不允许的文件名会换成安全的名字。屏幕会显示实际文件名。
+- **自己指定位置**：用 `--out message.txt` 代替 `--stdout` 保存文字，用 `--title-out title.txt` 保存标题，用 `--attachments-dir 文件夹` 保存文件。文字和标题的文件不能已经存在，文件夹必须已经存在。
+- **文字是否存盘**：既不写 `--stdout` 也不写 `--out` 时，文字也会存进 `secrex-` 文件夹。不想让文字存到硬盘，请使用 `--stdout`。
+- **从服务器删除**：打开后 5 分钟内会自动删除。加上 `--end`，则在全部内容保存成功后立即删除。
+
+如果有内容没能保存，屏幕会列出哪些已保存、哪些没有，并且不会销毁密信。请按提示在显示的时间之前重新接收。
 
 ## 4. 撤回
 
@@ -162,13 +169,12 @@ Secrex 可以把链接和密码放进加密附件，替你发邮件。需要先�
 2. 在附件所在的文件夹运行：
 
    ```sh
-   mkdir -p received
-   secrex receive --attachment secrex-share.tar.gz.enc --stdout --attachments-dir received --end
+   secrex receive --attachment secrex-share.tar.gz.enc --stdout
    ```
 
 3. 输入或粘贴发件人通过电话或聊天告诉你的附件密码，按回车。输入时屏幕上不会显示任何内容。大小写、空格和 `-` 都不影响。
 
-附件密码输错不会消耗密信，可以重试。打开之后，内容**只能读取一次**，注意事项见[接收](#3-接收)。
+附件密码输错不会消耗密信，可以重试。打开之后，内容**只能读取一次**，文件保存位置和注意事项见[接收](#3-接收)。
 
 ## 常见问题
 
@@ -183,6 +189,8 @@ Secrex 可以把链接和密码放进加密附件，替你发邮件。需要先�
 | `the email was not sent` | 密信已创建，但邮件没有发出。请自己通过两个不同的渠道发送链接和密码。 |
 | `the email limit has been reached` | 密信已创建，但邮件没有发出。上限见[用邮件发送](#6-用邮件发送可选)。请自己发送链接和密码，或稍后再试。 |
 | `could not be confirmed whether the email was sent` | 邮件可能已经发出。请先问收件人有没有收到，再决定是否重发。 |
+| `cannot save files in the current folder` | 密信还没有打开。换到一个可以写入的文件夹，例如运行 `cd ~`，再重新运行命令。 |
+| `part of the secret could not be saved` | 请立即按提示操作。如果提示中给出了会话文件，在显示的时间之前可以重新接收。 |
 | 网络错误 | 检查网络，并确认已安装 `curl`。 |
 | 浏览器打开链接显示错误 | 正常现象，请用 `secrex receive` 读取。 |
 

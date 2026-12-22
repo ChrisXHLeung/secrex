@@ -511,8 +511,8 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 		return err
 	}
 	if *attachmentsDir != "" {
-		if _, err := filesafe.PrepareAttachmentWrites(*attachmentsDir, nil); err != nil {
-			return &Error{Code: ExitFile, Message: err.Error(), Err: err}
+		if _, err := filesafe.CheckOutputDir(*attachmentsDir); err != nil {
+			return &Error{Code: ExitFile, Message: "cannot use --attachments-dir: " + err.Error(), Err: err}
 		}
 	}
 
@@ -597,6 +597,19 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 		return &Error{Code: ExitUsage, Message: "--password-file <path|-> is required when share URL has no password fragment"}
 	}
 
+	targets := receiveTargets{
+		out:            *outFile,
+		stdout:         *useStdout,
+		titleOut:       *titleOut,
+		attachmentsDir: *attachmentsDir,
+		sessionOut:     *sessionOut,
+		sessionFile:    *sessionFile,
+	}
+	// The secret can be read only once, so find local problems before claiming it.
+	if err := targets.check(); err != nil {
+		return err
+	}
+
 	res, err := a.client().Receive(ctx, client.ReceiveInput{
 		Origin:   origin,
 		ID:       id,
@@ -608,75 +621,9 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 	}
 	defer res.Bundle.Wipe()
 
-	// Pre-validate all attachment filenames and paths BEFORE writing any file or stdout.
-	var attachmentInputs []filesafe.Attachment
-	if *attachmentsDir != "" && len(res.Bundle.Files) > 0 {
-		attachmentInputs = make([]filesafe.Attachment, 0, len(res.Bundle.Files))
-		for _, f := range res.Bundle.Files {
-			attachmentInputs = append(attachmentInputs, filesafe.Attachment{
-				RawName: f.RawName,
-				Bytes:   f.Bytes,
-			})
-		}
-		if _, err := filesafe.PrepareAttachmentWrites(*attachmentsDir, attachmentInputs); err != nil {
-			return &Error{Code: ExitFile, Message: err.Error(), Err: err}
-		}
-	}
-
-	// Re-verify single output targets immediately before writing.
-	if err := validateDistinctOutputPaths(*outFile, *titleOut, *sessionOut); err != nil {
+	savedAttachments, err := a.saveReceived(res, targets)
+	if err != nil {
 		return err
-	}
-
-	if *outFile != "" {
-		textData := []byte(res.Bundle.Text)
-		writeErr := filesafe.WritePrivateFile(*outFile, textData)
-		crypto.Wipe(textData)
-		if writeErr != nil {
-			return &Error{Code: ExitFile, Message: "failed to write decrypted text file", Err: writeErr}
-		}
-	}
-
-	if *titleOut != "" {
-		titleData := []byte(res.Bundle.Title)
-		writeErr := filesafe.WritePrivateFile(*titleOut, titleData)
-		crypto.Wipe(titleData)
-		if writeErr != nil {
-			return &Error{Code: ExitFile, Message: "failed to write decrypted title file", Err: writeErr}
-		}
-	}
-
-	savedAttachments := 0
-	if *attachmentsDir != "" && len(attachmentInputs) > 0 {
-		writtenPaths, err := filesafe.WriteAttachments(*attachmentsDir, attachmentInputs)
-		if err != nil {
-			return &Error{Code: ExitFile, Message: err.Error(), Err: err}
-		}
-		savedAttachments = len(writtenPaths)
-	}
-
-	if *sessionOut != "" {
-		recBytes, err := json.MarshalIndent(protocol.SessionRecord{
-			Origin:    res.Origin,
-			ID:        res.ID,
-			Session:   res.Session,
-			ExpiresAt: res.ExpiresAt,
-		}, "", "  ")
-		if err != nil {
-			return &Error{Code: ExitFile, Message: "failed to encode session file", Err: err}
-		}
-		recBytes = append(recBytes, '\n')
-		writeErr := filesafe.WritePrivateFile(*sessionOut, recBytes)
-		crypto.Wipe(recBytes)
-		if writeErr != nil {
-			return &Error{Code: ExitFile, Message: "failed to write session file", Err: writeErr}
-		}
-	}
-
-	if *useStdout {
-		if _, err := io.WriteString(a.stdout(), res.Bundle.Text); err != nil {
-			return &Error{Code: ExitFile, Message: "failed to write decrypted text to stdout", Err: err}
-		}
 	}
 
 	if *endAfter {
@@ -914,8 +861,16 @@ func (a *App) printReceiveHelp(w io.Writer) {
   secrex receive [flags]
 
 Claims a single-read Secrex session, authenticates and decrypts the bundle in memory,
-and writes plaintext/attachments only to user-specified targets. On decryption or
-attachment path-safety failure, nothing is printed or written to disk.
+and writes the contents to the targets you choose (at least one is required). Nothing is
+printed or written if decryption fails.
+
+Text, title, and attachments without a target of their own are saved in a new secrex-*
+folder in the current folder. Its location is shown; delete it when you are done. Use
+--stdout if you do not want the text written to disk. An attachment is renamed if its name
+is taken or not allowed.
+
+Local problems are reported before the secret is claimed. If something still cannot be
+saved, the rest is saved, the secret is not destroyed (even with --end), and the exit code is 6.
 
 Flags:
   --url-file <path|->      Read share URL (https://secrex.scaletag.top/secrex/<id>) from file or stdin
@@ -927,10 +882,11 @@ Flags:
   --host <host>            Expected Secrex HTTPS host (default: secrex.scaletag.top)
   --out <file>             Write decrypted text to a new 0600 file (mutually exclusive with --stdout)
   --stdout                 Write decrypted text to stdout (mutually exclusive with --out)
-  --title-out <file>       Write decrypted title to a new 0600 file
+  --title-out <file>       Write decrypted title to a new 0600 file (default: automatic folder)
   --attachments-dir <dir>  Save decrypted attachments into an existing non-symlink directory (0600)
+                           (default: automatic folder)
   --session-out <file>     Save active session record to a new 0600 file for later 'secrex end'
-  --end                    Immediately end and destroy the server session after saving outputs
+  --end                    End and destroy the server session once everything has been saved
   -h, --help               Show this help
 `)
 }

@@ -77,14 +77,21 @@ secrex send --message-file note.txt --attach report.pdf --attach photo.png
    cat > pass.txt
    ```
 
-2. Show the text, save any attached files to the `received` folder, and destroy the secret on the server:
+2. Show the text and save the title and any attached files:
 
    ```sh
-   mkdir -p received
-   secrex receive --url-file url.txt --password-file pass.txt --stdout --attachments-dir received --end
+   secrex receive --url-file url.txt --password-file pass.txt --stdout
    ```
 
-**You can read it only once.** Save the text before closing the terminal. Keep `--attachments-dir` in the command: without it, attached files are destroyed unsaved. To save the text to a file, replace `--stdout` with `--out message.txt`, using a file name that does not exist yet.
+**You can read it only once.** Save the text before closing the terminal.
+
+- **Where files go**: the title and attached files are saved in a new folder whose name starts with `secrex-`, inside the folder you are in. Secrex shows its location. Delete it when you no longer need it. If there is no title or file, no folder is left behind.
+- **File names**: nothing is overwritten. If a name is already taken, the file is saved as, for example, `report (2).pdf`. Names your system does not allow are changed to safe ones. Secrex shows the names it used.
+- **Choosing the places yourself**: use `--out message.txt` instead of `--stdout` to save the text, `--title-out title.txt` for the title, and `--attachments-dir folder` for the files. The text and title files must not exist yet, and the folder must exist.
+- **Text on disk**: if you use neither `--stdout` nor `--out`, the text is also saved in the `secrex-` folder. Use `--stdout` if you do not want it written to disk.
+- **Deleting it from the server**: this happens automatically within 5 minutes of opening. Add `--end` to do it as soon as everything has been saved.
+
+If something cannot be saved, Secrex lists what was and was not saved and does not destroy the secret. Follow the message to receive it again before the time shown.
 
 ### Cancel a secret
 
@@ -164,13 +171,12 @@ If the email was not sent, the secret still exists: share the URL and password y
 2. In the folder with the attachment, run:
 
    ```sh
-   mkdir -p received
-   secrex receive --attachment secrex-share.tar.gz.enc --stdout --attachments-dir received --end
+   secrex receive --attachment secrex-share.tar.gz.enc --stdout
    ```
 
 3. Type or paste the attachment password you got by phone or chat, and press Enter. Nothing appears while you type. Upper or lower case, spaces, and `-` do not matter.
 
-A wrong attachment password does not use up the secret, so you can try again. Once it opens, **you can read the secret only once**, as described in [Read a secret](#read-a-secret).
+A wrong attachment password does not use up the secret, so you can try again. Once it opens, **you can read the secret only once**, as described in [Read a secret](#read-a-secret), which also explains where files are saved.
 
 ### Troubleshooting
 
@@ -185,6 +191,8 @@ A wrong attachment password does not use up the secret, so you can try again. On
 | `the email was not sent` | The secret was created. Share the URL and password yourself through two different channels. |
 | `the email limit has been reached` | The secret was created, but the email was not sent. See the limit in [Send by email](#send-by-email-optional). Share the URL and password yourself, or try again later. |
 | `could not be confirmed whether the email was sent` | The email may already have been sent. Ask the recipient before sending it again. |
+| `cannot save files in the current folder` | The secret has not been opened. Change to a folder you can write to, such as `cd ~`, and run the command again. |
+| `part of the secret could not be saved` | Follow the message right away. If it gives a session file, you can receive the secret again until the time shown. |
 | Network error | Check your connection and that `curl` is installed. |
 | The link shows an error in a browser | Expected. Use `secrex receive`. |
 

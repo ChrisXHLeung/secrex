@@ -78,9 +78,10 @@ secrex send --host secrex.example.com --message-file note.txt --expires 1h
 ```
 
 ```sh
-mkdir -p received
-secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout --attachments-dir received --end
+secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout
 ```
+
+The title and attached files are saved automatically: see [Read a secret](../README.md#read-a-secret).
 
 ```sh
 secrex revoke --host secrex.example.com --revoke-file revoke.txt

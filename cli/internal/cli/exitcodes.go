@@ -81,7 +81,6 @@ func ClassifyError(err error) int {
 	}
 
 	if errors.Is(err, filesafe.ErrUnsafeAttachmentName) ||
-		errors.Is(err, filesafe.ErrDuplicateAttachment) ||
 		errors.Is(err, filesafe.ErrPathEscape) ||
 		errors.Is(err, filesafe.ErrFileExists) ||
 		errors.Is(err, filesafe.ErrInputTooLarge) {
