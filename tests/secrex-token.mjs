@@ -1,4 +1,4 @@
-// CI checks for the CLI API token, run against a mock server on loopback (Linux and Windows).
+// CI checks for the CLI API token and --email-to, run against a mock server on loopback (Linux and Windows).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -12,6 +12,8 @@ import http from 'node:http';
 import https from 'node:https';
 import { delimiter, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { gzipSync } from 'node:zlib';
+import { decrypt, encrypt, entry, fileName, newPassword, passwordBytes, readTarGz, tarGz } from './attachment.mjs';
 
 if (process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
 const windows = process.platform === 'win32';
@@ -34,7 +36,8 @@ const revokedToken = newToken();
 const accepted = new Set([tokenA, tokenB]);
 
 // ---- Reporting. No log line may contain a token, password or revoke code. ----
-const redact = value => String(value).replace(/[\w-]{43,}/g, '[REDACTED]');
+const attachmentPassword = /\b[0-9A-Z]{4}(?:-[0-9A-Z]{4}){7}\b/gi;
+const redact = value => String(value).replace(attachmentPassword, '[REDACTED]').replace(/[\w-]{43,}/g, '[REDACTED]');
 let item = 'setup';
 let failed = 0;
 let passed = 0;
@@ -52,6 +55,7 @@ async function group(name, fn) {
   item = name;
   console.log(`\n== ${name}`);
   mode = 'normal';
+  emailReply = [200, { status: 'sent' }];
   try {
     await fn();
   } catch (error) {
@@ -64,6 +68,7 @@ async function group(name, fn) {
 const requests = [];
 const shares = new Map();
 let mode = 'normal';
+let emailReply; // [status, json], 'hang' or 'drop'
 let watchedTmp = null; // the CLI's temporary directory, inspected while a request is in flight
 const arrived = join(root, 'request-arrived');
 
@@ -93,6 +98,7 @@ function authLabel(header) {
 }
 
 function answer(action, id, auth, body) {
+  if (action === 'email') return emailReply;
   if (action !== 'create') {
     if (action === 'claim') {
       const { payload, expiresAt } = shares.get(id);
@@ -114,17 +120,22 @@ function handle(req, res) {
   req.on('data', chunk => chunks.push(chunk));
   req.on('end', () => {
     const body = Buffer.concat(chunks);
-    const match = /^\/api\/secrex\/(?:([\w-]+)\/(claim|end|revoke))?$/.exec(req.url);
+    const match = /^\/api\/secrex\/(?:([\w-]+)\/(claim|end|revoke|email))?$/.exec(req.url);
     const action = match ? match[2] ?? 'create' : 'unexpected path';
     const record = {
       action, host: req.headers.host, auth: authLabel(req.headers.authorization), bytes: body.length,
-      temp: 'not inspected',
+      temp: 'not inspected', body,
+      raw: Buffer.concat([Buffer.from(`${req.url}\n${req.rawHeaders.join('\n')}\n`), body]),
     };
     try {
       record.temp = describeTemp(body);
     } catch { /* stays 'not inspected' and fails the check */ }
     requests.push(record);
-    if (mode === 'hang') {
+    if (action === 'email' && emailReply === 'drop') {
+      req.socket.destroy();
+      return;
+    }
+    if (mode === 'hang' || (action === 'email' && emailReply === 'hang')) {
       writeFileSync(arrived, '');
       return;
     }
@@ -644,16 +655,17 @@ async function chineseProfile() {
     { ...sent(result), during: requests[0]?.temp, after: readdirSync(home.tmp) }, result);
 }
 
+// Only values matching what the server received are replaced by labels.
+function normalize(text) {
+  const [id, { expiresAt } = {}] = [...shares].at(-1) ?? [];
+  if (!id) return text;
+  return text.replace(attachmentPassword, '<attachment password>').replaceAll(`https://${A}/secrex/${id}`, '<url>').replaceAll(id, '<id>')
+    .replaceAll(new Date(expiresAt).toISOString().replace(/\.\d+Z$/, 'Z'), '<expiry>')
+    .replaceAll(String(expiresAt), '"<expiry ms>"').replace(/(?<![\w-])[\w-]{43}(?![\w-])/g, '<secret>');
+}
+
 async function sendOutput() {
   const home = await homeWith('output', tokenA);
-  // Only values matching what the server received are replaced by labels.
-  const normalize = text => {
-    const [id, { expiresAt } = {}] = [...shares].at(-1) ?? [];
-    if (!id) return text;
-    return text.replaceAll(`https://${A}/secrex/${id}`, '<url>').replaceAll(id, '<id>')
-      .replaceAll(new Date(expiresAt).toISOString().replace(/\.\d+Z$/, 'Z'), '<expiry>')
-      .replaceAll(String(expiresAt), '"<expiry ms>"').replace(/(?<![\w-])[\w-]{43}(?![\w-])/g, '<secret>');
-  };
   let result = await send(home);
   check('send.prints_id, text', {
     exit_code: 0, stderr: '', stdout: ['Share URL:   <url>', 'Expires at:  <expiry>', 'Password:    <secret>',
@@ -674,6 +686,319 @@ async function sendOutput() {
     exit_code: result.exit_code,
     fields: result.exit_code === 0 ? Object.entries(JSON.parse(normalize(result.stdout))) : [],
   }, result);
+}
+
+// ---- --email-to and receive --attachment ----
+const recipient = 'recipient@example.com';
+const emailTo = ['--email-to', recipient];
+const shareLines = ['Share URL:   <url>', 'Expires at:  <expiry>', 'Password:    <secret>', 'Revoke code: <id>.<secret>',
+  'Secret ID:   <id>'];
+const passwordLines = ['Attachment password: <attachment password>',
+  'Give the attachment password to the recipient by phone or chat. Do not send it by email.'];
+const createdAndEmailed = code => [['create', A, 'token A', 201], ['email', A, 'token A', code]];
+const lines = text => normalize(text).split('\n');
+
+// The secret values a sender sees, taken from the text output.
+function shown(stdout) {
+  const value = label => new RegExp(`^${label}: +(\\S+)$`, 'm').exec(stdout)?.[1] ?? '';
+  return {
+    url: value('Share URL'), password: value('Password'), revoke: value('Revoke code').split('.')[1] ?? '',
+    attachment: value('Attachment password'),
+  };
+}
+
+const contains = (data, secret) => {
+  if (!secret) throw Error('Nothing to search for');
+  return data.includes(secret);
+};
+function containsAttachmentPassword(data, password) {
+  const bytes = passwordBytes(password);
+  return [password, password.replaceAll('-', ''), password.toLowerCase(), bytes, bytes.toString('hex'),
+    bytes.toString('base64'), Buffer.from(password).toString('base64')].some(form => data.includes(form));
+}
+
+async function emailRefused() {
+  const none = makeHome('email-none');
+  const other = await homeWith('email-other', tokenB, B);
+  const home = await homeWith('email-refused', tokenA);
+  const missing = `error: --email-to requires an API token, but none is saved for ${A}; `
+    + `run 'secrex token set --host ${A}' first\n`;
+  const invalid = 'error: --email-to requires one plain email address, such as name@example.com\n';
+  for (const [name, from, args, stderr] of [
+    ['no token', none, emailTo, missing],
+    ['token of another host', other, emailTo, missing],
+    ['two recipients', home, [...emailTo, ...emailTo], 'error: --email-to accepts only one recipient\n'],
+    ['empty address', home, ['--email-to', ''], invalid],
+    ['no domain', home, ['--email-to', 'recipient'], invalid],
+    ['address list', home, ['--email-to', `${recipient},second@example.com`], invalid],
+    ['display name', home, ['--email-to', `Name <${recipient}>`], invalid],
+    ['line break', home, ['--email-to', `${recipient}\r\nBcc: second@example.com`], invalid],
+  ]) {
+    const file = `refused-${name.replaceAll(' ', '-')}`;
+    const result = await send(from, A, [...outputs(file), ...args]);
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, output_files: false }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr, output_files: existsSync(join(work, `${file}.url`)),
+    }, result);
+  }
+}
+
+let emailed; // { file, password, url } of the attachment created by the CLI
+
+async function emailSent() {
+  const home = await homeWith('email', tokenA);
+  let result = await send(home, A, emailTo, recording(home));
+  check('sent, text output', {
+    exit_code: 0, requests: createdAndEmailed(200), stderr: '',
+    stdout: [...shareLines, `Email:       sent to ${recipient}`, ...passwordLines, ''],
+  }, { ...sent(result), stderr: result.stderr, stdout: lines(result.stdout) }, result);
+
+  const secrets = shown(result.stdout);
+  const request = requests.find(({ action }) => action === 'email');
+  const body = JSON.parse(request.body);
+  const attachment = Buffer.from(body.attachment, 'base64');
+  check('email request body', { fields: ['attachment', 'to'], to: recipient, standard_base64: true, max_8_KiB: true }, {
+    fields: Object.keys(body).sort(), to: body.to, standard_base64: attachment.toString('base64') === body.attachment,
+    max_8_KiB: attachment.length <= 8192,
+  });
+
+  // Decrypted here by an independent implementation, with the password shown to the sender.
+  const archive = decrypt(attachment, secrets.attachment);
+  const entries = readTarGz(archive);
+  check('attachment contents', {
+    entries: [{ name: fileName, type: '0', lines: ['Secrex share v1', 'URL: <url>', 'Password: <secret>', ''] }],
+    url_matches: true, password_matches: true, has_revoke_code: false,
+  }, {
+    entries: entries.map(({ name, type, text }) => ({ name, type, lines: lines(text) })),
+    url_matches: contains(entries[0].text, secrets.url), password_matches: contains(entries[0].text, secrets.password),
+    has_revoke_code: entries.some(({ text }) => contains(text, secrets.revoke)),
+  });
+
+  const curl = JSON.parse(read(recordFile));
+  const processData = curl.args.concat(curl.env).join('\n');
+  const files = [join(root, 'email'), work].flatMap(tempFiles).map(path => read(path));
+  files.push(read(recordFile));
+  const leaked = data => containsAttachmentPassword(data, secrets.attachment);
+  check('attachment password appears only on stdout', {
+    recorded_the_email_request: true, on_stdout: true, in_requests: false, in_curl_arguments_or_environment: false,
+    on_disk: false, on_stderr: false, temporary_files: [],
+  }, {
+    recorded_the_email_request: curl.args.at(-1).endsWith('/email'), on_stdout: leaked(result.stdout),
+    in_requests: requests.some(({ raw }) => leaked(raw)), in_curl_arguments_or_environment: leaked(processData),
+    on_disk: files.some(leaked), on_stderr: leaked(result.stderr), temporary_files: readdirSync(home.tmp),
+  });
+  check('temporary file while emailing holds only the request body', inFlightBody, request.temp);
+  check('other secrets stay out of the requests and the process',
+    { password_in_requests: false, revoke_code_in_requests: false, token_password_or_revoke_code_in_process: false }, {
+      password_in_requests: requests.some(({ raw }) => contains(raw, secrets.password)),
+      revoke_code_in_requests: requests.some(({ raw }) => contains(raw, secrets.revoke)),
+      token_password_or_revoke_code_in_process:
+        [tokenA, secrets.password, secrets.revoke].some(secret => contains(processData, secret)),
+    });
+  emailed = { file: attachment, password: secrets.attachment, url: secrets.url };
+
+  result = await send(home, A, [...emailTo, '--json']);
+  check('sent, --json', {
+    exit_code: 0, requests: createdAndEmailed(200), stderr: '',
+    fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['password', '<secret>'],
+      ['revokeCode', '<id>.<secret>'], ['email', 'sent'], ['attachmentPassword', '<attachment password>']],
+  }, { ...sent(result), stderr: result.stderr, fields: Object.entries(JSON.parse(normalize(result.stdout))) }, result);
+}
+
+async function emailNotSent() {
+  const home = await homeWith('email-failed', tokenA);
+  const notSent = cause => [['Email:       not sent'], 'error: the secret was created, but the email was not sent: '
+    + `${cause}; share the URL and password yourself through two different channels\n`];
+  const unconfirmed = cause => [
+    [`Email:       unconfirmed (it may or may not have been sent to ${recipient})`, ...passwordLines],
+    'error: the secret was created, but it could not be confirmed whether the email was sent: '
+      + `${cause}; ask the recipient before sending it again\n`];
+  const server = (code, text) => `server error (HTTP ${code}): ${text}`;
+  for (const [name, reply, [emailLines, stderr]] of [
+    ['202', [202, { status: 'unconfirmed' }], unconfirmed(server(202, 'the mail service did not confirm the message'))],
+    ['400', [400, { error: 'invalid_request' }],
+      notSent(server(400, 'the server rejected the email address or attachment'))],
+    ['401', [401, { error: 'invalid_token' }], notSent(server(401, 'the saved API token is invalid or has been revoked'))],
+    ['404 not_found', [404, { error: 'not_found' }],
+      notSent(server(404, 'the secret is no longer available to your account'))],
+    ['404 no such endpoint', [404, { error: 'Endpoint not found.' }],
+      notSent(server(404, 'this server does not support sending email'))],
+    ['413', [413, { error: 'too_large' }], notSent(server(413, 'the attachment is too large'))],
+    ['429', [429, { error: 'rate_limited' }], notSent(server(429, 'the email limit has been reached; try again later'))],
+    ['503 email_failed', [503, { error: 'email_failed' }],
+      notSent(server(503, 'the mail service did not accept the message'))],
+    ['503 email_unavailable', [503, { error: 'email_unavailable' }],
+      notSent(server(503, 'email is not set up on this server'))],
+    ['500', [500, { error: 'mock failure' }], unconfirmed(server(500, 'unexpected server response'))],
+    ['307 redirect', [307, {}], notSent('network transport error: HTTP redirects are forbidden (HTTP 307)')],
+    ['connection dropped', 'drop', unconfirmed('network transport error: curl failed with exit code <n>')],
+  ]) {
+    emailReply = reply;
+    const result = await send(home, A, emailTo);
+    check(name, {
+      exit_code: 7, requests: createdAndEmailed(reply === 'drop' ? undefined : reply[0]),
+      stdout: [...shareLines, ...emailLines, ''], stderr, temporary_files: [],
+    }, {
+      ...sent(result), stdout: lines(result.stdout), stderr: result.stderr.replace(/exit code \d+/, 'exit code <n>'),
+      temporary_files: readdirSync(home.tmp),
+    }, result);
+  }
+
+  emailReply = [503, { error: 'email_failed' }];
+  let result = await send(home, A, [...emailTo, '--json']);
+  check('503 email_failed, --json', {
+    exit_code: 7, requests: createdAndEmailed(503),
+    fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['password', '<secret>'],
+      ['revokeCode', '<id>.<secret>'], ['email', 'failed'], ['attachmentPassword', '<attachment password>']],
+  }, { ...sent(result), fields: Object.entries(JSON.parse(normalize(result.stdout))) }, result);
+
+  // The values shown after a failed email are the real ones.
+  const values = JSON.parse(result.stdout);
+  for (const [name, value] of [['url', values.url], ['pw', values.password], ['rev', values.revokeCode]]) {
+    writeFileSync(join(work, `failed-email.${name}`), value);
+  }
+  result = await run(home, receive('failed-email', []));
+  check('secret is readable with the shown values', { exit_code: 0, requests: [['claim', A, 'none', 200]] }, sent(result), result);
+  result = await run(home, ['revoke', ...at(A), '--revoke-file', 'failed-email.rev']);
+  check('shown revoke code is accepted', { exit_code: 0, requests: [['revoke', A, 'none', 204]] }, sent(result), result);
+
+  emailReply = 'hang';
+  result = await terminal(home, ['send', ...at(A), '--message-file', 'message', ...emailTo], [{ file: arrived, send: '\x03' }]);
+  const screen = normalize(result.screen);
+  check('Ctrl+C while emailing', {
+    exit_code: 7, requests: createdAndEmailed(undefined), missing_lines: [], reported_as_unconfirmed: true, temporary_files: [],
+  }, {
+    ...sent(result),
+    missing_lines: [...shareLines, `Email:       unconfirmed (it may or may not have been sent to ${recipient})`, ...passwordLines]
+      .filter(line => !screen.includes(line)),
+    reported_as_unconfirmed: screen.includes('it could not be confirmed whether the email was sent'),
+    temporary_files: readdirSync(home.tmp),
+  }, result);
+}
+
+const opening = (file, extra = []) =>
+  ['receive', ...at(A), '--attachment', file, '--attachment-password-file', 'attachment.pw', ...extra];
+const workFiles = () => tempFiles(work).sort();
+
+// Writes the attachment and its password, runs receive, and reports what it did.
+async function openWith(home, data, password, out) {
+  writeFileSync(join(work, 'share.enc'), data);
+  writeFileSync(join(work, 'attachment.pw'), password);
+  const before = workFiles();
+  const result = await run(home, opening('share.enc', ['--out', `${out}.txt`, '--session-out', `${out}.session`]));
+  return { result, new_files: workFiles().filter(path => !before.includes(path)).length };
+}
+const refused = (exit_code, stderr) => ({ exit_code, requests: [], stdout: '', stderr, new_files: 0 });
+const refusal = ({ result, new_files }) =>
+  ({ ...sent(result), stdout: result.stdout, stderr: result.stderr, new_files });
+
+async function receiveAttachment() {
+  if (!emailed) throw Error('No attachment from the previous group');
+  const home = makeHome('recipient');
+  const { file, password } = emailed;
+  const changed = index => {
+    const copy = Buffer.from(file);
+    copy[index < 0 ? copy.length + index : index] ^= 1;
+    return copy;
+  };
+  const wrong = 'error: cannot open the attachment: the attachment password is wrong or the file is damaged\n';
+  const invalid = 'error: this file is not a valid Secrex attachment\n';
+  const badPassword = 'error: invalid attachment password format (expected 32 letters and digits in groups of 4)\n';
+  for (const [name, data, typed, code, stderr] of [
+    ['wrong password', file, newPassword(), 5, wrong],
+    ['malformed password', file, password.slice(0, -1), 2, badPassword],
+    ['changed salt', changed(8), password, 5, wrong], ['changed nonce', changed(24), password, 5, wrong],
+    ['changed ciphertext', changed(40), password, 5, wrong], ['changed tag', changed(-1), password, 5, wrong],
+    ['cut off', file.subarray(0, -1), password, 5, wrong],
+    ['one byte appended', Buffer.concat([file, Buffer.alloc(1)]), password, 5, wrong],
+    ['wrong magic', changed(0), password, 5, invalid], ['empty', Buffer.alloc(0), password, 5, invalid],
+    ['over 8 KiB', Buffer.concat([file, Buffer.alloc(8192)]), password, 5, invalid],
+  ]) {
+    const outcome = await openWith(home, data, typed, `refused-${name.replaceAll(' ', '-')}`);
+    check(name, refused(code, stderr), refusal(outcome), outcome.result);
+  }
+
+  const { result, new_files } = await openWith(home, file, `${password}\r\n`, 'opened');
+  const text = name => (existsSync(join(work, name)) ? read(join(work, name), 'utf8') : 'missing');
+  const claimed = { exit_code: 0, requests: [['claim', A, 'none', 200]] };
+  check('correct password', { ...claimed, new_files: 2, text: '密信 message\r\n' },
+    { ...sent(result), new_files, text: text('opened.txt') }, result);
+  const loose = await run(home, ['receive', ...at(A), '--attachment', 'share.enc', '--attachment-password-file', '-', '--stdout'],
+    { input: password.toLowerCase().replaceAll('-', ' ') });
+  check('lower case with spaces, from stdin', { ...claimed, stdout: '密信 message\r\n' },
+    { ...sent(loose), stdout: loose.stdout }, loose);
+
+  const typed = await terminal(home, ['receive', ...at(A), '--attachment', 'share.enc', '--out', 'typed.txt'],
+    [{ text: 'Attachment password (input is hidden)', send: `${password}\r` }]);
+  check('hidden prompt', { ...claimed, password_visible: false, echo_after: true, text: '密信 message\r\n' }, {
+    ...sent(typed), echo_after: typed.echo_after, text: text('typed.txt'),
+    password_visible: password.split('-').slice(0, 7).some((part, i, all) => typed.screen.includes(`${part}-${all[i + 1]}`)),
+  }, typed);
+
+  const elsewhere = await run(home, ['receive', '--host', B, '--attachment', 'share.enc', '--attachment-password-file',
+    'attachment.pw', '--stdout']);
+  check('attachment for another host', { exit_code: 2, requests: [], stdout: '' },
+    { ...sent(elsewhere), stdout: elsewhere.stdout }, elsewhere);
+}
+
+async function unsafeAttachments() {
+  const home = makeHome('unsafe');
+  const share = await send(home, A, outputs('unsafe'));
+  if (share.exit_code !== 0) throw Error(`setup: send exited with ${share.exit_code}: ${share.stderr}`);
+  const content = name => read(join(work, `unsafe.${name}`), 'utf8').trim();
+  const [url, secret] = [content('url'), content('pw')];
+  const text = `Secrex share v1\nURL: ${url}\nPassword: ${secret}\n`;
+  const good = entry(fileName, text);
+  const link = (type, name = fileName) => entry(name, '', { type, link: 'unsafe.rev' });
+  const pax = value => entry('PaxHeader', `${String(value.length + 9)} path=${value}\n`, { type: 'x' });
+
+  // Control: the archives below are refused for their contents, not because this encoder is wrong.
+  const password = newPassword();
+  const control = await openWith(home, encrypt(tarGz(good), password), password, 'control');
+  check('control: a correct archive made by this test opens',
+    { exit_code: 0, requests: [['claim', A, 'none', 200]], new_files: 2 },
+    { ...sent(control.result), new_files: control.new_files }, control.result);
+
+  for (const [name, archive] of [
+    ['path traversal', tarGz(entry(`../${fileName}`, text))],
+    ['path traversal with backslash', tarGz(entry(`..\\${fileName}`, text))],
+    ['absolute path', tarGz(entry(`/tmp/${fileName}`, text))],
+    ['subdirectory', tarGz(entry(`dir/${fileName}`, text))],
+    ['path traversal in a PAX header', tarGz(pax(`../${fileName}`), good)],
+    ['path traversal in a GNU long name', tarGz(entry('././@LongLink', `../${fileName}\0`, { type: 'L' }), good)],
+    ['symlink', tarGz(link('2'))], ['hard link', tarGz(link('1'))], ['directory', tarGz(link('5'))],
+    ['second file', tarGz(good, entry('extra.txt', 'extra'))], ['second file first', tarGz(entry('extra.txt', 'extra'), good)],
+    ['same file twice', tarGz(good, good)], ['symlink after the file', tarGz(good, link('2', 'extra'))],
+    ['text over 1 KiB', tarGz(entry(fileName, text + 'x'.repeat(1024)))],
+    ['decompression bomb', tarGz(good, Buffer.alloc(4 * 1024 * 1024))],
+    ['size beyond the archive', gzipSync(entry(fileName, text, { size: 1023 }))],
+    ['data after the end of the tar', tarGz(good, Buffer.alloc(1024), Buffer.alloc(512, 1))],
+    ['data after the gzip stream', Buffer.concat([tarGz(good), Buffer.from('extra')])],
+    ['second gzip stream', Buffer.concat([tarGz(good), tarGz(good)])],
+    ['empty archive', tarGz()], ['not an archive', Buffer.from(text)],
+    ['extra line in the text', tarGz(entry(fileName, `${text}Revoke code: none\n`))],
+    ['plain HTTP link', tarGz(entry(fileName, text.replace('https:', 'http:')))],
+  ]) {
+    const data = encrypt(archive, password);
+    if (data.length > 8192) throw Error(`${name}: ${data.length} bytes would be refused for its size alone`);
+    const outcome = await openWith(home, data, password, `unsafe-${name.replaceAll(' ', '-')}`);
+    check(name, refused(5, 'error: the attachment contents are not in the expected format\n'), refusal(outcome), outcome.result);
+  }
+}
+
+async function unsavedOutput() {
+  const home = await homeWith('unsaved', tokenA);
+  mkdirSync(join(work, 'read-only'));
+  chmodSync(join(work, 'read-only'), 0o555);
+  const args = name => ['--url-out', `${name}.url`, '--password-out', `read-only/${name}.pw`, '--revoke-out', `${name}.rev`];
+  let result = await send(home, A, args('plain'));
+  check('without --email-to, as before',
+    { exit_code: 6, requests: [['create', A, 'token A', 201]], stdout: '', stderr: 'error: failed to write password file\n' },
+    { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  result = await send(home, A, [...args('mail'), ...emailTo]);
+  check('with --email-to, nothing is emailed and unsaved values are shown', {
+    exit_code: 7, requests: [['create', A, 'token A', 201]],
+    stdout: ['Share URL:   saved to mail.url (0600)', ...shareLines.slice(1), 'Email:       not sent', ''],
+  }, { ...sent(result), stdout: lines(result.stdout) }, result);
 }
 
 function docs() {
@@ -707,9 +1032,15 @@ if (ready) {
   await group('11 temporary request body', temporaryBody);
   if (windows) await group('11 Chinese user name', chineseProfile);
   await group('12 send output', sendOutput);
+  await group('E1 --email-to is refused before creating', emailRefused);
+  await group('E2 emailed attachment', emailSent);
+  await group('E3 email not sent', emailNotSent);
+  await group('E4 receive --attachment', receiveAttachment);
+  await group('E5 unsafe attachment contents', unsafeAttachments);
+  if (!windows) await group('E6 output file cannot be saved', unsavedOutput);
   if (!windows) await group('C4 user guides', docs);
 }
-console.log('\nNOT VERIFIED here: macOS at run time; a real Git Bash (mintty) window'
+console.log('\nNOT VERIFIED here: macOS at run time; a real Git Bash (mintty) window; a real email service'
   + (windows ? '; refusing input when a Windows console cannot hide it; a real Windows account with a Chinese name '
     + '(only its paths are simulated); the curl.exe shipped in System32.' : '.'));
 console.log(JSON.stringify({ total: passed + failed, passed, failed }));
