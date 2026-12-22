@@ -1,0 +1,122 @@
+name: Secrex Trusted Failure Diagnosis
+
+on:
+  workflow_run:
+    workflows:
+      - Secrex Isolated Verification
+    types:
+      - completed
+    branches:
+      - main
+      - ChrisXHLeung/secrex-v1
+
+permissions: {}
+
+jobs:
+  validate-evidence:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      eligible: ${{ steps.validate.outputs.eligible }}
+      metrics_sha256: ${{ steps.validate.outputs.metrics_sha256 }}
+    steps:
+      - name: Checkout trusted diagnosis scripts from main
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+
+      - name: Validate triggering run and sanitize evidence
+        id: validate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          TRIGGER_REPO_ID: ${{ github.repository_id }}
+          TRIGGER_REPO_FULL_NAME: ${{ github.repository }}
+          METRICS_OUT: ${{ runner.temp }}/sanitized-metrics.json
+        run: node .github/scripts/secrex-trusted-diagnosis.mjs validate
+
+      - name: Upload allowlisted metrics artifact
+        if: ${{ steps.validate.outputs.eligible == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: secrex-diagnosis-metrics-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/sanitized-metrics.json
+          if-no-files-found: error
+          retention-days: 7
+
+  analyze-failure:
+    needs:
+      - validate-evidence
+    if: ${{ success() && needs.validate-evidence.outputs.eligible == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Checkout trusted diagnosis scripts from main
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+
+      - name: Download allowlisted metrics artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: secrex-diagnosis-metrics-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/metrics-in
+
+      - name: Verify metrics SHA-256 integrity
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.validate-evidence.outputs.metrics_sha256 }}
+          METRICS_IN: ${{ runner.temp }}/metrics-in/sanitized-metrics.json
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid metrics_sha256 output format."
+            exit 1
+          fi
+          if [[ -L "$METRICS_IN" || ! -f "$METRICS_IN" ]]; then
+            echo "Missing or non-regular metrics artifact."
+            exit 1
+          fi
+          ACTUAL_SHA256="$(sha256sum "$METRICS_IN" | awk '{print $1}')"
+          if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+            echo "Metrics SHA-256 mismatch."
+            exit 1
+          fi
+          echo "Verified sanitized-metrics.json SHA-256: ${ACTUAL_SHA256}"
+
+      - name: Run bounded OpenAI advisory diagnosis
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          EXPECTED_METRICS_SHA256: ${{ needs.validate-evidence.outputs.metrics_sha256 }}
+          METRICS_IN: ${{ runner.temp }}/metrics-in/sanitized-metrics.json
+          REPORT_DIR: ${{ runner.temp }}/diagnosis-out
+        run: node .github/scripts/secrex-trusted-diagnosis.mjs analyze
+
+      - name: Upload sanitized advisory diagnosis report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: secrex-failure-diagnosis-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/diagnosis-out
+          if-no-files-found: warn
+          retention-days: 14
