@@ -136,4 +136,4 @@ The full list is in the [README](../README.md#environment-variables).
 | `413` when sending attachments | Raise the request size limit in your reverse proxy to 5 MB. |
 | The CLI says the host does not match the default host | Add `--host secrex.example.com`. |
 
-The scripts in [`deploy/`](../deploy/README.md) and the release workflow are for the maintainers' own server. You do not need them.
+The release workflow is for the maintainers to publish the CLI packages and the Docker image. You do not need it to run your own server.

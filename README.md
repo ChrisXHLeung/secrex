@@ -227,7 +227,7 @@ See [cli/README.md](cli/README.md) for scripting examples, exit codes, and proto
 
 ---
 
-## Testing and Deployment
+## Testing and Release
 
 - **Testing**: Tests run only in GitHub Actions, through the manually triggered [`secrex-ci.yml`](.github/workflows/secrex-ci.yml).
-- **Release and deployment**: See [deploy/README.md](deploy/README.md).
+- **Release**: The manually triggered [`secrex-release.yml`](.github/workflows/secrex-release.yml) workflow only publishes the CLI packages and the Docker image. It does not deploy anything.
