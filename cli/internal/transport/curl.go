@@ -109,7 +109,7 @@ func durationSeconds(d, fallback time.Duration) int {
 //   - args[0] is ALWAYS "-q" (disables .curlrc / implicit curl config).
 //   - Only validated HTTPS origins (default https://secrex.scaletag.top) on port 443.
 //   - Certificate verification remains enabled (never -k/--insecure/--proxy-insecure), minimum TLS 1.2.
-//   - Redirects are strictly disabled (--proto =https, --proto-redir -all, --max-redirs 0, no -L).
+//   - Redirects are strictly disabled (--proto =https, --proto-redir =https for curl 8.18+ compatibility, --max-redirs 0, no -L, and 3xx responses rejected in Go).
 //   - Request body is ALWAYS piped via stdin (--data-binary @-), never placed in argv.
 //   - Origin header matches the validated origin; Content-Type and Accept are application/json.
 func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, string, error) {
@@ -136,7 +136,7 @@ func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, st
 		"-q",
 		"-sS",
 		"--proto", "=https",
-		"--proto-redir", "-all",
+		"--proto-redir", "=https",
 		"--max-redirs", "0",
 		"--tlsv1.2",
 		"--connect-timeout", strconv.Itoa(connectTimeoutSec),

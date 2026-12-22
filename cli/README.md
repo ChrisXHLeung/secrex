@@ -97,5 +97,5 @@ mkdir -m 0700 ./example-received
 ## Security & Protocol Guarantees
 
 - **Crypto (`secrex-v1`, Go stdlib only)**: RFC 5869 HKDF-SHA-256 (`salt = id (16 B)`, `IKM = password (32 B)`), AES-256-GCM (`12 B` random nonces, `16 B` tag, length-prefixed big-endian AAD), gzip v2 bundle framing (with v1 and legacy UTF-8 decryption compatibility), and independent sender revocation (`X-Secrex-Revoke-Verifier`).
-- **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir -all`, `--max-redirs 0`, `--tlsv1.2`, `--data-binary @-` (body via stdin only), timeouts, and `5 MiB` response cap.
+- **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir =https`, `--max-redirs 0` (no `-L`, plus explicit `3xx` rejection), `--tlsv1.2`, `--data-binary @-` (body via stdin only), timeouts, and `5 MiB` response cap.
 - **Zero write on failure**: Full AEAD authentication, bounded decompression, bundle validation, and attachment filename/symlink/containment checks finish in memory before any plaintext is written to stdout or disk.
