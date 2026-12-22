@@ -2,6 +2,12 @@ name: Secrex Isolated Verification
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Jobs to run (a release requires a full run)
+        type: choice
+        options: [full, cli-install]
+        default: full
 
 permissions:
   contents: read
@@ -11,6 +17,7 @@ env:
 
 jobs:
   verify:
+    if: inputs.scope != 'cli-install'
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
@@ -76,6 +83,7 @@ jobs:
           retention-days: 7
 
   cli-build:
+    if: inputs.scope != 'cli-install'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -113,7 +121,7 @@ jobs:
           exit "$failed"
 
   cli-token:
-    needs: cli-build
+    needs: cli-build # also skipped when cli-build is skipped
     strategy:
       fail-fast: false
       matrix:

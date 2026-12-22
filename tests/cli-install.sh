@@ -65,6 +65,22 @@ check_help() {
     "exit=$status output=$(yes_no test -n "$output") from-install-dir=$(yes_no test "${found%.exe}" = "$dir/secrex")"
 }
 
+# The released CLI must support emailed attachments. Both commands stop before any network request.
+check_email_features() {
+  local code output
+  output=$(printf 'text' | HOME="$home" "$target" send --email-to name@example.com --message-file - 2>&1)
+  code=$?
+  report 'send --email-to without a saved token' \
+    "exit=2 output=error: --email-to requires an API token, but none is saved for secrex.scaletag.top; run 'secrex token set' first" \
+    "exit=$code output=$output"
+  printf 'not an attachment' >"$root/not-an-attachment"
+  output=$(printf 'unused' | HOME="$home" "$target" receive --attachment "$root/not-an-attachment" \
+    --attachment-password-file - --stdout 2>&1)
+  code=$?
+  report 'receive --attachment with an invalid file' \
+    'exit=5 output=error: this file is not a valid Secrex attachment' "exit=$code output=$output"
+}
+
 check_install() {
   show_output
   report "$1" "exit=0 files=$binary" "exit=$code files=$(entries)"
@@ -80,6 +96,7 @@ test_install() {
   new_home install
   install_from "$script"
   check_install 'first install'
+  check_email_features
   cp "$target" "$root/first"
   printf 'old version\n' >"$target"
   report 'old version in place before update' 'differs-from-release=yes' \
