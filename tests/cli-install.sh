@@ -332,20 +332,7 @@ test_shells() {
     "$(installed .local/bin)$new_terminal" ''
   terminal "$name" bash-login
 
-  new_home zsh
-  shell=/usr/bin/zsh
-  install_from "$script"
-  check zsh 0 "$in_local" "$(file .zshrc "$added")" "$(installed .local/bin)$(added_to .zshrc)$new_terminal" ''
-  terminal zsh zsh
-
-  new_home zdotdir
-  shell=/usr/bin/zsh
-  zdotdir="$home/zsh files"
-  mkdir "$zdotdir"
-  install_from "$script"
-  check 'zsh with ZDOTDIR' 0 "$in_local" "$(file 'zsh files/.zshrc' "$added")" \
-    "$(installed .local/bin)$(added_to 'zsh files/.zshrc')$new_terminal" ''
-  terminal 'zsh with ZDOTDIR' zsh
+  test_zsh
 
   fish_line='contains -- $HOME/.local/bin $PATH; or set -gx PATH $HOME/.local/bin $PATH'
   fish_added="# Added by the Secrex installer[LF]$fish_line[LF]"
@@ -381,6 +368,23 @@ test_shells() {
   check 'a settings file is read-only' 1 "$in_local" "$(file .bash_profile "$added")$(file .bashrc 'alias a=b[LF]' 444)" \
     "$(installed .local/bin)$(added_to .bash_profile)" \
     '[LF]Secrex install: Secrex is installed, but these files could not be updated:[LF]  <home>/.bashrc[LF]New terminals may not find the secrex command. Make the files writable and run the install command again.[LF]Until then, start Secrex by its full path: <home>/.local/bin/secrex[LF]'
+}
+
+test_zsh() {
+  new_home zsh
+  shell=/usr/bin/zsh
+  install_from "$script"
+  check zsh 0 "$in_local" "$(file .zshrc "$added")" "$(installed .local/bin)$(added_to .zshrc)$new_terminal" ''
+  terminal zsh zsh
+
+  new_home zdotdir
+  shell=/usr/bin/zsh
+  zdotdir="$home/zsh files"
+  mkdir "$zdotdir"
+  install_from "$script"
+  check 'zsh with ZDOTDIR' 0 "$in_local" "$(file 'zsh files/.zshrc' "$added")" \
+    "$(installed .local/bin)$(added_to 'zsh files/.zshrc')$new_terminal" ''
+  terminal 'zsh with ZDOTDIR' zsh
 }
 
 # macOS ships bash 3.2. This runs that version on Linux, with the archive downloaded earlier.
@@ -486,8 +490,15 @@ case "${1:-}" in
   install) test_install ;;
   settings)
     test_folders
-    # zsh, fish, symlinks and permissions do not work the same way in Git Bash.
-    [[ -n "$windows" ]] || { test_linked_folders; test_shells; test_old_bash; }
+    # zsh, fish, symlinks and permissions do not work the same way in Git Bash. On macOS, only its
+    # default shell is checked, and its own bash 3.2 already runs this file.
+    if [[ "$(uname -s)" == Darwin ]]; then
+      test_zsh
+    elif [[ -z "$windows" ]]; then
+      test_linked_folders
+      test_shells
+      test_old_bash
+    fi
     ;;
   failures) test_failed_download; test_truncated; test_symlink ;;
   no-unzip) test_no_unzip ;;

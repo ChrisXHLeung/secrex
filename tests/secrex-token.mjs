@@ -1,5 +1,5 @@
 // CI checks for the CLI API token, --email-to, typed input and receive, run against a mock server
-// on loopback (Linux and Windows).
+// on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -18,6 +18,8 @@ import { decrypt, encrypt, entry, fileName, newPassword, passwordBytes, readTarG
 
 if (process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
 const windows = process.platform === 'win32';
+const mac = process.platform === 'darwin';
+const caseInsensitive = windows || mac; // file names
 const exe = windows ? '.exe' : '';
 const root = mkdtempSync(join(process.env.RUNNER_TEMP, 'secrex-token-'));
 const work = join(root, 'work');
@@ -175,7 +177,7 @@ function handle(req, res) {
 function makeHome(name) {
   const dir = join(root, name);
   const tmp = join(dir, 'tmp');
-  const config = windows ? join(dir, 'AppData', 'Roaming') : join(dir, '.config');
+  const config = join(dir, ...(windows ? ['AppData', 'Roaming'] : mac ? ['Library', 'Application Support'] : ['.config']));
   mkdirSync(tmp, { recursive: true });
   if (windows) mkdirSync(config, { recursive: true });
   const env = { PATH: process.env.PATH, NO_PROXY: '*' };
@@ -282,7 +284,8 @@ async function setup() {
   }
   const server = https.createServer({ key: read(join(root, 'site.key')), cert: read(join(root, 'site.pem')) }, handle);
   server.addContext(untrusted, { key: read(join(root, 'untrusted.key')), cert: read(join(root, 'untrusted.pem')) });
-  server.listen(443, '127.0.0.1');
+  // Without root, macOS allows port 443 only on all addresses.
+  server.listen(443, mac ? '0.0.0.0' : '127.0.0.1');
   await once(server, 'listening');
   const crl = read(join(root, 'ca.crl'));
   const crlServer = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'application/pkix-crl' }).end(crl));
@@ -1173,8 +1176,8 @@ async function takenNames() {
       saveFiles, item => ['report.pdf', '.env'].forEach(file => original(item, file)), 3, {
         'cwd/files/report.pdf': f('original', '644'), 'cwd/files/report (2).pdf': f('1'), 'cwd/files/report (3).pdf': f('2'),
         'cwd/files/.env': f('original', '644'), 'cwd/files/.env (2)': f('3') }],
-    ['names differing only in case', { files: [['Readme.txt', '1'], ['README.txt', '2']] }, saveFiles, () => {}, windows ? 1 : 0,
-      { 'cwd/files/Readme.txt': f('1'), [windows ? 'cwd/files/README (2).txt' : 'cwd/files/README.txt']: f('2') }],
+    ['names differing only in case', { files: [['Readme.txt', '1'], ['README.txt', '2']] }, saveFiles, () => {}, caseInsensitive ? 1 : 0,
+      { 'cwd/files/Readme.txt': f('1'), [caseInsensitive ? 'cwd/files/README (2).txt' : 'cwd/files/README.txt']: f('2') }],
     ['name taken by a symlink', { files: [['report.pdf', '1']] }, saveFiles,
       item => symlinkSync(target, join(item.cwd, 'files', 'report.pdf'), 'file'), 1,
       { 'cwd/files/report.pdf': 'link', 'cwd/files/report (2).pdf': f('1') }],
@@ -1370,7 +1373,7 @@ const typing = 'To cancel, press Ctrl+C.';
 const reminder = 'Nothing has been sent yet.';
 const type = (...sends) => sends.map(send => ({ text: typing, send }));
 const describeText = text => (text.length < 200 ? text
-  : `${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex')}`);
+  : `${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex').slice(0, 16)}`);
 let typedCount = 0;
 
 // Types a text into send, then receives the secret to see what was really sent.
@@ -1398,7 +1401,7 @@ async function typedText() {
       ['Ctrl+Z, then more text', [...type('before\r', '\x1a\r'), { text: reminder, send: 'after\r.\r' }], 'before\n\nafter\n'],
     ] : [
       ['Ctrl+D, then more text', [...type('before\r', '\x04'), { text: reminder, send: 'after\r.\r' }], 'before\nafter\n'],
-      ['Ctrl+Z and fg, then more text', [...type('before\r', '\x1a'), { text: 'stopped-148', send: 'after\r.\r' }],
+      ['Ctrl+Z and fg, then more text', [...type('before\r', '\x1a'), { text: `stopped-${mac ? 146 : 148}`, send: 'after\r.\r' }],
         'before\nafter\n', { wrapper: shell }],
     ]),
   ]) {
@@ -1424,8 +1427,8 @@ async function typedTextRefused() {
     ['Ctrl+C', type('half\r', 'more', '\x03'), 'error: input canceled; no secret was created'],
     ['only the dot', type('.\r'), 'error: no text was entered; no secret was created'],
     ['only blank lines', type('\r  \r.\r'), 'error: no text was entered; no secret was created'],
-    ['one line too long', type(`${'x'.repeat(windows ? 10_050 : 4_100)}\r.\r`), longLine],
-    ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(1000)}\r.\r`), tooLong],
+    ['one line too long', type(`${'x'.repeat(windows ? 10_050 : mac ? 1_100 : 4_100)}\r.\r`), longLine],
+    ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(500)}\r${'x'.repeat(499)}\r.\r`), tooLong],
   ]) {
     const { result, outcome, name: files } = await sendTyped(home, steps);
     check(name, { exit_code: 2, requests: [], echo_after: true, message: [message], output_files: false },
@@ -1838,7 +1841,7 @@ if (ready) {
   await group('T12 control characters', controlCharacters);
   if (!windows) await group('C4 user guides', docs);
 }
-console.log('\nNOT VERIFIED here: macOS at run time, including its case-insensitive file names; a real Git Bash (mintty) window; a real email service'
+console.log('\nNOT VERIFIED here: a real Git Bash (mintty) window; a real email service'
   + (windows ? '; refusing input when a Windows console cannot hide it; a real Windows account with a Chinese name '
     + '(only its paths are simulated); the curl.exe shipped in System32; suspending a command, which Windows does not have' : '.'));
 console.log(JSON.stringify({ total: passed + failed, passed, failed }));

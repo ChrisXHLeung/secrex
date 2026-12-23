@@ -6,7 +6,7 @@ on:
       scope:
         description: Jobs to run (a release requires a full run)
         type: choice
-        options: [full, cli-install]
+        options: [full, cli-install, macos]
         default: full
 
 permissions:
@@ -17,7 +17,7 @@ env:
 
 jobs:
   verify:
-    if: inputs.scope != 'cli-install'
+    if: inputs.scope == 'full'
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
@@ -83,7 +83,7 @@ jobs:
           retention-days: 7
 
   cli-build:
-    if: inputs.scope != 'cli-install'
+    if: inputs.scope == 'full'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -121,11 +121,13 @@ jobs:
           exit "$failed"
 
   cli-token:
-    needs: cli-build # also skipped when cli-build is skipped
+    needs: cli-build
+    if: ${{ !cancelled() && (inputs.scope == 'macos' || needs.cli-build.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, windows-2025]
+        # macOS has a scope of its own, so that a missing macOS runner cannot hold up the other systems.
+        os: ${{ fromJSON(inputs.scope == 'macos' && '["macos-15"]' || '["ubuntu-26.04", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -158,7 +160,12 @@ jobs:
             echo 'PYTHON=python' >>"$GITHUB_ENV"
           else
             echo "$entry" | sudo tee -a /etc/hosts
-            sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              # The certificate commands need OpenSSL; macOS itself ships LibreSSL.
+              echo "$(brew --prefix openssl@3)/bin" >>"$GITHUB_PATH"
+            else
+              sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+            fi
             echo 'PYTHON=python3' >>"$GITHUB_ENV"
           fi
       - name: Check API token behavior against a mock server
@@ -168,8 +175,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS install is not verified in CI for now (no macOS runner was assigned).
-        os: [ubuntu-26.04, windows-2025]
+        os: ${{ fromJSON(inputs.scope == 'macos' && '["macos-15"]' || '["ubuntu-26.04", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -196,7 +202,8 @@ jobs:
           fish --version
       - name: Choose the folder and change shell settings
         if: ${{ !cancelled() }}
-        run: bash tests/cli-install.sh settings
+        # On macOS, use the system bash 3.2.
+        run: ${{ runner.os == 'macOS' && '/bin/bash' || 'bash' }} tests/cli-install.sh settings
       - name: Refuse unsafe installs
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: bash tests/cli-install.sh failures
