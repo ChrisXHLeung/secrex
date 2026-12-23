@@ -225,10 +225,23 @@ jobs:
         run: /bin/bash tests/cli-install.sh install
       - name: Install zsh and fish
         if: ${{ !cancelled() && runner.os == 'Linux' }}
+        timeout-minutes: 7
         run: |
           set -eu
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends --allow-downgrades \
+          # A stalled mirror must fail here, with its output in the log, long before the job runs out of time.
+          # apt LIMIT ARGUMENT...: run apt-get for at most LIMIT seconds.
+          apt() {
+            local limit=$1 code=0
+            shift
+            echo "$(date -u +%T) apt-get $1: start (limit ${limit}s)"
+            sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10 "$limit" apt-get \
+              -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+              -o DPkg::Lock::Timeout=60 -o Dpkg::Use-Pty=0 "$@" </dev/null || code=$?
+            echo "$(date -u +%T) apt-get $1: exit code $code (124 means the time limit)"
+            return "$code"
+          }
+          apt 180 update
+          apt 180 install -y --no-install-recommends --allow-downgrades \
             zsh=5.9-8ubuntu3 zsh-common=5.9-8ubuntu3 fish=4.2.1-3.2 fish-common=4.2.1-3.2
           zsh --version
           fish --version
