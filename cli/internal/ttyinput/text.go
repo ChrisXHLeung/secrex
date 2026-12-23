@@ -14,7 +14,7 @@ import (
 const (
 	// endKey is the character of Ctrl+D.
 	endKey = 0x04
-	// textReadBytes is large because a Windows console limits a line to the size of the read.
+	// textReadBytes is the size of one read from a terminal that stty has set up.
 	textReadBytes = 10000
 	// After the text is finished, input is thrown away until none arrives for discardQuiet, which is longer
 	// than the pause between the repeats of a key that is held down. discardLimit is the longest total time.
@@ -36,24 +36,19 @@ type TextMessages struct {
 	Prompt string
 	// Again follows the first Ctrl+D.
 	Again string
-	// Lost is printed instead if a character of the line could not be read back from the screen.
-	Lost string
 }
 
-// piece is typed text up to the next line break or Ctrl+D.
+// piece is what was typed up to the next line break or Ctrl+D.
 type piece struct {
-	text []byte
-	end  byte // '\n' or endKey, which is not part of text
-	// whole means that text is the entire line, because the part before the last Ctrl+D could still be edited.
-	whole bool
+	text []byte // the entire line, also what was typed before the last Ctrl+D
+	end  byte   // '\n' or endKey, which is not part of text
+	// bare means that nothing was typed on the line since the last Ctrl+D.
+	bare bool
 	// cut means that the terminal may have dropped characters without notice.
 	cut bool
-	// lost means that a character at the cursor is missing.
-	lost bool
 }
 
-// textTerminal is a terminal that edits and echoes lines itself and reports Ctrl+D at once, wherever the
-// cursor is.
+// textTerminal is a terminal that echoes what is typed, deletes with Backspace, and reports Ctrl+D at once.
 type textTerminal struct {
 	// apply sets the terminal up. It is called again after the process was suspended.
 	apply func() error
@@ -62,7 +57,7 @@ type textTerminal struct {
 	// read waits for the next piece. line is what was typed on the same line before the last Ctrl+D; it has
 	// already been shown again.
 	read func(line []byte) (piece, error)
-	// show writes text of the user to the screen, and never to a file that output is redirected to.
+	// show writes the unfinished line to the screen, and never to a file that output is redirected to.
 	show func(text []byte)
 	// discard throws away input that is waiting.
 	discard func()
@@ -95,7 +90,7 @@ func ReadText(in *os.File, out io.Writer, messages TextMessages, maxBytes int) (
 		}
 	}
 
-	term, err := openTextTerminal(in, out)
+	term, err := openTextTerminal(in, out, maxBytes)
 	if err != nil {
 		return nil, setupError()
 	}
@@ -168,12 +163,7 @@ func ReadText(in *os.File, out io.Writer, messages TextMessages, maxBytes int) (
 			typed = bytes.TrimSuffix(typed, []byte("\r"))
 			size++
 		}
-		same := len(typed) == 0
-		if p.whole {
-			same = bytes.Equal(typed, line)
-			line = line[:0]
-		}
-		size += len(line) + len(typed)
+		size += len(typed)
 		if problem == nil && p.cut {
 			problem = ErrLineTooLong
 		}
@@ -181,7 +171,7 @@ func ReadText(in *os.File, out io.Writer, messages TextMessages, maxBytes int) (
 			problem = ErrTextTooLong
 		}
 		if problem == nil {
-			line = append(line, typed...)
+			line = append(line[:0], typed...)
 		} else {
 			line = line[:0]
 		}
@@ -195,7 +185,7 @@ func ReadText(in *os.File, out io.Writer, messages TextMessages, maxBytes int) (
 			pressed = false
 			continue
 		}
-		if problem != nil || pressed && same && !p.lost {
+		if problem != nil || pressed && p.bare {
 			term.discard()
 			if problem != nil {
 				return fail(problem)
@@ -211,12 +201,8 @@ func ReadText(in *os.File, out io.Writer, messages TextMessages, maxBytes int) (
 			_, _ = io.WriteString(out, "\n")
 			return append(text, line...), nil
 		}
-		message := messages.Again
-		if p.lost {
-			message = messages.Lost
-		}
-		pressed = !p.lost
-		_, _ = io.WriteString(out, "\n"+message)
+		pressed = true
+		_, _ = io.WriteString(out, "\n"+messages.Again)
 		term.show(line)
 	}
 }
@@ -265,15 +251,16 @@ type pieceReader struct {
 	rest []byte
 }
 
-func (r *pieceReader) read([]byte) (piece, error) {
-	limit := maxTypedLine()
-	p := piece{text: make([]byte, 0, limit)}
+func (r *pieceReader) read(line []byte) (piece, error) {
+	limit := len(line) + maxTypedLine()
+	p := piece{text: append(make([]byte, 0, limit), line...)}
 	for {
 		for i, c := range r.rest {
 			if c == '\n' || c == endKey {
 				clear(r.rest[:i])
 				r.rest = r.rest[i+1:]
 				p.end = c
+				p.bare = len(p.text) == len(line)
 				p.cut = len(p.text) == limit
 				return p, nil
 			}

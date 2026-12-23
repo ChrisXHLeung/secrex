@@ -58,12 +58,14 @@ To type the text, run:
 secrex send
 ```
 
-Type or paste the text and press Ctrl+D twice to send it. You do not need to press Enter first, and the cursor can be anywhere in the line. Ctrl+C cancels at any time, and no secret is created.
+Type or paste the text and press Ctrl+D twice to send it. You do not need to press Enter first. Ctrl+C cancels at any time, and no secret is created.
 
 After the first Ctrl+D, Secrex prints `Press Ctrl+D again to send.` and shows the current line again. Nothing has been sent yet:
 
 - Press Ctrl+D again to send. There is no time limit.
 - Or go on typing. The new text continues the same line, without a line break. To send later, press Ctrl+D twice again.
+
+On Windows, the arrow keys do not move the cursor within the line. Use Backspace to correct it.
 
 On macOS, Linux, WSL, and usually in Git Bash, Backspace can no longer change the part of the line that you typed before the first Ctrl+D. If it has a mistake, press Ctrl+C and start again. Some terminals show `^D` when you press Ctrl+D; it is not part of the text. If you hold Ctrl+D down, it counts as pressed twice.
 

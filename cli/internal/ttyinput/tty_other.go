@@ -28,7 +28,7 @@ func isInteractive(f *os.File) bool {
 	return err == nil
 }
 
-func openTextTerminal(in *os.File, out io.Writer) (*textTerminal, error) {
+func openTextTerminal(in *os.File, out io.Writer, _ int) (*textTerminal, error) {
 	return openSttyText(in, out)
 }
 

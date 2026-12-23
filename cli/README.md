@@ -43,7 +43,7 @@ To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag o
 ./secrex send --email-to name@example.com      # the same, and email it (closed-source server only)
 ```
 
-Without `--message`, `--message-file`, and `--attach`, and with stdin on a terminal, `send` asks for the text. Pressing Ctrl+D twice in a row sends it, without Enter and with the cursor anywhere in the line; Ctrl+C cancels. After the first Ctrl+D, the unfinished line is shown again, and anything typed then continues it and starts the count again. Pasted `U+0004` characters count as Ctrl+D. The end of input, such as a closed terminal, never sends anything. If the terminal cannot be set up to report Ctrl+D, the command exits with `2` and suggests `--message-file`. Line endings become LF, and none is added to an unfinished last line. If stdin is not a terminal, the command exits with `2` as before.
+Without `--message`, `--message-file`, and `--attach`, and with stdin on a terminal, `send` asks for the text. Pressing Ctrl+D twice in a row sends it, also without Enter; Ctrl+C cancels. In a Windows console, the arrow keys do not move the cursor, and only Backspace corrects the line. After the first Ctrl+D, the unfinished line is shown again, and anything typed then continues it and starts the count again. Pasted `U+0004` characters count as Ctrl+D. The end of input, such as a closed terminal, never sends anything. If the terminal cannot be set up to report Ctrl+D, the command exits with `2` and suggests `--message-file`. Line endings become LF, and none is added to an unfinished last line. If stdin is not a terminal, the command exits with `2` as before.
 
 For scripts:
 

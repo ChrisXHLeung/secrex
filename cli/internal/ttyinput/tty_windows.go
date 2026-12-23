@@ -17,15 +17,20 @@ const (
 	enableProcessedInput = 0x0001
 	enableLineInput      = 0x0002
 	enableEchoInput      = 0x0004
-	// With enableVirtualTerminalInput, arrow keys would arrive as text instead of moving the cursor.
+	// With enableVirtualTerminalInput, arrow keys would arrive as text instead of being ignored.
 	enableVirtualTerminalInput = 0x0200
+
+	enableProcessedOutput = 0x0001
+	enableWrapAtEOLOutput = 0x0002
+	// With enableVirtualTerminalProcessing, the cursor would stay in the last column after a full row, so
+	// the width of a character there could not be measured.
+	enableVirtualTerminalProcessing = 0x0004
+	disableNewlineAutoReturn        = 0x0008
 
 	fileNameInfoClass = 2
 
-	errorOperationAborted = syscall.Errno(995)
-
-	// newLineEditorBuild is the first Windows build whose console has the rewritten line editor.
-	newLineEditorBuild = 26100
+	// consoleReadUnits is the most that one read of a console returns, in UTF-16 units.
+	consoleReadUnits = 4096
 )
 
 // resumeSignals is empty, because Windows does not suspend processes.
@@ -35,13 +40,11 @@ var (
 	kernel32                         = syscall.NewLazyDLL("kernel32.dll")
 	procSetConsoleMode               = kernel32.NewProc("SetConsoleMode")
 	procGetFileInformationByHandleEx = kernel32.NewProc("GetFileInformationByHandleEx")
-	procReadConsole                  = kernel32.NewProc("ReadConsoleW")
-	procReadConsoleOutputCharacter   = kernel32.NewProc("ReadConsoleOutputCharacterW")
 	procGetConsoleScreenBufferInfo   = kernel32.NewProc("GetConsoleScreenBufferInfo")
+	procSetConsoleCursorPosition     = kernel32.NewProc("SetConsoleCursorPosition")
 	procGetNumberOfConsoleInputs     = kernel32.NewProc("GetNumberOfConsoleInputEvents")
 	procFlushConsoleInputBuffer      = kernel32.NewProc("FlushConsoleInputBuffer")
 	procPeekNamedPipe                = kernel32.NewProc("PeekNamedPipe")
-	procRtlGetNtVersionNumbers       = syscall.NewLazyDLL("ntdll.dll").NewProc("RtlGetNtVersionNumbers")
 )
 
 func isConsole(f *os.File) bool {
@@ -90,9 +93,8 @@ func isInteractive(f *os.File) bool {
 	return isTerminal(f) || isMsysTerminal(f, "-to-master")
 }
 
-// maxTypedLine is the line length from which the console may have dropped characters without notice:
-// it accepts no more than fits in the buffer of the read, which is textReadBytes. A console counts UTF-16
-// units, Git Bash counts bytes.
+// maxTypedLine is the line length from which Git Bash may have dropped characters without notice. Lines in a
+// Windows console have no such limit.
 func maxTypedLine() int {
 	return textReadBytes - 10
 }
@@ -126,21 +128,21 @@ func disableEcho(in *os.File) (func(), error) {
 	return restore, nil
 }
 
-func openTextTerminal(in *os.File, out io.Writer) (*textTerminal, error) {
+func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, error) {
 	handle := syscall.Handle(in.Fd())
 	var saved uint32
 	if syscall.GetConsoleMode(handle, &saved) != nil {
 		return openSttyText(in, out)
 	}
 	for _, proc := range []*syscall.LazyProc{
-		procReadConsole, procReadConsoleOutputCharacter, procGetConsoleScreenBufferInfo,
+		procGetConsoleScreenBufferInfo, procSetConsoleCursorPosition,
 		procGetNumberOfConsoleInputs, procFlushConsoleInputBuffer,
 	} {
 		if err := proc.Find(); err != nil {
 			return nil, err
 		}
 	}
-	// The console echoes to the screen even if the output of the process is redirected. The handle stays
+	// Typed text is echoed to the screen even if the output of the process is redirected. The handle stays
 	// open until the process ends, because an abandoned read can still use it.
 	name, err := syscall.UTF16PtrFromString("CONOUT$")
 	if err != nil {
@@ -151,45 +153,56 @@ func openTextTerminal(in *os.File, out io.Writer) (*textTerminal, error) {
 	if err != nil {
 		return nil, err
 	}
-	mode := saved&^enableVirtualTerminalInput | enableProcessedInput | enableLineInput | enableEchoInput
-	apply := func() error { return setConsoleMode(handle, mode) }
-	if err := apply(); err != nil {
+	var savedScreen uint32
+	if err := syscall.GetConsoleMode(screen, &savedScreen); err != nil {
 		return nil, err
 	}
-	c := &console{in: handle, screen: screen, newEditor: hasNewLineEditor(), buf: make([]uint16, textReadBytes)}
-	return &textTerminal{
-		apply:   apply,
-		restore: func() { _ = setConsoleMode(handle, saved) },
-		read:    c.read,
-		show:    func(text []byte) { c.show(utf16.Encode([]rune(string(text)))) },
-		discard: c.discard,
-	}, nil
-}
-
-func hasNewLineEditor() bool {
-	if procRtlGetNtVersionNumbers.Find() != nil {
-		return false
+	mode := saved&^(enableLineInput|enableEchoInput|enableVirtualTerminalInput) | enableProcessedInput
+	screenMode := savedScreen&^(enableVirtualTerminalProcessing|disableNewlineAutoReturn) |
+		enableProcessedOutput | enableWrapAtEOLOutput
+	apply := func() error {
+		if err := setConsoleMode(handle, mode); err != nil {
+			return err
+		}
+		return setConsoleMode(screen, screenMode)
 	}
-	var major, minor, build uint32
-	_, _, _ = procRtlGetNtVersionNumbers.Call(
-		uintptr(unsafe.Pointer(&major)), uintptr(unsafe.Pointer(&minor)), uintptr(unsafe.Pointer(&build)))
-	return build&0xffff >= newLineEditorBuild // the high bits hold the kind of build
+	restore := func() {
+		_ = setConsoleMode(handle, saved)
+		_ = setConsoleMode(screen, savedScreen)
+	}
+	if err := apply(); err != nil {
+		restore()
+		return nil, err
+	}
+	c := &console{
+		in:       handle,
+		screen:   screen,
+		maxBytes: maxBytes,
+		buf:      make([]uint16, consoleReadUnits),
+		line:     make([]typedChar, 0, maxBytes+1),
+	}
+	return &textTerminal{apply: apply, restore: restore, read: c.read, show: c.show, discard: c.discard}, nil
 }
 
-// console reads text from a Windows console, whose own line editor stays in use.
+// console reads single keys from a Windows console and echoes them. Its line can be edited only at the end,
+// as in other terminals. The line editor of the console is not used, because it erases or overwrites text
+// after the cursor when Ctrl+D is pressed.
 type console struct {
-	in        syscall.Handle
-	screen    syscall.Handle
-	newEditor bool
-	buf       []uint16
+	in       syscall.Handle
+	screen   syscall.Handle
+	maxBytes int
+	buf      []uint16
+	rest     []uint16 // the part of buf that is not processed yet
+	afterCR  bool     // the last character was a carriage return
+	// line is the unfinished line. Once it is longer than maxBytes, it no longer changes, so that the text
+	// is refused.
+	line []typedChar
+	size int // the length of line in UTF-8
 }
 
-// readConsoleControl is CONSOLE_READCONSOLE_CONTROL.
-type readConsoleControl struct {
-	length          uint32
-	initialChars    uint32
-	ctrlWakeupMask  uint32
-	controlKeyState uint32
+type typedChar struct {
+	char  rune
+	cells int // how far the cursor moved when char was echoed
 }
 
 type coord struct {
@@ -205,155 +218,200 @@ type screenBufferInfo struct {
 	maxWindow  coord
 }
 
-// read returns a line, or the text around the cursor when Ctrl+D is pressed. If possible, line can still be
-// edited.
-func (c *console) read(line []byte) (piece, error) {
-	defer clear(c.buf)
-	limit := maxTypedLine()
-	initial := 0
-	if units := utf16.Encode([]rune(string(line))); len(units) < limit && c.canEdit(line) {
-		initial = copy(c.buf, units)
-	}
-	p := piece{end: '\n', whole: initial > 0}
+// read does not need the line that it is given, because it is still in c.line.
+func (c *console) read([]byte) (piece, error) {
+	bare := true
 	for {
-		control := readConsoleControl{initialChars: uint32(initial), ctrlWakeupMask: 1 << endKey}
-		control.length = uint32(unsafe.Sizeof(control))
-		var n uint32
-		ok, _, err := procReadConsole.Call(
-			uintptr(c.in),
-			uintptr(unsafe.Pointer(&c.buf[0])),
-			uintptr(len(c.buf)),
-			uintptr(unsafe.Pointer(&n)),
-			uintptr(unsafe.Pointer(&control)),
-		)
-		if ok == 0 {
-			return piece{}, err
-		}
-		if n == 0 {
-			if err == errorOperationAborted { // Ctrl+C or Ctrl+Break
-				return piece{}, ErrCanceled
-			}
-			return piece{}, io.EOF
-		}
-		units := c.buf[:n]
-		if len(units) >= limit {
-			p.cut = true
-		}
-		for i, u := range units {
-			if u == endKey {
-				p.end = endKey
-				before, after := units[:i], units[i+1:]
-				if len(after) > 0 {
-					after, p.lost = c.afterCursor(after)
-					// Move the cursor to the end of the line, and show again what the console has erased.
-					c.show(after)
-				}
-				units = append(append(make([]uint16, 0, len(units)), before...), after...)
-				if paired := dropUnpaired(units); len(paired) < len(units) {
-					units, p.lost = paired, true
-				}
-				p.text = []byte(string(utf16.Decode(units)))
-				clear(units)
-				return p, nil
+		if c.afterCR && len(c.rest) > 0 {
+			c.afterCR = false
+			if c.rest[0] == '\n' {
+				c.take(1)
 			}
 		}
-		if units[len(units)-1] == '\n' {
-			p.text = []byte(string(utf16.Decode(units[:len(units)-1])))
+		n := 0
+		for n < len(c.rest) && !isEditingKey(c.rest[n]) {
+			n++
+		}
+		all := n == len(c.rest)
+		if all && n > 0 && c.rest[n-1] >= 0xd800 && c.rest[n-1] < 0xdc00 {
+			n-- // the other half of the surrogate pair comes with the next read
+		}
+		if n > 0 {
+			bare = false
+			// The width matters only if the characters can be deleted before the line is shown again.
+			c.add(utf16.Decode(c.rest[:n]), all || isBackspace(c.rest[n]))
+			c.take(n)
+		}
+		if all {
+			if err := c.fill(); err != nil {
+				return piece{}, err
+			}
+			continue
+		}
+
+		key := c.rest[0]
+		c.take(1)
+		switch {
+		case isBackspace(key):
+			bare = false
+			c.deleteLast()
+		case key == endKey:
+			return piece{text: c.text(), end: endKey, bare: bare}, nil
+		default:
+			c.afterCR = key == '\r'
+			c.write([]rune("\r\n"))
+			p := piece{text: c.text(), end: '\n'}
+			c.reset()
 			return p, nil
 		}
-		// The line is longer than the buffer. The next read returns the rest.
-		p.cut = true
-		initial = 0
 	}
 }
 
-// canEdit reports whether a line that is already on the screen can be handed back to the line editor. The
-// old one counts one column per character, so it would redraw other lines in the wrong place.
-func (c *console) canEdit(line []byte) bool {
-	if c.newEditor {
-		return true
-	}
-	for _, b := range line {
-		if b < 0x20 || b > 0x7e {
-			return false
-		}
-	}
-	return true
+func isEditingKey(u uint16) bool {
+	return u == '\r' || u == '\n' || u == endKey || isBackspace(u)
 }
 
-// afterCursor returns the text from the cursor on, given what the console returned after the Ctrl+D
-// character.
-//
-// Newer consoles insert that character and erase the text after it from the screen. Older ones, before the
-// line editor was rewritten in Windows Terminal 1.19, write it over the character at the cursor and return
-// one meaningless character at the end instead, but leave the screen alone. The overwritten character is
-// then read from the screen. lost means that this was not possible.
-func (c *console) afterCursor(after []uint16) (text []uint16, lost bool) {
-	var info screenBufferInfo
-	ok, _, _ := procGetConsoleScreenBufferInfo.Call(uintptr(c.screen), uintptr(unsafe.Pointer(&info)))
-	if ok == 0 {
-		return after, true
-	}
-	count := len(after) + 1
-	cells := make([]uint16, 2*count) // a cell can hold a surrogate pair
-	defer clear(cells)
+// isBackspace also accepts the character of Ctrl+Backspace.
+func isBackspace(u uint16) bool {
+	return u == '\b' || u == 0x7f
+}
+
+// fill waits for input and adds it to rest.
+func (c *console) fill() error {
+	kept := copy(c.buf, c.rest)
+	c.rest = c.buf[:kept]
 	var n uint32
-	ok, _, _ = procReadConsoleOutputCharacter.Call(
-		uintptr(c.screen),
-		uintptr(unsafe.Pointer(&cells[0])),
-		uintptr(count),
-		uintptr(uint32(uint16(info.cursor.x))|uint32(uint16(info.cursor.y))<<16),
-		uintptr(unsafe.Pointer(&n)),
-	)
-	if ok == 0 {
-		return after, true
+	if err := syscall.ReadConsole(c.in, &c.buf[kept], uint32(len(c.buf)-kept), &n, nil); err != nil {
+		return err
 	}
-	erased := true
-	for _, u := range cells {
-		if u != 0 && u != ' ' {
-			erased = false
+	if n == 0 { // Ctrl+Break
+		return io.EOF
+	}
+	c.rest = c.buf[:kept+int(n)]
+	return nil
+}
+
+// take removes n processed units from rest.
+func (c *console) take(n int) {
+	clear(c.rest[:n])
+	c.rest = c.rest[n:]
+}
+
+func (c *console) text() []byte {
+	text := make([]byte, 0, c.size)
+	for _, t := range c.line {
+		text = utf8.AppendRune(text, t.char)
+	}
+	return text
+}
+
+func (c *console) reset() {
+	clear(c.line)
+	c.line = c.line[:0]
+	c.size = 0
+}
+
+// show starts the line again with text that was typed before.
+func (c *console) show(text []byte) {
+	c.reset()
+	c.add([]rune(string(text)), true)
+}
+
+// add appends characters to the line and echoes them.
+func (c *console) add(chars []rune, measure bool) {
+	start := len(c.line)
+	for _, char := range chars {
+		if c.size > c.maxBytes {
 			break
 		}
+		c.line = append(c.line, typedChar{char: char})
+		c.size += utf8.RuneLen(char)
 	}
-	if erased {
-		return after, false
-	}
-
-	overwritten, next := cells[0], cells[1]
-	switch {
-	case overwritten == ' ' && info.cursor.x == info.size.x-1 && next != ' ' && next != after[0]:
-		overwritten = next // a wide character that did not fit at the end of the row
-	case overwritten == ' ' && next == ' ' && after[0] != ' ' && after[0] != '\t':
-		overwritten = '\t'
-	case overwritten == '^' && next >= '@' && next <= '_' && next != after[0]:
-		overwritten = next - '@' // a control character, shown as ^X
-	}
-	kept := after[:len(after)-1]
-	if overwritten == utf8.RuneError {
-		return kept, true
-	}
-	return append([]uint16{overwritten}, kept...), false
+	clear(chars)
+	c.echo(c.line[start:], measure)
 }
 
-// dropUnpaired removes halves of surrogate pairs.
-func dropUnpaired(units []uint16) []uint16 {
-	paired := make([]uint16, 0, len(units))
-	for i := 0; i < len(units); i++ {
+// echo writes characters to the screen, control characters as ^X. The console decides how wide a character
+// is, so with measure, the cursor is compared before and after each one that is not ASCII.
+func (c *console) echo(typed []typedChar, measure bool) {
+	shown := make([]rune, 0, 2*len(typed)) // not written yet
+	defer func() { clear(shown[:cap(shown)]) }()
+	for i := range typed {
+		t := &typed[i]
 		switch {
-		case !utf16.IsSurrogate(rune(units[i])):
-			paired = append(paired, units[i])
-		case i+1 < len(units) && utf16.DecodeRune(rune(units[i]), rune(units[i+1])) != utf8.RuneError:
-			paired = append(paired, units[i], units[i+1])
-			i++
+		case t.char < 0x20 && t.char != '\t':
+			shown = append(shown, '^', t.char^0x40)
+			t.cells = 2
+		case !measure || t.char >= 0x20 && t.char < 0x7f:
+			shown = append(shown, t.char)
+			t.cells = 1
+		default:
+			c.write(shown)
+			shown = shown[:0]
+			before, known := c.screenInfo()
+			c.write([]rune{t.char})
+			if after, ok := c.screenInfo(); ok && known {
+				t.cells = cellsBetween(before, after)
+			}
 		}
 	}
-	return paired
+	c.write(shown)
 }
 
-func (c *console) show(text []uint16) {
-	shown := utf16.Encode([]rune(string(echoed([]byte(string(utf16.Decode(text)))))))
-	defer clear(shown)
-	for rest := shown; len(rest) > 0; {
+// cellsBetween returns how many cells the cursor moved forward while one character was written.
+func cellsBetween(before, after screenBufferInfo) int {
+	cells := after.position() - before.position()
+	if cells < 0 && before.cursor.y == before.size.y-1 {
+		cells += int(after.size.x) // in the last row, a line break moves the text up instead of the cursor down
+	}
+	return max(cells, 0)
+}
+
+// position counts the cells before the cursor.
+func (i screenBufferInfo) position() int {
+	return int(i.cursor.y)*int(i.size.x) + int(i.cursor.x)
+}
+
+// deleteLast deletes the last character of the line, but never a line break.
+func (c *console) deleteLast() {
+	if len(c.line) == 0 || c.size > c.maxBytes {
+		return
+	}
+	last := &c.line[len(c.line)-1]
+	cells := last.cells
+	c.size -= utf8.RuneLen(last.char)
+	*last = typedChar{}
+	c.line = c.line[:len(c.line)-1]
+
+	info, ok := c.screenInfo()
+	if !ok {
+		return
+	}
+	end := info.position()
+	start := max(end-cells, 0) // the start of a long line can have left the screen buffer
+	width := int(info.size.x)
+	cursor := coord{x: int16(start % width), y: int16(start / width)}
+	if c.moveCursor(cursor) {
+		c.write([]rune(strings.Repeat(" ", end-start)))
+		c.moveCursor(cursor)
+	}
+}
+
+func (c *console) screenInfo() (info screenBufferInfo, ok bool) {
+	r, _, _ := procGetConsoleScreenBufferInfo.Call(uintptr(c.screen), uintptr(unsafe.Pointer(&info)))
+	return info, r != 0
+}
+
+func (c *console) moveCursor(to coord) bool {
+	// COORD is passed by value.
+	r, _, _ := procSetConsoleCursorPosition.Call(uintptr(c.screen), uintptr(uint32(uint16(to.x))|uint32(uint16(to.y))<<16))
+	return r != 0
+}
+
+func (c *console) write(text []rune) {
+	units := utf16.Encode(text)
+	defer clear(units)
+	for rest := units; len(rest) > 0; {
 		var n uint32
 		if syscall.WriteConsole(c.screen, &rest[0], uint32(min(len(rest), 8000)), &n, nil) != nil || n == 0 {
 			return
@@ -363,6 +421,8 @@ func (c *console) show(text []uint16) {
 }
 
 func (c *console) discard() {
+	c.take(len(c.rest))
+	c.reset()
 	for start := time.Now(); time.Since(start) < discardLimit; {
 		_, _, _ = procFlushConsoleInputBuffer.Call(uintptr(c.in))
 		time.Sleep(discardQuiet)

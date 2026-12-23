@@ -25,7 +25,6 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | `secret text must be valid UTF-8` | Save the text file again as UTF-8. In Notepad, use **Save as** and set the encoding to UTF-8. |
 | `secret text exceeds maximum allowed size (12,000 bytes)` | Shorten the text, or send it as a file with `--attach`. |
 | `cannot set up the terminal for typing` | Save the text in a file and send it with `--message-file`. Nothing was sent. |
-| `The character at the cursor could not be read` | Nothing was sent yet. An older Windows console lost the character that the cursor was on, for example an emoji. Check the line that is shown again. To correct it, press Ctrl+C and start again. |
 | `one of the lines is too long to type or paste` | Save the text in a file and send it with `--message-file`. Nothing was sent. |
 | `provide --message-file <path\|-> and/or at least one --attach <path>` | Secrex can ask for the text only in a terminal, and not together with `--title-file -`. In a script, use `--message` or `--message-file`. |
 | `each attached file must be 1 MiB or smaller` | Send a smaller file. Secrex cannot split files. |
