@@ -1,4 +1,5 @@
-// CI checks for the CLI API token, --email-to and saving with receive, run against a mock server on loopback (Linux and Windows).
+// CI checks for the CLI API token, --email-to, typed input and receive, run against a mock server
+// on loopback (Linux and Windows).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -37,7 +38,9 @@ const accepted = new Set([tokenA, tokenB]);
 
 // ---- Reporting. No log line may contain a token, password or revoke code. ----
 const attachmentPassword = /\b[0-9A-Z]{4}(?:-[0-9A-Z]{4}){7}\b/gi;
-const redact = value => String(value).replace(attachmentPassword, '[REDACTED]').replace(/[\w-]{43,}/g, '[REDACTED]');
+// Invisible characters that JSON leaves as they are become codes, so that the log can be read.
+const redact = value => String(value).replace(attachmentPassword, '[REDACTED]').replace(/[\w-]{43,}/g, '[REDACTED]')
+  .replace(/[\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 let item = 'setup';
 let failed = 0;
 let passed = 0;
@@ -97,9 +100,13 @@ function authLabel(header) {
   return 'unexpected value';
 }
 
+// The exact answer of server/ and of the official server to a wrong password. Only this one allows another try.
+const unavailable = 'This secret is unavailable or the share password is incorrect.';
+
 // Shares placed by the receive checks behave like the real server and can change files at a chosen moment.
 function strictShare(share, action, body) {
-  const { session } = JSON.parse(body);
+  const { session, claim } = JSON.parse(body);
+  if (action === 'claim' && claim !== share.claim) return false;
   if (share.ended || (share.session && share.session !== session)) return false;
   share.session = session;
   const hook = action === 'claim' ? 'onClaim' : 'onEnd';
@@ -113,7 +120,8 @@ function answer(action, id, auth, body) {
   if (action === 'email') return emailReply;
   if (action !== 'create') {
     const share = shares.get(id);
-    if (share?.strict && !strictShare(share, action, body)) return [404, { error: 'unavailable' }];
+    if (action === 'claim' && share?.reply) return share.reply;
+    if (share?.strict && !strictShare(share, action, body)) return [404, { error: unavailable }];
     if (action === 'claim') {
       const { payload, expiresAt } = shares.get(id);
       const { body: data, bodyNonce, wrapped, wrapNonce } = payload;
@@ -145,7 +153,7 @@ function handle(req, res) {
       record.temp = describeTemp(body);
     } catch { /* stays 'not inspected' and fails the check */ }
     requests.push(record);
-    if (action === 'email' && emailReply === 'drop') {
+    if ((action === 'email' && emailReply === 'drop') || (action === 'claim' && shares.get(match[1])?.reply === 'drop')) {
       req.socket.destroy();
       return;
     }
@@ -180,15 +188,16 @@ function makeHome(name) {
   return { env, tmp, tokens: join(config, 'secrex', 'tokens') };
 }
 
-async function run(home, args, { input = '', env = {}, cwd = work, closeStdout = false } = {}) {
+async function run(home, args, { input = '', env = {}, cwd = work, closeStdout = false, stdin = 'pipe' } = {}) {
   requests.length = 0;
   watchedTmp = home.tmp;
-  const child = spawn(bin, args, { cwd, env: { ...home.env, ...env }, timeout: 90_000 });
+  const child = spawn(bin, args, { cwd, env: { ...home.env, ...env }, timeout: 90_000,
+    stdio: [stdin === 'null device' ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
   const out = { stdout: [], stderr: [] };
   for (const name of ['stdout', 'stderr']) child[name].on('data', chunk => out[name].push(chunk));
   if (closeStdout) child.stdout.destroy();
-  child.stdin.on('error', () => {}); // the CLI may exit before reading its input
-  child.stdin.end(input);
+  child.stdin?.on('error', () => {}); // the CLI may exit before reading its input
+  if (stdin !== 'open pipe') child.stdin?.end(input); // a command that waits for an open pipe runs into the timeout
   const [code, signal] = await once(child, 'close');
   watchedTmp = null;
   return {
@@ -343,14 +352,15 @@ async function tokenInput() {
 }
 
 // Runs the CLI in a real terminal and types into it. See terminal.py.
-async function terminal(home, args, steps, env = {}) {
+async function terminal(home, args, steps, env = {}, { cwd = work, wrapper = [], redirect = {} } = {}) {
   requests.length = 0;
   watchedTmp = home.tmp;
   const spec = join(root, 'tty.json');
   const result = join(root, 'tty-result.json');
   for (const path of [arrived, result, `${result}.inner`]) rmSync(path, { force: true });
-  writeFileSync(spec, JSON.stringify({ argv: [bin, ...args], env: { ...home.env, ...env }, cwd: work, steps, result }),
-    { mode: 0o600 });
+  writeFileSync(spec, JSON.stringify({
+    argv: [...wrapper, bin, ...args], env: { ...home.env, ...env }, cwd, steps, result, redirect,
+  }), { mode: 0o600 });
   const child = spawn(process.env.PYTHON, ['tests/terminal.py', spec], { timeout: 100_000 });
   const log = [];
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => log.push(chunk));
@@ -1022,8 +1032,8 @@ let cases = 0;
 // Puts a secret on the mock server and gives it an empty folder of its own to be received in.
 // These shares are strict: like the real server, they accept only the first session, until it ends.
 function place(secret) {
-  const { id, password, payload } = sealSecret(secret);
-  const share = { payload, expiresAt: Date.now() + 300_000, strict: true };
+  const { id, claim, password, payload } = sealSecret(secret);
+  const share = { payload, claim, expiresAt: Date.now() + 300_000, strict: true };
   shares.set(id, share);
   const dir = join(root, 'cases', String(++cases));
   const cwd = join(dir, 'cwd');
@@ -1037,10 +1047,10 @@ function place(secret) {
     return join(inputs, name);
   };
   return {
-    share, dir, cwd,
+    share, dir, cwd, id, url, password, filePassword,
     link: ['--url-file', write('url', url), '--password-file', write('pw', password)],
     attachment: ['--attachment',
-      write('share.enc', encrypt(tarGz(entry(fileName, `Secrex share v1\nURL: ${url}\nPassword: ${password}\n`)), filePassword)),
+      write('secrex-share.tar.gz.enc', encrypt(tarGz(entry(fileName, `Secrex share v1\nURL: ${url}\nPassword: ${password}\n`)), filePassword)),
       '--attachment-password-file', write('attachment.pw', filePassword)],
   };
 }
@@ -1353,15 +1363,434 @@ async function partlySaved() {
   await receiveAgain(name, home, item, result);
 }
 
-function docs() {
-  for (const [file, patterns] of [
-    ['README.md', { guest: /sent as a guest/, host: /sent only to the host it was saved for/, password: /never needs your account password/ }],
-    ['README.zh-CN.md', { guest: /访客（guest）/, host: /只会发往保存时对应的服务器/, password: /不需要你的账户密码/ }],
+// ---- Typed text, one-argument receive and typed passwords. Everything typed goes through a real terminal. ----
+const squash = text => text.replace(/\s+/g, ''); // a terminal may wrap lines and redraw spaces
+const shownOn = (result, texts) => texts.filter(text => squash(normalize(result.screen)).includes(squash(text)));
+const typing = 'To cancel, press Ctrl+C.';
+const reminder = 'Nothing has been sent yet.';
+const type = (...sends) => sends.map(send => ({ text: typing, send }));
+const describeText = text => (text.length < 200 ? text
+  : `${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex')}`);
+let typedCount = 0;
+
+// Types a text into send, then receives the secret to see what was really sent.
+async function sendTyped(home, steps, options) {
+  const name = `typed-${++typedCount}`;
+  const result = await terminal(home, ['send', ...at(A), ...outputs(name)], steps, {}, options);
+  const outcome = { ...sent(result), echo_after: result.echo_after };
+  if (result.exit_code !== 0) return { result, outcome, name };
+  const received = await run(home, receive(name, []));
+  return { result, name, outcome, text: received.exit_code === 0 ? read(join(work, `${name}.out`), 'utf8') : 'not received' };
+}
+
+async function typedText() {
+  const home = makeHome('typed');
+  const full12000 = `${'x'.repeat(999)}\r`.repeat(12);
+  // Stopped with Ctrl+Z, a shell with job control continues the command with fg.
+  const shell = ['/bin/bash', '--noprofile', '--norc', '-ic', '"$0" "$@"; echo "stopped-$?"; fg'];
+  for (const [name, steps, expected, options] of [
+    ['typed line by line', type('第一行 first\r', '\r', '  spaces around  \r', '...\r', '.x\r', '最后 last\r', '.\r'),
+      '第一行 first\n\n  spaces around  \n...\n.x\n最后 last\n'],
+    ['pasted at once, ended with a Chinese full stop', type('粘贴 pasted\r\r第二段 second\r。\r'), '粘贴 pasted\n\n第二段 second\n'],
+    ['exactly 12,000 bytes', type(`${full12000}.\r`), full12000.replaceAll('\r', '\n')],
+    ...(windows ? [
+      // The Enter that the console needs after Ctrl+Z is an empty line of the text.
+      ['Ctrl+Z, then more text', [...type('before\r', '\x1a\r'), { text: reminder, send: 'after\r.\r' }], 'before\n\nafter\n'],
+    ] : [
+      ['Ctrl+D, then more text', [...type('before\r', '\x04'), { text: reminder, send: 'after\r.\r' }], 'before\nafter\n'],
+      ['Ctrl+Z and fg, then more text', [...type('before\r', '\x1a'), { text: 'stopped-148', send: 'after\r.\r' }],
+        'before\nafter\n', { wrapper: shell }],
+    ]),
   ]) {
-    const text = read(file, 'utf8');
-    const all = { set: /secrex token set/, status: /secrex token status/, delete: /secrex token delete/, id: /Secret ID:/, ...patterns };
-    check(file, Object.fromEntries(Object.keys(all).map(key => [key, true])),
-      Object.fromEntries(Object.entries(all).map(([key, pattern]) => [key, pattern.test(text)])));
+    const { result, outcome, text } = await sendTyped(home, steps, options);
+    check(name, { ...created(A, 'none'), echo_after: true, text: describeText(expected) },
+      { ...outcome, text: text === undefined ? 'not sent' : describeText(text) }, result);
+  }
+
+  if (!windows) return;
+  // A Windows console passes Ctrl+D on as a character. The guide promises only that it does not send anything.
+  const { result, outcome, text = 'not sent' } = await sendTyped(home, type('before\r', '\x04\r', 'after\r.\r'));
+  console.log(`    received after Ctrl+D: ${JSON.stringify(text)}`);
+  check('Ctrl+D, then more text', { ...created(A, 'none'), echo_after: true, has_text_before: true, has_text_after: true },
+    { ...outcome, has_text_before: text.startsWith('before\n'), has_text_after: text.endsWith('after\n') }, result);
+}
+
+async function typedTextRefused() {
+  const home = makeHome('typed-refused');
+  const tooLong = 'error: secret text exceeds maximum allowed size (12,000 bytes); no secret was created';
+  const longLine = 'error: one of the lines is too long to type or paste; save the text in a file and use --message-file <path>; '
+    + 'no secret was created';
+  for (const [name, steps, message] of [
+    ['Ctrl+C', type('half\r', 'more', '\x03'), 'error: input canceled; no secret was created'],
+    ['only the dot', type('.\r'), 'error: no text was entered; no secret was created'],
+    ['only blank lines', type('\r  \r.\r'), 'error: no text was entered; no secret was created'],
+    ['one line too long', type(`${'x'.repeat(windows ? 10_050 : 4_100)}\r.\r`), longLine],
+    ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(1000)}\r.\r`), tooLong],
+  ]) {
+    const { result, outcome, name: files } = await sendTyped(home, steps);
+    check(name, { exit_code: 2, requests: [], echo_after: true, message: [message], output_files: false },
+      { ...outcome, message: shownOn(result, [message]), output_files: existsSync(join(work, `${files}.url`)) }, result);
+  }
+}
+
+const noContent = 'error: provide --message-file <path|-> and/or at least one --attach <path>\n';
+
+async function sendWithoutTerminal() {
+  const home = makeHome('send-no-terminal');
+  for (const [name, args, options] of [
+    ['open pipe', [], { stdin: 'open pipe' }],
+    ['null device', [], { stdin: 'null device' }],
+    ['--title-file - from an open pipe', ['--title-file', '-'], { stdin: 'open pipe' }],
+  ]) {
+    const result = await run(home, ['send', ...at(A), ...args], options);
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr: noContent },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+  const result = await terminal(home, ['send', ...at(A), '--title-file', '-'], []);
+  check('--title-file - in a terminal', { exit_code: 2, requests: [], shown: [noContent] },
+    { ...sent(result), shown: shownOn(result, [noContent, typing]) }, result);
+}
+
+async function beforeTextPrompt() {
+  const home = makeHome('before-prompt');
+  writeFileSync(join(work, 'long-title'), 'x'.repeat(121));
+  mkdirSync(join(work, 'locked'));
+  lock(join(work, 'locked'));
+  for (const [name, args, exit_code, message] of [
+    ['--email-to without a token', emailTo, 2, `error: --email-to requires an API token, but none is saved for ${A}`],
+    ['title too long', ['--title-file', 'long-title'], 2, 'title exceeds'],
+    ['output file not writable', ['--url-out', join('locked', 'typed.url')], 6, 'error: cannot write output file'],
+  ]) {
+    const result = await terminal(home, ['send', ...at(A), ...args], []);
+    check(name, { exit_code, requests: [], shown: [message] },
+      { ...sent(result), shown: shownOn(result, [message, typing]) }, result);
+  }
+}
+
+const sharePrompt = 'Password (input is hidden):';
+const attachmentPrompt = 'Attachment password (input is hidden):';
+const receiveTyped = (home, item, args, steps) => terminal(home, ['receive', ...args], steps, {}, { cwd: item.cwd });
+const passwordFile = item => item.link.slice(2);
+const attachmentFile = item => item.attachment[1];
+const attachmentPasswordFile = item => item.attachment.slice(2);
+const newSharePassword = () => randomBytes(32).toString('base64url');
+const passwordShown = (result, item) =>
+  [item.password, item.filePassword].some(password => (result.stdout + result.stderr).includes(password.slice(0, 20)));
+
+async function oneArgument() {
+  const home = makeHome('one-argument');
+  const saved = { [autoFolder]: folder, [`${autoFolder}secrex-title.txt`]: f('The title'),
+    [`${autoFolder}report.txt`]: f('first'), [`${autoFolder}notes.txt`]: f('second') };
+  for (const [name, args, prompt, password] of [
+    ['ID', item => [item.id, ...at(A)], sharePrompt, item => item.password],
+    ['share link', item => [item.url, ...at(A)], sharePrompt, item => item.password],
+    ['attachment', item => [attachmentFile(item), ...at(A)], attachmentPrompt, item => item.filePassword],
+  ]) {
+    const item = place(full);
+    const result = await receiveTyped(home, item, args(item), [{ text: prompt, send: `${password(item)}\r` }]);
+    check(name, { exit_code: 0, requests: claimed, shown: [bodyText], password_shown: false, echo_after: true, files: saved }, {
+      ...sent(result), shown: shownOn(result, [bodyText]), password_shown: passwordShown(result, item),
+      echo_after: result.echo_after, files: tree(item.dir),
+    }, result);
+  }
+
+  let item = place(full);
+  mkdirSync(join(item.cwd, 'files'));
+  let result = await run(home, ['receive', item.id, ...at(A), ...passwordFile(item), '--out', 'text.txt', '--title-out', 'title.txt',
+    '--attachments-dir', 'files'], { cwd: item.cwd });
+  check('ID with every output option', {
+    exit_code: 0, requests: claimed, stdout: '', files: { 'cwd/text.txt': f(bodyText), 'cwd/title.txt': f('The title'),
+      'cwd/files/report.txt': f('first'), 'cwd/files/notes.txt': f('second') },
+  }, { ...sent(result), stdout: result.stdout, files: tree(item.dir) }, result);
+
+  item = place(full);
+  result = await run(home, ['receive', attachmentFile(item), ...at(A), ...attachmentPasswordFile(item), '--session-out', 'session.json'],
+    { cwd: item.cwd });
+  check('attachment with only --session-out', {
+    exit_code: 0, requests: claimed, stdout: '',
+    files: { ...saved, 'cwd/session.json': f('<session>'), [`${autoFolder}secrex-text.txt`]: f(bodyText) },
+  }, { ...sent(result), stdout: result.stdout, files: tree(item.dir, item.share) }, result);
+}
+
+async function argumentForms() {
+  const home = makeHome('argument-forms');
+  const dashed = () => Buffer.concat([Buffer.from([0xf8]), randomBytes(15)]); // the ID starts with "-"
+  const opened = [['claim', A, 'none', 200]];
+  for (const [name, args, { requests: expected = opened, prepare = () => {}, idBytes } = {}] of [
+    ['flags before the ID', item => [...at(A), ...passwordFile(item), item.id]],
+    ['--host with https://', item => [item.id, '--host', `https://${A}`, ...passwordFile(item)]],
+    ['no --host', item => [item.id, ...passwordFile(item)], { requests: [['claim', defaultHost, 'none', 200]] }],
+    ['ID starting with "-"', item => [item.id, ...at(A), ...passwordFile(item)], { idBytes: dashed() }],
+    ['ID starting with "-", after --', item => [...at(A), ...passwordFile(item), '--', item.id], { idBytes: dashed() }],
+    ['file with the name of the ID', item => [item.id, ...at(A), ...passwordFile(item)],
+      { prepare: item => writeFileSync(join(item.cwd, item.id), 'not an attachment') }],
+    ['./ and the name of the ID', item => [`./${item.id}`, ...at(A), ...attachmentPasswordFile(item)],
+      { prepare: item => writeFileSync(join(item.cwd, item.id), read(attachmentFile(item))) }],
+  ]) {
+    const item = place({ text: bodyText, idBytes });
+    prepare(item);
+    const result = await run(home, ['receive', ...args(item)], { cwd: item.cwd });
+    check(name, { exit_code: 0, requests: expected, stdout: bodyText }, { ...sent(result), stdout: result.stdout }, result);
+  }
+
+  const item = place({ text: bodyText });
+  const open = extra => run(home, ['receive', item.id, ...at(A), ...passwordFile(item), ...extra], { cwd: item.cwd });
+  await open(['--session-out', 'session.json']);
+  const result = await open(['--session-file', 'session.json']);
+  check('with --session-file', { exit_code: 0, requests: opened, stdout: bodyText }, { ...sent(result), stdout: result.stdout }, result);
+}
+
+async function refusedArguments() {
+  const home = makeHome('refused-arguments');
+  const unknown = 'error: the argument is not a complete secret ID or share link, and there is no file with that name; use one of '
+    + 'these: secrex receive <ID>, secrex receive <share link>, or secrex receive secrex-share.tar.gz.enc; the password is not an '
+    + 'argument, you are asked for it\n';
+  const combined = 'error: an ID, share link, or attachment file given as an argument cannot be combined with --url-file or --attachment\n';
+  for (const [name, args, stderr, exit_code = 2] of [
+    ['no such file', () => ['missing.enc', ...at(A)], unknown],
+    ['-', () => ['-', ...at(A)], unknown],
+    ['empty', () => ['', ...at(A)], unknown],
+    ['folder', item => [item.dir, ...at(A)], 'error: failed to read the attachment\n', 6],
+    ['two arguments', item => [item.id, ...at(A), item.url], 'error: receive accepts only one ID, share link, or attachment file\n'],
+    ['with --url-file', item => [item.id, ...at(A), ...item.link], combined],
+    ['with --attachment', item => [item.id, ...at(A), ...item.attachment], combined],
+    ['link with the password', item => [`${item.url}#${item.password}`, ...at(A)],
+      'error: a link with a password (the part from # on) is not accepted as an argument, because arguments stay in the shell '
+      + 'history; leave out that part and type the password when asked, or save the whole link in a file and use --url-file <path>\n'],
+    ['link and --host differ', item => [item.url, ...at(B)], 'error: --host does not match the share URL host\n'],
+    ['link to another server without --host', item => [item.url],
+      `error: share URL host does not match default host (${defaultHost}); pass --host <hostname> to target another HTTPS Secrex server\n`],
+    ['share password', () => [`A${newSharePassword().slice(1)}`, ...at(A)], unknown],
+    ['share password starting with "-"', () => [`-${newSharePassword().slice(1)}`, ...at(A)],
+      "error: invalid flags for receive (run 'secrex receive --help' for usage)\n"],
+    ['attachment password', item => [item.filePassword, ...at(A)], unknown],
+  ]) {
+    const item = place(full);
+    const typed = args(item);
+    const result = await run(home, ['receive', ...typed], { cwd: item.cwd });
+    // Only the arguments that hold a password are long enough to count here.
+    const secrets = [item.password, item.filePassword, ...typed.filter(arg => /password/.test(name) && arg.length > 30)];
+    check(name, { exit_code, requests: [], stdout: '', stderr, password_shown: false }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr, password_shown: secrets.some(secret => leaks(result, secret)),
+    }, result);
+  }
+}
+
+const tryAgain = left => `Try again, or press Ctrl+C to stop (${left} left).`;
+const [twoLeft, oneLeft] = [tryAgain('2 tries'), tryAgain('1 try')];
+// Types the passwords at the first, second and third prompt.
+const typePasswords = (prompt, passwords) => passwords.map((password, i) =>
+  ({ text: prompt, ...(i > 0 && { after: ['(2 tries left)', '(1 try left)'][i - 1] }), send: `${password}\r` }));
+const refusedClaims = count => Array(count).fill(['claim', A, 'none', 404]);
+
+// Runs the cases of one prompt: [name, passwords typed, expected exit code, requests, messages in order].
+async function passwordCases(home, prompt, argument, cases) {
+  const all = [...new Set(cases.flatMap(([, , , , messages]) => messages))];
+  for (const [name, passwords, exit_code, expected, messages, prepare = () => {}] of cases) {
+    const item = place({ text: bodyText });
+    prepare(item);
+    const result = await receiveTyped(home, item, [argument(item), ...at(A)], typePasswords(prompt, passwords(item)));
+    check(name, { exit_code, requests: expected, shown: all.filter(text => messages.includes(text)), password_shown: false,
+      echo_after: true }, { ...sent(result), shown: shownOn(result, all), password_shown: passwordShown(result, item),
+      echo_after: result.echo_after }, result);
+  }
+}
+
+async function typedSharePassword() {
+  const wrong = 'Either the ID or password is wrong, or the secret is no longer available because it was opened or cancelled, or has '
+    + 'expired. The server does not say which.';
+  const incomplete = 'This is not a complete password, which has 43 characters. Nothing was sent to the server.';
+  const reply = answered => item => { item.share.reply = answered; };
+  const once = item => [item.password];
+  await passwordCases(makeHome('typed-password'), sharePrompt, item => item.id, [
+    ['wrong, then right', item => [newSharePassword(), item.password], 0, [...refusedClaims(1), ...claimed], [wrong, twoLeft, bodyText]],
+    ['wrong three times', () => [newSharePassword(), newSharePassword(), newSharePassword()], 4, refusedClaims(3),
+      [wrong, twoLeft, oneLeft, `error: server error (HTTP 404): ${unavailable}`]],
+    ['incomplete three times', () => ['too-short', '', 'too-short'], 2, [],
+      [incomplete, twoLeft, oneLeft, 'error: invalid share password format']],
+    // The secret may have been opened, so there is no other try.
+    ['another 404', once, 4, refusedClaims(1), ['error: server error (HTTP 404): Not found.'], reply([404, { error: 'Not found.' }])],
+    ['429', once, 4, [['claim', A, 'none', 429]], ['error: server error (HTTP 429): busy'], reply([429, { error: 'busy' }])],
+    ['500', once, 4, [['claim', A, 'none', 500]], ['error: server error (HTTP 500): broken'], reply([500, { error: 'broken' }])],
+    ['connection dropped', once, 3, [['claim', A, 'none', undefined]], ['error: network transport error:'], reply('drop')],
+  ]);
+}
+
+async function typedAttachmentPassword() {
+  const wrong = 'The attachment password is wrong, or the file is damaged. The secret has not been used up.';
+  const incomplete = 'This is not a complete attachment password, which has 32 letters and digits.';
+  await passwordCases(makeHome('typed-attachment'), attachmentPrompt, attachmentFile, [
+    ['wrong, then right', item => [newPassword(), item.filePassword], 0, claimed, [wrong, twoLeft, bodyText]],
+    ['wrong three times', () => [newPassword(), newPassword(), newPassword()], 5, [], [wrong, twoLeft, oneLeft,
+      'error: cannot open the attachment: the attachment password is wrong or the file is damaged']],
+    ['incomplete three times', () => ['ABCD', '', 'ABCD'], 2, [], [incomplete, twoLeft, oneLeft,
+      'error: invalid attachment password format (expected 32 letters and digits in groups of 4)']],
+  ]);
+}
+
+async function stoppedPrompt() {
+  const home = makeHome('stopped-prompt');
+  for (const [name, sends, message] of [
+    ['Ctrl+C', ['abc', '\x03'], 'error: input canceled; the secret was not opened'],
+    // The end of input is Ctrl+Z and Enter in a Windows console.
+    [windows ? 'Ctrl+Z' : 'Ctrl+D', [windows ? '\x1a\r' : '\x04'], 'error: input ended; the secret was not opened'],
+  ]) {
+    const item = place(full);
+    const result = await receiveTyped(home, item, [item.id, ...at(A)], sends.map(send => ({ text: sharePrompt, send })));
+    check(name, { exit_code: 2, requests: [], shown: [message], echo_before: true, echo_after: true, files: {} }, {
+      ...sent(result), shown: shownOn(result, [message]), echo_before: result.echo_before, echo_after: result.echo_after,
+      files: tree(item.dir),
+    }, result);
+  }
+
+  const impossible = (what, flag) => `error: cannot ask for the ${what} because stdin is not a terminal; use ${flag} <path|->\n`;
+  const share = impossible('password', '--password-file');
+  for (const [name, argument, stdin, stderr] of [
+    ['open pipe, ID', item => item.id, 'open pipe', share],
+    ['open pipe, attachment', attachmentFile, 'open pipe', impossible('attachment password', '--attachment-password-file')],
+    ['null device, ID', item => item.id, 'null device',
+      windows ? share : 'error: cannot hide typed input in this terminal; use --password-file <path|-> instead\n'],
+  ]) {
+    const item = place(full);
+    const result = await run(home, ['receive', argument(item), ...at(A)], { cwd: item.cwd, stdin });
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, files: {} },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr, files: tree(item.dir) }, result);
+  }
+}
+
+async function handover() {
+  const guestHome = makeHome('handover-guest');
+  const home = await homeWith('handover', tokenA);
+  const keep = 'Keep the revoke code for yourself. It cancels the secret as long as nobody has opened it.';
+  const give = password => 'Give the recipient these two things in different ways, for example the ID by email and the password by chat: '
+    + `ID: <id> Password: ${password} The recipient installs or updates Secrex, runs this command, and enters the password when asked:`;
+  const byEmail = 'saves the attachment, runs this command in the same folder, and enters the attachment password when asked:';
+  // Each command is searched together with the line below it, so that a missing or unexpected --host is noticed.
+  const text = {
+    give: give('<secret>'), giveSaved: give('saved in handover.pw'),
+    receive: `secrex receive <id> --host ${A} ${keep}`, receiveDefault: `secrex receive <id> ${keep}`,
+    notEmailed: 'The recipient did not get an email.',
+    emailed: `The recipient installs or updates Secrex, ${byEmail}`,
+    unconfirmed: `If the email arrives, the recipient installs or updates Secrex, ${byEmail}`,
+    open: `secrex receive secrex-share.tar.gz.enc --host ${A} ${keep}`,
+  };
+  const shown = result => shownOn(result, Object.values(text));
+  const message = ['--message-file', 'message'];
+  for (const [name, from, args, exit_code, expected, reply] of [
+    ['no email', guestHome, at(A), 0, [text.give, text.receive]],
+    ['no email, default host', guestHome, [], 0, [text.give, text.receiveDefault]],
+    ['--password-out', guestHome, [...at(A), '--password-out', 'handover.pw'], 0, [text.giveSaved, text.receive]],
+    ['--json', guestHome, [...at(A), '--json'], 0, []],
+    ['email sent', home, [...at(A), ...emailTo], 0, [text.emailed, text.open]],
+    ['email unconfirmed', home, [...at(A), ...emailTo], 7, [text.unconfirmed, text.open], [202, { status: 'unconfirmed' }]],
+    ['email not sent', home, [...at(A), ...emailTo], 7, [text.give, text.receive, text.notEmailed], [503, { error: 'email_failed' }]],
+  ]) {
+    emailReply = reply ?? [200, { status: 'sent' }];
+    const result = await terminal(from, ['send', ...message, ...args], []);
+    check(name, { exit_code, shown: expected }, { exit_code: result.exit_code, shown: shown(result) }, result);
+  }
+
+  for (const [stream, content] of [['stdout', [...shareLines, '']], ['stderr', ['']]]) {
+    const path = join(root, `handover.${stream}`);
+    const result = await terminal(guestHome, ['send', ...message, ...at(A)], [], {}, { redirect: { [stream]: path } });
+    check(`${stream} redirected`, { exit_code: 0, shown: [], file: content },
+      { exit_code: result.exit_code, shown: shown(result), file: lines(read(path, 'utf8')) }, result);
+  }
+}
+
+// ---- Control characters in received text ----
+const controls = 'start \x1b[31mred \0 nul \b back \x07 bell \x7f del \u009b csi \r return \u202e override \u2066 isolate end\n';
+const controlsShown = String.raw`start \x1b[31mred \x00 nul \x08 back \x07 bell \x7f del \u009b csi \x0d return \u202e override \u2066 isolate end`;
+const note = String.raw`Note: the text above is not exactly the original. It contains control characters, which are shown as codes such as \x1b.`;
+const originalGone = `${note} The original was not saved, and running this command again will not bring it back. If you need it, ask the `
+  + 'sender to send it again, and then open it with --out <file>.';
+const originalKept = `${note} To get the original, open the secret again before <expiry> with --session-file <file> for the saved `
+  + 'reading session and --out <file> for the text.';
+const sessionStays = 'It was not destroyed on the server. Until <expiry> you can receive it again';
+
+async function controlCharacters() {
+  const home = makeHome('controls');
+  const everything = [controlsShown, note, originalGone, originalKept, sessionStays];
+  const open = (item, extra, options) => terminal(home, ['receive', item.id, ...at(A), ...passwordFile(item), ...extra], [], {},
+    { cwd: item.cwd, ...options });
+  // Backspace is left out, because ConPTY may use it to move the cursor.
+  const rawShown = result => /[\0\x7f\u009b\u202e\u2066]/.test(result.screen);
+
+  for (const [name, extra, requests_] of [['shown by default', [], claimed], ['shown with --end', ['--end'], claimedAndEnded]]) {
+    const item = place({ text: controls });
+    const result = await open(item, extra);
+    check(name, { exit_code: 0, requests: requests_, shown: [controlsShown, note, originalGone], raw_characters: false },
+      { ...sent(result), shown: shownOn(result, everything), raw_characters: rawShown(result) }, result);
+  }
+
+  let item = place({ text: controls });
+  for (const extra of [['--stdout', '--session-out', 'session.json'], ['--session-file', 'session.json']]) {
+    const result = await open(item, extra);
+    check(`shown with ${extra.at(-2)}`, { exit_code: 0, requests: claimed, shown: [controlsShown, note, originalKept] },
+      { ...sent(result), shown: shownOn(result, everything) }, result);
+  }
+  let result = await open(item, ['--session-file', 'session.json', '--out', 'original.txt']);
+  check('the original after following the note, with --out', { exit_code: 0, requests: claimed, shown: [], text: controls },
+    { ...sent(result), shown: shownOn(result, everything), text: read(join(item.cwd, 'original.txt'), 'utf8') }, result);
+
+  item = place({ text: controls });
+  const piped = join(item.dir, 'piped.txt');
+  result = await open(item, [], { redirect: { stdout: piped } });
+  check('redirected stdout is exact', { exit_code: 0, shown: [], text: controls },
+    { exit_code: result.exit_code, shown: shownOn(result, everything), text: read(piped, 'utf8') }, result);
+
+  item = place({ text: controls });
+  result = await open(item, ['--session-out', 'session.json']);
+  check('text in the automatic folder is exact', { exit_code: 0, shown: [], files: {
+    'cwd/session.json': f('<session>'), [autoFolder]: folder, [`${autoFolder}secrex-text.txt`]: f(controls),
+  } }, { exit_code: result.exit_code, shown: shownOn(result, everything), files: tree(item.dir, item.share) }, result);
+
+  item = place({ text: controls, files: [['report.txt', 'first']] });
+  mkdirSync(join(item.cwd, 'files'));
+  item.share.onClaim = () => rmSync(join(item.cwd, 'files'), { recursive: true });
+  result = await open(item, ['--stdout', '--attachments-dir', 'files', '--end']);
+  check('a file is not saved', { exit_code: 6, requests: claimed, shown: [controlsShown, note, originalKept, sessionStays] },
+    { ...sent(result), shown: shownOn(result, everything) }, result);
+
+  const ordinary = '中文 👩‍💻 ❤️ שלום مرحبا \u200f mark\ttab\r\nsecond line\n';
+  // ConPTY may draw joined emoji and right-to-left text in its own way.
+  const visible = windows ? ['中文', 'tab', 'second line'] : [ordinary];
+  item = place({ text: ordinary });
+  result = await open(item, []);
+  check('ordinary text is not changed', { exit_code: 0, shown: visible, codes: [] },
+    { exit_code: result.exit_code, shown: shownOn(result, [...visible, note]), codes: result.screen.match(/\\[xu][0-9a-f]{2,4}/g) ?? [] },
+    result);
+
+  if (windows) return; // such names are not allowed there
+  const name = 'a\x1b[31mb\u202ec';
+  const nameShown = String.raw`/a\x1b[31mb\u202ec/secrex-`;
+  for (const where of ['terminal', 'pipe']) {
+    item = place({ title: 'The title', text: bodyText });
+    const cwd = join(item.cwd, name);
+    mkdirSync(cwd);
+    result = where === 'terminal' ? await open(item, [], { cwd })
+      : await run(home, ['receive', item.id, ...at(A), ...passwordFile(item)], { cwd });
+    const messagesText = where === 'terminal' ? squash(result.screen) : result.stderr;
+    check(`folder name with control characters, ${where}`, { exit_code: 0, codes: where === 'terminal', exact: where === 'pipe' },
+      { exit_code: result.exit_code, codes: messagesText.includes(nameShown), exact: messagesText.includes(`/${name}/secrex-`) }, result);
+  }
+}
+
+function docs() {
+  for (const [readme, guide, patterns] of [
+    ['README.md', 'docs/CLI_GUIDE.md',
+      { guest: /sent as a guest/, host: /sent only to the host it was saved for/, password: /never needs your account password/ }],
+    ['README.zh-CN.md', 'docs/CLI_GUIDE.zh-CN.md',
+      { guest: /访客（guest）/, host: /只会发往保存时对应的服务器/, password: /不需要你的账户密码/ }],
+  ]) {
+    for (const [file, all] of [
+      [readme, { set: /secrex token set/, id: /Secret ID:/ }],
+      [guide, { status: /secrex token status/, delete: /secrex token delete/, ...patterns }],
+    ]) {
+      const content = read(file, 'utf8');
+      check(file, Object.fromEntries(Object.keys(all).map(key => [key, true])),
+        Object.fromEntries(Object.entries(all).map(([key, pattern]) => [key, pattern.test(content)])));
+    }
   }
 }
 
@@ -1395,10 +1824,22 @@ if (ready) {
   await group('R3 dangerous names', dangerousNames);
   await group('R4 refused before claiming', refusedBeforeClaiming);
   await group('R5 partly saved', partlySaved);
+  await group('T1 typed text', typedText);
+  await group('T2 nothing is sent', typedTextRefused);
+  await group('T3 send without a terminal', sendWithoutTerminal);
+  await group('T4 problems reported before the prompt', beforeTextPrompt);
+  await group('T5 receive with one argument', oneArgument);
+  await group('T6 how the argument is read', argumentForms);
+  await group('T7 refused arguments', refusedArguments);
+  await group('T8 typed share password', typedSharePassword);
+  await group('T9 typed attachment password', typedAttachmentPassword);
+  await group('T10 password prompt stopped or impossible', stoppedPrompt);
+  await group('T11 what to give to the recipient', handover);
+  await group('T12 control characters', controlCharacters);
   if (!windows) await group('C4 user guides', docs);
 }
 console.log('\nNOT VERIFIED here: macOS at run time, including its case-insensitive file names; a real Git Bash (mintty) window; a real email service'
   + (windows ? '; refusing input when a Windows console cannot hide it; a real Windows account with a Chinese name '
-    + '(only its paths are simulated); the curl.exe shipped in System32.' : '.'));
+    + '(only its paths are simulated); the curl.exe shipped in System32; suspending a command, which Windows does not have' : '.'));
 console.log(JSON.stringify({ total: passed + failed, passed, failed }));
 process.exit(failed ? 1 : 0);

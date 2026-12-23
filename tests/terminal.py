@@ -1,10 +1,12 @@
 """Run a command in a real terminal (Unix pty or Windows ConPTY) and type into it.
 
-Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, send}]}.
-Each step waits for text on the screen or for a file to exist, then types `send`.
+Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, after, send}], redirect}.
+Each step waits for text on the screen (below the text `after`, if given) or for a file to exist, then types
+`send`. `redirect` maps stdout or stderr to a file, like > and 2> in a shell.
 The result file receives {exit_code, echo_before, echo_after, screen}. Nothing is printed,
 because the screen may contain a leaked token; the caller checks it.
 """
+import codecs
 import json
 import os
 import re
@@ -49,7 +51,8 @@ def inner(spec):
     before = echo_on()
     print('control>', end=' ', flush=True)
     sys.stdin.readline()
-    code = subprocess.run(spec['argv'], env=spec['env'], cwd=spec['cwd']).returncode
+    redirect = {name: open(path, 'wb') for name, path in spec.get('redirect', {}).items()}
+    code = subprocess.run(spec['argv'], env=spec['env'], cwd=spec['cwd'], **redirect).returncode
     after = echo_on()
     time.sleep(1)  # let the terminal deliver the last output
     save(spec['result'] + '.inner', {'exit_code': code, 'echo_before': before, 'echo_after': after})
@@ -72,8 +75,13 @@ def open_terminal(argv):
         except ProcessLookupError:
             pass
         os.waitpid(pid, 0)
-    return (lambda: os.read(fd, 4096).decode('utf-8', 'replace'),
-            lambda text: os.write(fd, text.encode()), kill)
+
+    def write(text):
+        data = text.encode()
+        while data:  # a long paste is accepted only in parts
+            data = data[os.write(fd, data):]
+    decoder = codecs.getincrementaldecoder('utf-8')('replace')  # a read can end inside a character
+    return lambda: decoder.decode(os.read(fd, 4096)), write, kill
 
 
 def outer(spec, spec_path):
@@ -94,14 +102,25 @@ def outer(spec, spec_path):
             pass
 
     def screen():
-        return re.sub(r'\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]', '', ''.join(chunks))
+        # ConPTY may move the cursor instead of printing line breaks and spaces.
+        text = re.sub(r'\x1b\[[0-9;]*H', '\n', ''.join(chunks))
+        text = re.sub(r'\x1b\[([0-9]*)C', lambda match: ' ' * int(match[1] or 1), text)
+        return re.sub(r'\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]', '', text)
+
+    def reached(step):
+        if 'file' in step:
+            return os.path.exists(step['file'])
+        text = screen()
+        if 'after' in step:
+            text = text.partition(step['after'])[2]
+        return step['text'] in text
 
     threading.Thread(target=pump, daemon=True).start()
     deadline = time.monotonic() + 60
     done = spec['result'] + '.inner'
     problem = None
     for step in [{'text': 'control>', 'send': CONTROL + '\r'}, *spec['steps']]:
-        while not (step['text'] in screen() if 'text' in step else os.path.exists(step['file'])):
+        while not reached(step):
             if time.monotonic() > deadline or os.path.exists(done):
                 problem = 'never saw ' + step.get('text', 'the awaited file')
                 break

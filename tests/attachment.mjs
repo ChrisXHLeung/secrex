@@ -84,7 +84,7 @@ function gcm(key, plaintext, id, purpose) {
 }
 
 // Encrypts a secret like a sender, but keeps file names that the CLI itself would never send.
-export function sealSecret({ title = '', text = '', files = [] }) {
+export function sealSecret({ title = '', text = '', files = [], idBytes = randomBytes(16) }) {
   const contents = files.map(([, data]) => Buffer.from(data));
   const header = Buffer.from(JSON.stringify({
     v: 2, title, text, files: files.map(([name], i) => ({ name, type: 'text/plain', size: contents[i].length })),
@@ -92,10 +92,11 @@ export function sealSecret({ title = '', text = '', files = [] }) {
   const length = Buffer.alloc(4);
   length.writeUInt32BE(header.length);
   const bundle = Buffer.concat([Buffer.from('005358460201fffe', 'hex'), gzipSync(Buffer.concat([length, header, ...contents]))]);
-  const [idBytes, passwordKey, dataKey] = [randomBytes(16), randomBytes(32), randomBytes(32)];
+  const [passwordKey, dataKey] = [randomBytes(32), randomBytes(32)];
   const id = base64url(idBytes);
   const wrapKey = Buffer.from(hkdfSync('sha256', passwordKey, idBytes, 'secrex-v1-wrap', 32));
+  const claim = base64url(hkdfSync('sha256', passwordKey, idBytes, 'secrex-v1-claim', 32));
   const [body, bodyNonce] = gcm(dataKey, bundle, id, 'body');
   const [wrapped, wrapNonce] = gcm(wrapKey, dataKey, id, 'wrap');
-  return { id, password: base64url(passwordKey), payload: { body, bodyNonce, wrapped, wrapNonce } };
+  return { id, claim, password: base64url(passwordKey), payload: { body, bodyNonce, wrapped, wrapNonce } };
 }

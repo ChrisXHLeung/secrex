@@ -397,6 +397,26 @@ async function email() {
   compare('email.text', 'message', 'email.out');
 }
 
+// Types a wrong and then the right password in a real terminal (see terminal.py). The secret must survive the first.
+async function typedPassword() {
+  file('typed.message', 'typed password\n');
+  const id = await send('typed', ['--message-file', 'typed.message']);
+  const prompt = 'Password (input is hidden):';
+  const result = join(tmp, 'typed.result');
+  const spec = file('typed.spec', JSON.stringify({
+    argv: [bin, 'receive', id, '--host', host], cwd: tmp, result,
+    env: { PATH: process.env.PATH, CURL_CA_BUNDLE: ca, NO_PROXY: '*' },
+    steps: [{ text: prompt, send: `${token()}\r` },
+      { after: '(2 tries left)', text: prompt, send: `${text(join(tmp, 'typed.pw'))}\r` }],
+  }));
+  statuses.length = 0;
+  await once(spawn('python3', ['tests/terminal.py', spec], { stdio: 'ignore', timeout: 100_000 }), 'close');
+  const { exit_code, screen } = JSON.parse(read(result));
+  logs.push(Buffer.from(screen));
+  check('typed.receive', { exit_code: 0, http_status: [404, 200], semantic: true },
+    { exit_code, http_status: statuses.slice(), semantic: screen.includes('typed password') });
+}
+
 async function expiry() {
   const id = await send('expiry');
   // Observe the periodic sweep before any claim can invoke lazy expiry.
@@ -445,6 +465,7 @@ async function run() {
   await group('transport', transport);
   await group('email', email);
   await group('auto', automatic);
+  await group('typed', typedPassword);
   await group('restart', async () => {
     await send('persist');
     await stop();
