@@ -66,7 +66,7 @@ The server looks for expired content every 30 seconds and deletes the encrypted 
 In these cases, the recipient needs a new secret from the sender:
 
 - **The connection breaks, or `secrex receive` is stopped, while the secret is being opened.** The server may already have started the reading session, but the recipient's computer did not get the content and did not save the session.
-- **The terminal is closed before the text is copied.** Text that is shown in the terminal is not saved anywhere.
+- **The terminal is closed before the text is copied.** Text that is shown in the terminal is not saved anywhere. If Secrex says that the shown text is not exactly the original, the original is not saved either.
 - **Part of the content could not be saved and the 5 minutes ran out.** See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved).
 - **The secret expired before anyone opened it.**
 - **Someone else opened it first.** The recipient sees that the secret is unavailable. The sender should then treat the content as leaked, for example by changing the password that was sent.

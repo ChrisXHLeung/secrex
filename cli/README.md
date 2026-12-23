@@ -122,6 +122,7 @@ mkdir -m 0700 ./example-received
 - **Partial failures**: if something still cannot be saved, the rest is saved, both are listed, and the exit code is `6`. The secret is not destroyed, even with `--end`. The server returns it again only to the same reading session until that expires (5 minutes by default), so the CLI keeps a session file and says how to use it with `--session-file`.
 - **Interrupted requests**: if the connection breaks or the command is stopped after the server accepts the claim but before the content arrives, the session is not saved and the secret cannot be received again.
 - **Output streams**: only the text goes to stdout. Locations and messages go to stderr.
+- **Control characters**: if stdout is a terminal, control characters other than tab and line breaks, and bidirectional controls that change the display order, are shown as codes such as `\x1b` and `\u202e`, and a note on stderr says so. In files and pipes, the text is always exact.
 
 Open an emailed attachment in a script:
 

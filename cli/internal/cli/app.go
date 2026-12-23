@@ -661,6 +661,7 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 		attachmentsDir: *attachmentsDir,
 		sessionOut:     *sessionOut,
 		sessionFile:    *sessionFile,
+		end:            *endAfter,
 	}
 	// The secret can be read only once, so find local problems before claiming it.
 	if err := targets.check(); err != nil {
@@ -953,6 +954,8 @@ Only one argument is accepted, before or after the flags, and not together with 
 
 With an argument and none of --out, --stdout, --title-out, --attachments-dir, and --session-out,
 the text is shown as with --stdout. Without an argument, at least one of them is required.
+In a terminal, control characters in the text are shown as codes such as \x1b; use --out to
+get the exact text.
 
 Passwords are never arguments. They are typed at a hidden prompt, with up to 3 tries, or read
 with --password-file or --attachment-password-file, with one try. A wrong password does not use

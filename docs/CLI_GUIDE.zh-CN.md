@@ -193,7 +193,7 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 
 | 选项 | 作用 |
 | --- | --- |
-| `--stdout` | 在终端里显示文字，不保存。 |
+| `--stdout` | 在终端里显示文字，不保存。控制字符会显示成 `\x1b` 这样的代码；需要一字不差的原文，请用 `--out`。 |
 | `--out message.txt` | 把文字存进新文件，不能和 `--stdout` 一起用。 |
 | `--title-out title.txt` | 把标题存进新文件。 |
 | `--attachments-dir 文件夹` | 把文件存进这个文件夹，文件夹必须已经存在。 |

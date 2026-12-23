@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
@@ -95,12 +94,7 @@ func (a *App) interactiveInput() *os.File {
 // interactiveOutput reports whether a user reads both output streams in a terminal. Text that is only
 // for people is shown only then, so that scripts see no difference.
 func (a *App) interactiveOutput() bool {
-	for _, w := range []io.Writer{a.stdout(), a.stderr()} {
-		if f, ok := w.(*os.File); !ok || !ttyinput.IsInteractive(f) {
-			return false
-		}
-	}
-	return true
+	return isTerminalWriter(a.stdout()) && isTerminalWriter(a.stderr())
 }
 
 // readTypedText asks for the text of a new secret.

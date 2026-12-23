@@ -193,7 +193,7 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 
 | Option | What it does |
 | --- | --- |
-| `--stdout` | Shows the text in the terminal and does not save it. |
+| `--stdout` | Shows the text in the terminal and does not save it. Control characters are shown as codes such as `\x1b`; use `--out` if you need the exact text. |
 | `--out message.txt` | Saves the text in a new file. Cannot be combined with `--stdout`. |
 | `--title-out title.txt` | Saves the title in a new file. |
 | `--attachments-dir folder` | Saves the files in this folder, which must already exist. |
