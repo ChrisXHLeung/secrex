@@ -58,9 +58,18 @@ To type the text, run:
 secrex send
 ```
 
-To finish, press Enter, type a single dot (`.`) on the new line, and press Enter again. This works the same in every terminal. Ctrl+D and Ctrl+Z do not send anything, and Ctrl+C cancels. What you type is visible and stays on the screen until you close the terminal.
+Type or paste the text and press Ctrl+D twice to send it. You do not need to press Enter first, and the cursor can be anywhere in the line. Ctrl+C cancels at any time, and no secret is created.
 
-If the text itself has a line with only a dot, or a line of about 1,000 characters or more, save it in a file and send the file's text:
+After the first Ctrl+D, Secrex prints `Press Ctrl+D again to send.` and shows the current line again. Nothing has been sent yet:
+
+- Press Ctrl+D again to send. There is no time limit.
+- Or go on typing. The new text continues the same line, without a line break. To send later, press Ctrl+D twice again.
+
+On macOS, Linux, WSL, and usually in Git Bash, Backspace can no longer change the part of the line that you typed before the first Ctrl+D. If it has a mistake, press Ctrl+C and start again. Some terminals show `^D` when you press Ctrl+D; it is not part of the text. If you hold Ctrl+D down, it counts as pressed twice.
+
+What you type is visible and stays on the screen until you close the terminal.
+
+If the text has a line of about 1,000 characters or more, save it in a file and send the file's text:
 
 ```sh
 secrex send --message-file note.txt

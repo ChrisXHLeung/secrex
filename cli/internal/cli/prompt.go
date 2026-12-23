@@ -14,11 +14,11 @@ import (
 // or limit wrong passwords, so this only keeps the prompt from repeating forever.
 const passwordTries = 3
 
-const (
-	textPrompt = "Type or paste the text to send.\n" + textEnding
-	textEnding = "To finish, press Enter, type a single dot (.) on the new line, and press Enter again. To cancel, press Ctrl+C.\n"
-	textNotYet = "Nothing has been sent yet. " + textEnding
-)
+var textMessages = ttyinput.TextMessages{
+	Prompt: "Type or paste the text, then press Ctrl+D twice to send it or Ctrl+C to cancel.\n",
+	Again:  "Press Ctrl+D again to send.\n",
+	Lost:   "The character at the cursor could not be read. Check the line below, then press Ctrl+D twice to send.\n",
+}
 
 // passwordPrompt describes one hidden prompt and its messages.
 type passwordPrompt struct {
@@ -99,10 +99,12 @@ func (a *App) interactiveOutput() bool {
 
 // readTypedText asks for the text of a new secret.
 func (a *App) readTypedText(in *os.File) ([]byte, error) {
-	text, err := ttyinput.ReadText(in, a.stderr(), textPrompt, textNotYet, crypto.MaxTextBytes)
+	text, err := ttyinput.ReadText(in, a.stderr(), textMessages, crypto.MaxTextBytes)
 	const consequence = "; no secret was created"
 	switch {
 	case err == nil:
+	case errors.Is(err, ttyinput.ErrNoTextInput):
+		return nil, &Error{Code: ExitUsage, Message: err.Error() + "; save the text in a file and use --message-file <path>" + consequence, Err: err}
 	case errors.Is(err, ttyinput.ErrTextTooLong):
 		return nil, &Error{Code: ExitUsage, Message: "secret text exceeds maximum allowed size (12,000 bytes)" + consequence, Err: err}
 	case errors.Is(err, ttyinput.ErrLineTooLong):

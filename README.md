@@ -39,13 +39,13 @@ You do not need an account. Run:
 secrex send
 ```
 
-Type or paste the text. Then press Enter, type a single dot on the new line, and press Enter again:
+Type or paste the text, then press Ctrl+D twice. After the first time, Secrex shows the line again so that you can check it or go on typing:
 
 ```text
-Type or paste the text to send.
-To finish, press Enter, type a single dot (.) on the new line, and press Enter again. To cancel, press Ctrl+C.
+Type or paste the text, then press Ctrl+D twice to send it or Ctrl+C to cancel.
 Guest Wi-Fi password: example-only-1234
-.
+Press Ctrl+D again to send.
+Guest Wi-Fi password: example-only-1234
 Share URL:   https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
 Expires at:  2030-01-01T10:00:00Z
 Password:    EXAMPLE-PASSWORD-NOT-REAL-00000000000000000
@@ -68,7 +68,7 @@ They enter the password, which stays invisible, and see the text:
 ```text
 Password (input is hidden):
 Guest Wi-Fi password: example-only-1234
-Decrypted secret (text: 40 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
+Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
 **This works only once**, so copy the text before closing the terminal. A mistyped password does not use it up.

@@ -39,13 +39,13 @@ Windows（x64）在 Git Bash 或 WSL 里运行，Linux（x64）和 Apple 芯片�
 secrex send
 ```
 
-输入或粘贴文字，按回车，在新的一行只输入一个点，再按回车：
+输入或粘贴文字，再按两次 Ctrl+D。按第一次后，Secrex 会把这一行再显示一遍，你可以检查，也可以接着输入：
 
 ```text
-Type or paste the text to send.
-To finish, press Enter, type a single dot (.) on the new line, and press Enter again. To cancel, press Ctrl+C.
+Type or paste the text, then press Ctrl+D twice to send it or Ctrl+C to cancel.
 Guest Wi-Fi password: example-only-1234
-.
+Press Ctrl+D again to send.
+Guest Wi-Fi password: example-only-1234
 Share URL:   https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
 Expires at:  2030-01-01T10:00:00Z
 Password:    EXAMPLE-PASSWORD-NOT-REAL-00000000000000000
@@ -68,7 +68,7 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A
 ```text
 Password (input is hidden):
 Guest Wi-Fi password: example-only-1234
-Decrypted secret (text: 40 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
+Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
 **只能打开一次**，关闭终端之前请先把文字复制出来。密码输错不会用掉这次机会。

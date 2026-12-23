@@ -902,10 +902,9 @@ func (a *App) printSendHelp(w io.Writer) {
 Encrypts text and/or up to 3 files (max 1 MiB each) locally with AES-256-GCM
 and uploads only ciphertext to Secrex_server.
 
-Without --message-file and --attach, you can type or paste the text in the terminal. To finish,
-type a single dot (.) on a line of its own and press Enter. This is the same in every terminal;
-Ctrl+D and Ctrl+Z do not send anything. Ctrl+C cancels, and no secret is created. If the text
-itself has such a line, or a very long line, use --message-file instead.
+Without --message-file and --attach, you can type or paste the text in the terminal. Press
+Ctrl+D twice to send it, anywhere in a line and without Enter, or Ctrl+C to cancel. For a text
+with very long lines, use --message-file instead.
 
 If an API token is saved for the host (see 'secrex token --help'), it is sent with the
 request. Otherwise the secret is sent as a guest. A rejected token is an error; the
