@@ -965,7 +965,7 @@ and uploads only ciphertext to the server.
 
 Without --message, --message-file, and --attach, you can type or paste the text in the
 terminal. Press Ctrl+D to send it (twice if not on a new line), or Ctrl+C to
-cancel. For a text with very long lines, use --message-file instead.
+cancel. Backspace corrects the current line. The arrow keys do nothing.
 
 API tokens, preset keys, --oidc-rule, and --email-to work only with the closed-source server
 secrex.scaletag.top, not with the open-source server. Everything else works with both.

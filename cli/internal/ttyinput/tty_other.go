@@ -5,9 +5,9 @@ package ttyinput
 import (
 	"io"
 	"os"
-	"runtime"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // resumeSignals arrive when a suspended process continues.
@@ -28,8 +28,79 @@ func isInteractive(f *os.File) bool {
 	return err == nil
 }
 
-func openTextTerminal(in *os.File, out io.Writer, _ int) (*textTerminal, error) {
-	return openSttyText(in, out, false)
+func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, error) {
+	return openSttyText(in, out, maxBytes)
+}
+
+// canSuspend: Ctrl+Z works in terminals that stty sets up.
+const canSuspend = true
+
+// suspend stops the process, and all others that Ctrl+Z would stop, until the shell continues them. It returns false
+// if the system did not stop them, because no shell could continue them.
+func suspend(resumed <-chan os.Signal) bool {
+	if syscall.Kill(0, syscall.SIGTSTP) != nil {
+		return false
+	}
+	// The signals can arrive a little later. In short steps, because the time also passes while the process is stopped.
+	for range 10 {
+		select {
+		case <-resumed:
+			return true
+		case <-time.After(interruptGrace / 10):
+		}
+	}
+	return false
+}
+
+// openScreen returns the terminal of in for output, so that typed text never ends up in a file that the output of the
+// process is redirected to.
+func openScreen(in *os.File, out io.Writer) (*os.File, error) {
+	terminal, err := in.Stat()
+	if err != nil {
+		return nil, err
+	}
+	outFile, _ := out.(*os.File)
+	for _, f := range []*os.File{in, outFile, os.Stdout} {
+		if f == nil {
+			continue
+		}
+		flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_GETFL, 0)
+		if errno != 0 || flags&syscall.O_ACCMODE == syscall.O_RDONLY {
+			continue
+		}
+		if info, err := f.Stat(); err == nil && os.SameFile(terminal, info) {
+			return f, nil
+		}
+	}
+	// This works only for the controlling terminal, which /dev/tty stands for.
+	var group int32
+	if err := ioctl(in, syscall.TIOCGPGRP, unsafe.Pointer(&group)); err != nil {
+		return nil, err
+	}
+	// It stays open until the process ends, because an abandoned read can still use it.
+	fd, err := syscall.Open("/dev/tty", syscall.O_WRONLY|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), "/dev/tty"), nil
+}
+
+// screenWidth returns a function for the number of columns, or 0 if it is not known.
+func screenWidth(in *os.File) func(exact bool) int {
+	return func(bool) int {
+		var size struct{ rows, columns, x, y uint16 }
+		if ioctl(in, syscall.TIOCGWINSZ, unsafe.Pointer(&size)) != nil {
+			return 0
+		}
+		return int(size.columns)
+	}
+}
+
+func ioctl(f *os.File, request uintptr, result unsafe.Pointer) error {
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), request, uintptr(result)); errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 // discardInput makes reads return without a complete line, and with nothing after a pause of discardQuiet
@@ -55,16 +126,6 @@ func discardInput(in *os.File, atLeast time.Duration) bool {
 		}
 	}
 	return true
-}
-
-// maxTypedLine is the line length from which the terminal may have dropped characters without notice. A line
-// that Ctrl+D has delivered in parts could be longer, but the parts cannot be told apart reliably.
-// Terminals keep 4096 bytes of a line on Linux and 1024 on macOS.
-func maxTypedLine() int {
-	if runtime.GOOS == "darwin" {
-		return 1000
-	}
-	return 4095
 }
 
 func disableEcho(in *os.File) (func(), error) {

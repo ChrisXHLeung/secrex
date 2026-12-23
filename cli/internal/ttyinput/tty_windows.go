@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,6 +33,14 @@ const (
 
 	// consoleReadUnits is the most that one read of a console returns, in UTF-16 units.
 	consoleReadUnits = 4096
+
+	// The directions in the name of the pipe behind a Git Bash terminal.
+	fromMaster = "-from-master"
+	toMaster   = "-to-master"
+
+	utf8CodePage = 65001
+	// widthLifetime is how long the width of a Git Bash terminal is taken to be the same.
+	widthLifetime = 3 * time.Second
 )
 
 // resumeSignals is empty, because Windows does not suspend processes.
@@ -46,6 +55,10 @@ var (
 	procGetNumberOfConsoleInputs     = kernel32.NewProc("GetNumberOfConsoleInputEvents")
 	procFlushConsoleInputBuffer      = kernel32.NewProc("FlushConsoleInputBuffer")
 	procPeekNamedPipe                = kernel32.NewProc("PeekNamedPipe")
+	procGetConsoleCP                 = kernel32.NewProc("GetConsoleCP")
+	procSetConsoleCP                 = kernel32.NewProc("SetConsoleCP")
+	procGetConsoleOutputCP           = kernel32.NewProc("GetConsoleOutputCP")
+	procSetConsoleOutputCP           = kernel32.NewProc("SetConsoleOutputCP")
 )
 
 func isConsole(f *os.File) bool {
@@ -53,15 +66,16 @@ func isConsole(f *os.File) bool {
 	return syscall.GetConsoleMode(syscall.Handle(f.Fd()), &mode) == nil
 }
 
-// isMsysTerminal recognizes the named pipe behind an MSYS2/Cygwin pty, for example
-// \msys-dd50a72ab4668b33-pty0-from-master for input and ...-to-master for output.
-func isMsysTerminal(f *os.File, direction string) bool {
+// msysTerminal recognizes the named pipe behind an MSYS2/Cygwin pty, for example
+// \msys-dd50a72ab4668b33-pty0-from-master for input and ...-to-master for output. It returns the part of the name
+// before the direction, and nothing for other files.
+func msysTerminal(f *os.File, direction string) string {
 	handle := syscall.Handle(f.Fd())
 	if t, err := syscall.GetFileType(handle); err != nil || t != syscall.FILE_TYPE_PIPE {
-		return false
+		return ""
 	}
 	if procGetFileInformationByHandleEx.Find() != nil {
-		return false
+		return ""
 	}
 	// FILE_NAME_INFO; length is in bytes.
 	var info struct {
@@ -75,29 +89,64 @@ func isMsysTerminal(f *os.File, direction string) bool {
 		unsafe.Sizeof(info),
 	)
 	if ok == 0 {
-		return false
+		return ""
 	}
 	chars := int(info.length / 2)
 	if chars > len(info.name) {
-		return false
+		return ""
 	}
 	name := string(utf16.Decode(info.name[:chars]))
-	return (strings.HasPrefix(name, `\msys-`) || strings.HasPrefix(name, `\cygwin-`)) &&
-		strings.Contains(name, "-pty") && strings.Contains(name, direction)
+	terminal, _, found := strings.Cut(name, direction)
+	if !found || !strings.HasPrefix(name, `\msys-`) && !strings.HasPrefix(name, `\cygwin-`) || !strings.Contains(name, "-pty") {
+		return ""
+	}
+	return terminal
 }
 
 func isTerminal(f *os.File) bool {
-	return isConsole(f) || isMsysTerminal(f, "-from-master")
+	return isConsole(f) || msysTerminal(f, fromMaster) != ""
 }
 
 func isInteractive(f *os.File) bool {
-	return isTerminal(f) || isMsysTerminal(f, "-to-master")
+	return isTerminal(f) || msysTerminal(f, toMaster) != ""
 }
 
-// maxTypedLine is the line length from which Git Bash may have dropped characters without notice. Lines in a
-// Windows console have no such limit.
-func maxTypedLine() int {
-	return textReadBytes - 10
+// canSuspend: Windows does not suspend processes, and Git Bash passes Ctrl+Z on like any other key.
+const canSuspend = false
+
+func suspend(<-chan os.Signal) bool {
+	return false
+}
+
+// openScreen returns the output that goes to the Git Bash terminal of in.
+func openScreen(in *os.File, out io.Writer) (*os.File, error) {
+	terminal := msysTerminal(in, fromMaster)
+	outFile, _ := out.(*os.File)
+	for _, f := range []*os.File{outFile, os.Stdout} {
+		if f != nil && terminal != "" && msysTerminal(f, toMaster) == terminal {
+			return f, nil
+		}
+	}
+	return nil, ErrNoTextInput
+}
+
+// screenWidth returns a function for the number of columns of a Git Bash terminal, or 0 if it is not known. Only stty
+// knows it, and starting that is slow, so it is asked only for an exact width, and not again for a while.
+func screenWidth(in *os.File) func(exact bool) int {
+	width := 0
+	var asked time.Time
+	return func(exact bool) int {
+		if exact && (asked.IsZero() || time.Since(asked) > widthLifetime) {
+			// Ctrl+C can end stty before it has answered. The last width is then still the best guess.
+			if output, err := runStty(in, "size"); err == nil {
+				if fields := strings.Fields(output); len(fields) == 2 {
+					width, _ = strconv.Atoi(fields[1])
+				}
+			}
+			asked = time.Now()
+		}
+		return width
+	}
 }
 
 func setConsoleMode(handle syscall.Handle, mode uint32) error {
@@ -133,7 +182,7 @@ func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, 
 	handle := syscall.Handle(in.Fd())
 	var saved uint32
 	if syscall.GetConsoleMode(handle, &saved) != nil {
-		return openSttyText(in, out, true)
+		return openMsysText(in, out, maxBytes)
 	}
 	for _, proc := range []*syscall.LazyProc{
 		procGetConsoleScreenBufferInfo, procSetConsoleCursorPosition,
@@ -185,9 +234,50 @@ func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, 
 		apply:   apply,
 		restore: restore,
 		read:    c.read,
-		show:    func([]byte) {}, // never needed without resumeSignals
+		screen:  out,
+		show:    func() {}, // never needed without resumeSignals
+		close:   func() {},
 		discard: c.discard,
 	}, nil
+}
+
+// openMsysText sets up a Git Bash terminal. Git Bash converts the text for native programs to and from the code pages
+// of a hidden console, so these must be UTF-8. They usually are, unless a program has changed them.
+func openMsysText(in *os.File, out io.Writer, maxBytes int) (*textTerminal, error) {
+	pages := []struct {
+		get, set *syscall.LazyProc
+		saved    uintptr
+	}{{get: procGetConsoleCP, set: procSetConsoleCP}, {get: procGetConsoleOutputCP, set: procSetConsoleOutputCP}}
+	for i := range pages {
+		p := &pages[i]
+		if p.get.Find() == nil && p.set.Find() == nil {
+			p.saved, _, _ = p.get.Call() // 0 without a console
+		}
+	}
+	setPages := func(restore bool) {
+		for _, p := range pages {
+			if p.saved == 0 || p.saved == utf8CodePage {
+				continue
+			}
+			page := uintptr(utf8CodePage)
+			if restore {
+				page = p.saved
+			}
+			_, _, _ = p.set.Call(page)
+		}
+	}
+	setPages(false)
+	t, err := openSttyText(in, out, maxBytes)
+	if err != nil {
+		setPages(true)
+		return nil, err
+	}
+	restoreSettings := t.restore
+	t.restore = func() error {
+		setPages(true)
+		return restoreSettings()
+	}
+	return t, nil
 }
 
 // console reads single keys from a Windows console and echoes them. Its line can be edited only at the end,

@@ -69,11 +69,11 @@ If you go on typing after the first Ctrl+D, the new text continues the same line
 
 Ctrl+C cancels at any time, and no secret is created.
 
-Use Backspace to correct the current line. Do not use the arrow keys: in a Windows console they do nothing, and in other terminals they add invisible or strange characters to the text. On macOS, Linux, WSL, and usually in Git Bash, Backspace can no longer change the part of the line that you typed before the first Ctrl+D. If it has a mistake, press Ctrl+C and start again.
+Use Backspace to correct the current line, also after the first Ctrl+D. It cannot go back to the line above. The arrow keys do nothing. On macOS, Linux, WSL, and in Git Bash, Ctrl+W deletes the last word and Ctrl+U the whole line.
 
 What you type is visible and stays on the screen until you close the terminal.
 
-If the text has a line of about 1,000 characters or more, save it in a file and send the file's text:
+The text can have up to 12,000 bytes, and a line can be as long as that. You can also save the text in a file and send that:
 
 ```sh
 secrex send --message-file note.txt

@@ -93,8 +93,6 @@ func (a *App) readTypedText(in *os.File) ([]byte, error) {
 		return nil, &Error{Code: ExitUsage, Message: err.Error() + "; save the text in a file and use --message-file <path>" + nothingCreated, Err: err}
 	case errors.Is(err, ttyinput.ErrTextTooLong):
 		return nil, &Error{Code: ExitUsage, Message: "secret text exceeds maximum allowed size (12,000 bytes)" + nothingCreated, Err: err}
-	case errors.Is(err, ttyinput.ErrLineTooLong):
-		return nil, &Error{Code: ExitUsage, Message: "one of the lines is too long to type or paste; save the text in a file and use --message-file <path>" + nothingCreated, Err: err}
 	case errors.Is(err, ttyinput.ErrCanceled), errors.Is(err, ttyinput.ErrInputEnded):
 		return nil, &Error{Code: ExitUsage, Message: err.Error() + nothingCreated, Err: err}
 	default:
