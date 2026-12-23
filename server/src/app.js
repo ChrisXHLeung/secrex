@@ -46,7 +46,7 @@ export function createApp(
     next();
   });
 
-  app.post(["/api/secrex", "/api/secrex/"], express.json({ limit: 4600000, strict: true }));
+  app.post(["/api/secrex", "/api/secrex/"], express.json({ limit: 8000000, strict: true }));
   app.use(express.json({ limit: "24kb", strict: true }));
 
   app.get("/healthz", (_req, res) => {

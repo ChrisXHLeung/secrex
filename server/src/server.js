@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createApp } from "./app.js";
 import { parseEncryptionKey } from "./encryption.js";
 import { SecrexStore } from "./secrex-store.js";
@@ -32,11 +32,15 @@ const dbPath = process.env.DB_PATH
   ? resolve(process.env.DB_PATH)
   : join(resolve(process.env.DATA_DIR ?? "./data"), "secrex.sqlite");
 
+const attachmentsDir = join(process.env.DATA_DIR ? resolve(process.env.DATA_DIR) : dirname(dbPath), "attachments");
+
 const store = new SecrexStore(dbPath, {
   pendingMs: positive("MAX_PENDING_TTL_MS", 604800000),
   sessionMs: positive("SESSION_TTL_MS", 300000),
   maxRecords: positive("MAX_RECORDS", 2000),
   maxTotalBytes: positive("MAX_TOTAL_BYTES", 256 * 1024 * 1024),
+  attachmentsDir,
+  maxAttachmentTotalBytes: positive("MAX_ATTACHMENT_TOTAL_BYTES", 512 * 1024 * 1024),
 });
 await store.init();
 
@@ -51,11 +55,11 @@ const app = createApp(store, {
 
 let sweeping = false;
 const cleanupIntervalMs = positive("CLEANUP_INTERVAL_MS", 30000);
-const cleanup = setInterval(() => {
+const cleanup = setInterval(async () => {
   if (sweeping) return;
   sweeping = true;
   try {
-    store.sweep();
+    await store.sweep();
   } catch (error) {
     console.error("Retention cleanup failed:", error.code ?? error.name);
   } finally {
@@ -67,7 +71,7 @@ cleanup.unref();
 const server = app.listen(port, host, () => {
   console.log(`Secrex server listening on ${host}:${port}`);
 });
-server.requestTimeout = 15000;
+server.requestTimeout = 60000;
 server.headersTimeout = 10000;
 server.keepAliveTimeout = 5000;
 

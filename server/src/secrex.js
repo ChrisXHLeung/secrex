@@ -2,6 +2,9 @@ import { Router } from "express";
 import { AppError } from "./errors.js";
 
 const LIFETIME_MINUTES = new Set([15, 60, 1440, 10080]);
+const MAX_BODY_BYTES = 65536;
+const MAX_ATTACHMENT_BYTES = 5500000;
+const byteLength = value => Buffer.byteLength(value, "base64url");
 
 export function canonical(value, min, max = min) {
   if (
@@ -47,13 +50,16 @@ export function createSecrexRouter(store, { createLimit = 20, clock = () => stor
       throw new AppError(400, "Invalid Secrex request.");
     }
     const { expiresInMinutes, ...envelope } = req.body;
+    const hasAttachment = Object.hasOwn(envelope, "attachment") || Object.hasOwn(envelope, "attachmentNonce");
     const input = readFields(envelope, {
       id: [16],
       claim: [32],
-      body: [17, 3300000],
+      // The upper limits of body and attachment are checked below: exceeding them is a 413 and not a 400.
+      body: [17, Infinity],
       bodyNonce: [12],
       wrapped: [48],
       wrapNonce: [12],
+      ...(hasAttachment ? { attachment: [17, Infinity], attachmentNonce: [12] } : {}),
     });
     if (expiresInMinutes !== undefined && !LIFETIME_MINUTES.has(expiresInMinutes)) {
       throw new AppError(400, "Invalid Secrex request.");
@@ -61,6 +67,12 @@ export function createSecrexRouter(store, { createLimit = 20, clock = () => stor
     const revokeVerifier = req.get("X-Secrex-Revoke-Verifier");
     if (revokeVerifier !== undefined && !canonical(revokeVerifier, 32)) {
       throw new AppError(400, "Invalid Secrex request.");
+    }
+    if (
+      byteLength(input.body) > MAX_BODY_BYTES ||
+      (hasAttachment && byteLength(input.attachment) > MAX_ATTACHMENT_BYTES)
+    ) {
+      throw new AppError(413, "The submitted content is too large.");
     }
     const now = clock();
     if (now - windowStart >= 60000) {
@@ -83,18 +95,19 @@ export function createSecrexRouter(store, { createLimit = 20, clock = () => stor
 
   router.post("/:id/claim", async (req, res) => {
     const { claim, session } = readFields(req.body, { claim: [32], session: [32] });
-    res.json(await store.claim(req.params.id, claim, session));
+    const supportsAttachments = req.get("X-Secrex-Attachment") === "1";
+    res.json(await store.claim(req.params.id, claim, session, supportsAttachments));
   });
 
-  router.post("/:id/end", (req, res) => {
+  router.post("/:id/end", async (req, res) => {
     const { session } = readFields(req.body, { session: [32] });
-    store.end(req.params.id, session);
+    await store.end(req.params.id, session);
     res.sendStatus(204);
   });
 
-  router.post("/:id/revoke", (req, res) => {
+  router.post("/:id/revoke", async (req, res) => {
     const { revoke } = readFields(req.body, { revoke: [32] });
-    store.revoke(req.params.id, revoke);
+    await store.revoke(req.params.id, revoke);
     res.sendStatus(204);
   });
 

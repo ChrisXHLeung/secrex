@@ -1,15 +1,21 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { Algorithm, hash, verify } from "@node-rs/argon2";
+import { AttachmentStore } from "./attachment-store.js";
 import { openDatabase } from "./database.js";
 import { AppError } from "./errors.js";
 
 const ARGON = { algorithm: Algorithm.Argon2id, memoryCost: 65536, timeCost: 3, parallelism: 1 };
 // Protocol v1 domain-separation prefix kept identical to Secrex_cli for wire compatibility.
 const REVOKE_HASH_PREFIX = "scaletag:secrex:revoke:v1:";
+const NO_SPACE = new Set(["ENOSPC", "EDQUOT", "SQLITE_FULL"]);
 const sessionHash = value => createHash("sha256").update(value, "ascii").digest("hex");
+
+function atCapacity() {
+  return new AppError(503, "Secrex is currently at capacity.");
+}
 
 function unavailable() {
   return new AppError(404, "This secret is unavailable or the share password is incorrect.");
@@ -24,8 +30,11 @@ export class SecrexStore {
       sessionMs = 300000,
       maxRecords = 2000,
       maxTotalBytes = 256 * 1024 * 1024,
+      attachmentsDir = dbPath === ":memory:" ? undefined : join(dirname(dbPath), "attachments"),
+      maxAttachmentTotalBytes = 512 * 1024 * 1024,
     } = {},
   ) {
+    if (!attachmentsDir) throw new Error("An in-memory database needs attachmentsDir");
     this.dbPath = dbPath;
     this.clock = clock;
     this.pendingMs = pendingMs;
@@ -34,6 +43,8 @@ export class SecrexStore {
     this.maxTotalBytes = maxTotalBytes;
     this.hashesInFlight = 0;
     this.db = null;
+    this.attachments = new AttachmentStore(attachmentsDir, { maxTotalBytes: maxAttachmentTotalBytes });
+    this.endedFiles = [];
   }
 
   async init() {
@@ -74,7 +85,8 @@ export class SecrexStore {
         CREATE INDEX IF NOT EXISTS secrex_pending ON secrex_payload(pending_until);
         CREATE INDEX IF NOT EXISTS secrex_sessions ON secrex_payload(session_until);
       `);
-      this.sweep();
+      await this.attachments.open(this.db);
+      await this.sweep();
     } catch (error) {
       this.close();
       throw error;
@@ -90,6 +102,15 @@ export class SecrexStore {
     this.db = null;
   }
 
+  // Runs a write transaction, then deletes the attachments of the secrets that ended in it. If the
+  // transaction fails, those secrets still exist and nothing is deleted.
+  async commit(operation) {
+    this.endedFiles = [];
+    const result = this.db.transaction(operation).immediate();
+    await Promise.all(this.endedFiles.map(file => this.attachments.remove(file)));
+    return result;
+  }
+
   async argon(operation) {
     if (this.hashesInFlight >= 4) {
       throw new AppError(429, "Secrex is busy. Try again shortly.");
@@ -102,11 +123,39 @@ export class SecrexStore {
     }
   }
 
-  async create({ id, claim, ...envelope }, revokeVerifier, lifetime = this.pendingMs) {
+  async create(
+    { id, claim, attachment, attachmentNonce, ...envelope }, revokeVerifier, lifetime = this.pendingMs,
+  ) {
+    const verifier = await this.argon(() => hash(claim, { ...ARGON, salt: randomBytes(16) }));
+    const insert = saved => this.insert({ id, verifier, envelope, revokeVerifier, lifetime, saved });
+    if (attachment === undefined) return insert();
+
+    const data = Buffer.from(attachment, "base64url");
+    const size = data.length;
+    if (!this.attachments.reserve(size)) {
+      await this.commit(() => this.sweepExpired(this.clock()));
+      if (!this.attachments.reserve(size)) throw atCapacity();
+    }
+    try {
+      const file = await this.attachments.write(data);
+      try {
+        return await insert({ file, nonce: attachmentNonce, size });
+      } catch (error) {
+        await this.attachments.remove(file);
+        throw error;
+      }
+    } catch (error) {
+      throw NO_SPACE.has(error.code) ? atCapacity() : error;
+    } finally {
+      this.attachments.release(size);
+    }
+  }
+
+  // `saved` describes the attachment's file, if there is one.
+  insert({ id, verifier, envelope, revokeVerifier, lifetime, saved }) {
     const serializedEnvelope = JSON.stringify(envelope);
     const envelopeBytes = Buffer.byteLength(serializedEnvelope, "utf8");
-    const verifier = await this.argon(() => hash(claim, { ...ARGON, salt: randomBytes(16) }));
-    return this.db.transaction(() => {
+    return this.commit(() => {
       if (this.db.prepare("SELECT 1 FROM secrex_history WHERE id=?").get(id)) {
         throw new AppError(409, "This share address already exists.");
       }
@@ -119,18 +168,19 @@ export class SecrexStore {
         this.sweepExpired(now);
         ({ count, totalBytes } = usageQuery.get());
         if (count >= this.maxRecords || totalBytes + envelopeBytes > this.maxTotalBytes) {
-          throw new AppError(503, "Secrex is currently at capacity.");
+          throw atCapacity();
         }
       }
       const expiresAt = now + Math.min(lifetime, this.pendingMs);
       this.db.prepare("INSERT INTO secrex_history VALUES (?, ?, 'pending', NULL)").run(id, now);
       this.db.prepare("INSERT INTO secrex_payload VALUES (?, ?, ?, ?, NULL, NULL)")
         .run(id, serializedEnvelope, verifier, expiresAt);
+      if (saved) this.attachments.record(id, saved);
       if (revokeVerifier) {
         this.db.prepare("INSERT INTO secrex_revocation VALUES (?, ?)").run(id, revokeVerifier);
       }
       return expiresAt;
-    }).immediate();
+    });
   }
 
   createdCount(after, now) {
@@ -139,7 +189,10 @@ export class SecrexStore {
     ).get(after, now).count;
   }
 
+  // Only inside commit(), which deletes the attachment afterwards.
   finish(id, now, state) {
+    const attachment = this.attachments.find(id);
+    if (attachment) this.endedFiles.push(attachment.file);
     this.db.prepare("DELETE FROM secrex_payload WHERE id=?").run(id);
     this.db.prepare("UPDATE secrex_history SET state=?, finished_at=? WHERE id=?")
       .run(state, now, id);
@@ -154,9 +207,21 @@ export class SecrexStore {
     return row;
   }
 
-  async claim(id, claim, session) {
+  // Reads the attachment of a secret before its reading session starts, so that a failure uses nothing up.
+  async readAttachment(id, supported) {
+    const attachment = this.attachments.find(id);
+    if (!attachment) return undefined;
+    if (!supported) throw new AppError(426, "Update the Secrex CLI to open this secret.");
+    const data = await this.attachments.read(attachment);
+    if (data) return { attachment: data.toString("base64url"), attachmentNonce: attachment.nonce };
+    // The secret may have ended while its file was being read.
+    if (!this.attachments.find(id)) throw unavailable();
+    throw new AppError(410, "The attachment is no longer available.");
+  }
+
+  async claim(id, claim, session, supportsAttachments = false) {
     const digest = sessionHash(session);
-    const candidate = this.db.transaction(() => this.live(id, this.clock())).immediate();
+    const candidate = await this.commit(() => this.live(id, this.clock()));
     if (!candidate || (candidate.session_hash && digest !== candidate.session_hash)) {
       throw unavailable();
     }
@@ -164,7 +229,9 @@ export class SecrexStore {
       throw unavailable();
     }
 
-    const result = this.db.transaction(() => {
+    const attachment = await this.readAttachment(id, supportsAttachments);
+
+    const result = await this.commit(() => {
       // Argon2 runs outside the lock. A competing request may have won or the
       // record may have expired, so make the decision again within the write lock.
       const now = this.clock();
@@ -178,15 +245,15 @@ export class SecrexStore {
         this.db.prepare("DELETE FROM secrex_revocation WHERE id=?").run(id);
         this.db.prepare("UPDATE secrex_history SET state='reading' WHERE id=?").run(id);
       }
-      return { ...JSON.parse(row.envelope), expiresAt, remainingMs: expiresAt - now };
-    }).immediate();
+      return { ...JSON.parse(row.envelope), ...attachment, expiresAt, remainingMs: expiresAt - now };
+    });
     if (!result) throw unavailable();
     return result;
   }
 
-  revoke(id, code) {
+  async revoke(id, code) {
     const digest = createHash("sha256").update(`${REVOKE_HASH_PREFIX}${id}:${code}`).digest();
-    const revoked = this.db.transaction(() => {
+    const revoked = await this.commit(() => {
       const now = this.clock();
       const row = this.live(id, now);
       if (!row || row.session_hash) return false;
@@ -196,15 +263,15 @@ export class SecrexStore {
       if (expected.length !== digest.length || !timingSafeEqual(expected, digest)) return false;
       this.finish(id, now, "revoked");
       return true;
-    }).immediate();
+    });
     if (!revoked) {
       throw new AppError(404, "This secret cannot be revoked or the code is incorrect.");
     }
   }
 
-  end(id, session) {
+  async end(id, session) {
     const digest = sessionHash(session);
-    const ended = this.db.transaction(() => {
+    const ended = await this.commit(() => {
       const now = this.clock();
       const row = this.live(id, now);
       if (!row) {
@@ -215,7 +282,7 @@ export class SecrexStore {
       if (row.session_hash !== digest) return false;
       this.finish(id, now, "destroyed");
       return true;
-    }).immediate();
+    });
     if (!ended) throw unavailable();
   }
 
@@ -229,9 +296,8 @@ export class SecrexStore {
     }
   }
 
-  sweep() {
-    this.db.transaction(() => {
-      this.sweepExpired(this.clock());
-    }).immediate();
+  async sweep() {
+    await this.commit(() => this.sweepExpired(this.clock()));
+    await this.attachments.sweep();
   }
 }
