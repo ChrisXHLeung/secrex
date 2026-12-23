@@ -185,6 +185,18 @@ jobs:
       - name: Install and update from the real release (system bash 3.2)
         if: runner.os == 'macOS'
         run: /bin/bash tests/cli-install.sh install
+      - name: Install zsh and fish
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends --allow-downgrades \
+            zsh=5.9-8ubuntu3 zsh-common=5.9-8ubuntu3 fish=4.2.1-3.2 fish-common=4.2.1-3.2
+          zsh --version
+          fish --version
+      - name: Choose the folder and change shell settings
+        if: ${{ !cancelled() }}
+        run: bash tests/cli-install.sh settings
       - name: Refuse unsafe installs
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: bash tests/cli-install.sh failures
