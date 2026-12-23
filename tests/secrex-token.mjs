@@ -1362,6 +1362,7 @@ const squash = text => text.replace(/\s+/g, ''); // a terminal may wrap lines an
 const shownOn = (result, texts) => texts.filter(text => squash(normalize(result.screen)).includes(squash(text)));
 const typing = 'Ctrl+C to cancel.';
 const sendKeys = '\x04\x04'; // Ctrl+D twice
+const withoutIutf8 = { stty: ['-iutf8'] }; // set by the user before the command, see terminal.py
 const type = (...sends) => sends.map(send => ({ text: typing, send }));
 const describeText = text => (text.length < 200 ? text
   : `${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex').slice(0, 16)}`);
@@ -1464,7 +1465,17 @@ async function typedText() {
         { options: { stty: [key, '^D'] }, rows: ['前 one 后 two'] }]),
     ]),
     ...(linux ? [['an arrow key becomes part of the text, and is shown', type('ab', '\x1b[D', 'c', sendKeys), 'ab\x1b[Dc',
-      { rows: ['ab^[[Dc'] }]] : []),
+      { rows: ['ab^[[Dc'] }],
+      // These terminals start without iutf8, where Backspace deletes a single byte. terminalClean checks that it is off again.
+      ...[
+        ['Backspace deletes a whole Chinese character', type('密码错', '\x7f', `对${sendKeys}`), '密码对'],
+        ['Backspace deletes a whole emoji', type('a😀', '\x7f', `b${sendKeys}`), 'ab'],
+        ['Backspace between two Ctrl+D', type('前', '\x04', '错', '\x7f', '后', sendKeys), '前后'],
+        ['Backspace after Ctrl+Z and fg', [...type('before\rhalf', '\x04', '\x1a'),
+          ...['密码错', '\x7f', `对${sendKeys}`].map(send => ({ after: 'stopped-148', text: 'half', send }))],
+          'before\nhalf密码对', { wrapper: shell }],
+      ].map(([name, steps, expected, more]) => [`iutf8 is off: ${name}`, steps, expected, { options: { ...withoutIutf8, ...more } }]),
+    ] : []),
   ]) {
     const started = Date.now();
     const { result, outcome, text } = await sendTyped(home, steps, options);
@@ -1486,10 +1497,10 @@ async function typedText() {
     }, result);
   }
 
-  if (!windows) {
-    const { env, refused } = sttyWithout('eol2');
-    const { result, outcome, text } = await sendTyped(home, type('no eol2', sendKeys), {}, env);
-    check('stty does not know eol2', { ...created(A, 'none'), ...terminalClean, text: 'no eol2', refused: true },
+  for (const [setting, options] of windows ? [] : [['eol2', {}], ...(linux ? [['iutf8', withoutIutf8]] : [])]) {
+    const { env, refused } = sttyWithout(setting);
+    const { result, outcome, text } = await sendTyped(home, type(`no ${setting}`, sendKeys), options, env);
+    check(`stty does not know ${setting}`, { ...created(A, 'none'), ...terminalClean, text: `no ${setting}`, refused: true },
       { ...outcome, text: text ?? 'not sent', refused: existsSync(refused) }, result);
   }
 
@@ -1613,7 +1624,8 @@ async function beforeTextPrompt() {
   }
 }
 
-const receiveTyped = (home, item, args, steps) => terminal(home, ['receive', ...args], steps, {}, { cwd: item.cwd });
+const receiveTyped = (home, item, args, steps, options) =>
+  terminal(home, ['receive', ...args], steps, {}, { cwd: item.cwd, ...options });
 const passwordFile = item => item.link.slice(2);
 const newSharePassword = () => randomBytes(32).toString('base64url');
 const passwordShown = (result, item) => (result.stdout + result.stderr).includes(item.password.slice(0, 20));
@@ -1755,6 +1767,17 @@ async function typedKey() {
     check(name, { exit_code, requests: expected, shown: all.filter(text => messages.includes(text)), password_shown: false,
       echo_after: true }, { ...sent(result), shown: shownOn(result, all), password_shown: passwordShown(result, item),
       echo_after: result.echo_after }, result);
+  }
+
+  if (linux) {
+    const item = place({ text: bodyText, key: choose('密钥对') });
+    const result = await receiveTyped(home, item, [item.id, ...at(A)],
+      ['密钥错', '\x7f', '对\r'].map(send => ({ text: keyPrompt, send })), withoutIutf8);
+    check('iutf8 is off: Backspace deletes a whole Chinese character', {
+      exit_code: 0, requests: claimed, shown: [bodyText], key_characters_shown: [], ...terminalClean,
+    }, {
+      ...sent(result), shown: shownOn(result, [bodyText]), key_characters_shown: shownOn(result, [...'密钥错对']), ...terminalAfter(result),
+    }, result);
   }
 
   const sender = await homeWith('typed-key-sender', tokenA);
