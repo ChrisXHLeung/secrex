@@ -1399,6 +1399,9 @@ async function typedText() {
     ...(windows ? [
       // The Enter that the console needs after Ctrl+Z is an empty line of the text.
       ['Ctrl+Z, then more text', [...type('before\r', '\x1a\r'), { text: reminder, send: 'after\r.\r' }], 'before\n\nafter\n'],
+      // The console passes Ctrl+D on as a character. A line with nothing else is left out.
+      ['Ctrl+D, then more text', [...type('before\r', '\x04\r'), { text: reminder, send: 'after\r.\r' }], 'before\nafter\n'],
+      ['Ctrl+D four times, then inside a line', type(...Array(4).fill('\x04\r'), 'a\x04b\r', 'after\r.\r'), 'a\x04b\nafter\n'],
     ] : [
       ['Ctrl+D, then more text', [...type('before\r', '\x04'), { text: reminder, send: 'after\r.\r' }], 'before\nafter\n'],
       ['Ctrl+Z and fg, then more text', [...type('before\r', '\x1a'), { text: `stopped-${mac ? 146 : 148}`, send: 'after\r.\r' }],
@@ -1409,13 +1412,6 @@ async function typedText() {
     check(name, { ...created(A, 'none'), echo_after: true, text: describeText(expected) },
       { ...outcome, text: text === undefined ? 'not sent' : describeText(text) }, result);
   }
-
-  if (!windows) return;
-  // A Windows console passes Ctrl+D on as a character. The guide promises only that it does not send anything.
-  const { result, outcome, text = 'not sent' } = await sendTyped(home, type('before\r', '\x04\r', 'after\r.\r'));
-  console.log(`    received after Ctrl+D: ${JSON.stringify(text)}`);
-  check('Ctrl+D, then more text', { ...created(A, 'none'), echo_after: true, has_text_before: true, has_text_after: true },
-    { ...outcome, has_text_before: text.startsWith('before\n'), has_text_after: text.endsWith('after\n') }, result);
 }
 
 async function typedTextRefused() {
