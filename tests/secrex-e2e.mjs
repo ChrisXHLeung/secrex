@@ -1,10 +1,12 @@
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readdirSync, readFileSync as read, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, readdirSync, readFileSync as read, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
+} from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { sealSecret } from './secret.mjs';
@@ -30,7 +32,7 @@ const sensitive = new Set(['-----BEGIN PRIVATE KEY-----', '-----BEGIN RSA PRIVAT
 const statuses = [];
 let checkHeaders = 0; // requests with X-Secrex-Key-Check
 let stage = 'setup';
-let child, proxy, dbPath, redirect = false;
+let child, proxy, dbPath, attachmentsDir, redirect = false;
 
 // Only controlled labels, booleans, numeric measurements and tool metadata enter the report.
 function check(name, expected, actual) {
@@ -130,23 +132,29 @@ async function tls() {
   await once(proxy, 'listening');
 }
 
-function api(path, body) {
+function call(path, body, headers = {}) {
   return new Promise((resolve, reject) => {
     const request = https.request(origin + path, {
       ca: read(ca), agent: false, method: body === undefined ? 'GET' : 'POST',
-      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
     }, response => {
-      response.resume();
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => resolve({
-        http_status: response.statusCode,
+        http_status: response.statusCode, body: Buffer.concat(chunks).toString(),
         json: /^application\/json\b/i.test(response.headers['content-type'] ?? ''),
       }));
       response.on('error', reject);
     });
-    request.setTimeout(5000, () => request.destroy(Error('timeout')));
+    request.setTimeout(30_000, () => request.destroy(Error('timeout')));
     request.on('error', reject);
     request.end(body);
   });
+}
+
+async function api(path, body) {
+  const { http_status, json } = await call(path, body);
+  return { http_status, json };
 }
 
 async function installScript() {
@@ -162,10 +170,11 @@ async function installScript() {
       bytes: body.length, identical: body.equals(expected) });
 }
 
-async function start(name, database, options = {}) {
+async function start(name, database, options = {}, script = 'server/src/server.js') {
   stage = name;
-  dbPath = join(tmp, `${database}.sqlite`);
-  child = spawn(process.execPath, ['server/src/server.js'], {
+  dbPath = join(tmp, `${database}-data`, 'secrex.sqlite');
+  attachmentsDir = join(dirname(dbPath), 'attachments');
+  child = spawn(process.execPath, [script], {
     env: {
       PATH: process.env.PATH, TMPDIR: tmp, HOST: loopback, PORT: '19099', PUBLIC_ORIGIN: origin,
       NODE_ENV: 'production', DB_PATH: dbPath, DB_ENCRYPTION_KEY: dbKey, ...options,
@@ -204,10 +213,11 @@ function invoke([command, ...flags], target = host, trust = ca, env = {}) {
   return execute([command, '--host', target, ...flags], trust, env);
 }
 
-function execute(args, trust, env, input = '', closeStdout = false) {
+function execute(args, trust, env, input = '', closeStdout = false, command = bin) {
   return new Promise(resolve => {
-    const child = execFile(bin, args, {
-      cwd: tmp, timeout: 75_000, encoding: 'buffer',
+    const child = execFile(command, args, {
+      // Longer than the 120 seconds that the CLI gives curl.
+      cwd: tmp, timeout: 140_000, encoding: 'buffer',
       env: { PATH: process.env.PATH, CURL_CA_BUNDLE: trust, NO_PROXY: '*', ...env },
     }, (error, stdout, stderr) => {
       // send prints the secret ID on purpose; it must not appear anywhere else.
@@ -258,6 +268,8 @@ function compare(name, input, output) {
     { bytes: b.length, sha256_equal: hash(a).equals(hash(b)), identical: a.equals(b) });
 }
 
+const storedFiles = () => readdirSync(attachmentsDir);
+
 function disk() {
   const raw = read(dbPath);
   const files = [raw];
@@ -268,6 +280,13 @@ function disk() {
     populated: raw.length >= 4096, encrypted_header: !raw.includes('SQLite format 3'),
     clean: files.every(clean),
   });
+  // The secret was opened, but not ended, so its attachment is still there.
+  const stored = storedFiles().map(name => read(join(attachmentsDir, name)));
+  check('storage.attachments', { files: 1, clean: true, plain_names: false, is_gzip: false }, {
+    files: stored.length, clean: stored.every(clean),
+    plain_names: [raw, ...stored, storedFiles().join()].some(data => data.includes('sample.bin')),
+    is_gzip: stored.some(data => data.toString('hex', 0, 3) === '1f8b08'),
+  });
 }
 
 async function lifecycle() {
@@ -277,13 +296,13 @@ async function lifecycle() {
   file('wrong.session', token());
   await cli('wrong.password', receive('bundle', 'wrong.out', 'wrong.pw'), 4, 404, unavailable);
   await cli('wrong.revoke', revoke('wrong'), 4, 404, denied);
-  mkdirSync(join(tmp, 'attachments'));
+  mkdirSync(join(tmp, 'files'));
   await cli('bundle.receive', [...receive('bundle', 'received'), '--session-out', 'session',
-    '--title-out', 'received.title', '--attachments-dir', 'attachments'], 0, 200);
+    '--title-out', 'received.title', '--attachments-dir', 'files'], 0, 200);
   remember(JSON.parse(text(join(tmp, 'session'))).session);
   compare('bundle.text', 'message', 'received');
   compare('bundle.title', 'title', 'received.title');
-  compare('bundle.file', 'sample.bin', 'attachments/sample.bin');
+  compare('bundle.file', 'sample.bin', 'files/sample.bin');
   disk();
   await cli('claimed.revoke', revoke('bundle'), 4, 404, denied);
   await cli('wrong.session', ['end', '--session-file', 'wrong.session', '--url-file', 'bundle.url'],
@@ -308,20 +327,20 @@ async function race() {
 async function boundaries() {
   file('large', Buffer.alloc(12001, 65));
   file('long', 'x'.repeat(121));
-  file('big.bin', Buffer.alloc(1048577));
+  file('big.bin', randomBytes(5_242_881));
   symlinkSync(tmp, join(tmp, 'alias'));
   for (const [name, flag, value, code, pattern] of [
     ['missing', '--message-file', 'absent', 6, /failed to read message/],
     ['ttl', '--expires', '1m', 2, /invalid lifetime/],
     ['text', '--message-file', 'large', 2, /12,000 bytes/],
     ['title', '--title-file', 'long', 2, /title exceeds/],
-    ['attachment', '--attach', 'big.bin', 2, /1 MiB/],
+    ['attachment', '--attach', 'big.bin', 2, /5 MiB/],
     ['symlink', '--url-out', 'alias/unsafe', 6, /symlink/],
   ]) {
     await cli(`invalid.${name}`, sendArgs(name, [flag, value]), code, null, pattern);
   }
   for (const [name, body, http_status] of [
-    ['json', '{', 400], ['fields', '{}', 400], ['size', JSON.stringify({ x: 'x'.repeat(4600000) }), 413],
+    ['json', '{', 400], ['fields', '{}', 400], ['size', JSON.stringify({ x: 'x'.repeat(8_000_000) }), 413],
   ]) {
     check(`api.${name}`, { http_status, json: true }, await api('/api/secrex/', body));
   }
@@ -348,18 +367,21 @@ async function automatic() {
   file('auto.message', 'automatic folder\n');
   file('auto.title', 'Automatic title');
   for (const dir of ['first', 'second']) {
-    mkdirSync(join(tmp, dir));
-    file(join(dir, 'same.txt'), dir);
+    mkdirSync(join(tmp, 'both', dir), { recursive: true });
+    file(join('both', dir, 'same.txt'), dir);
   }
-  const id = await send('auto', ['--message-file', 'auto.message', '--title-file', 'auto.title',
-    '--attach', join('first', 'same.txt'), '--attach', join('second', 'same.txt')]);
+  const id = await send('auto', ['--message-file', 'auto.message', '--title-file', 'auto.title', '--attach', 'both']);
   const known = new Set();
-  const newFolders = () => readdirSync(tmp).filter(name => /^secrex-\d+$/.test(name) && !known.has(name)).map(folder => {
-    known.add(folder);
-    return [folder, Object.fromEntries(readdirSync(join(tmp, folder)).map(name =>
-      [name, name === 'secrex-session.json' ? 'session' : text(join(tmp, folder, name))]))];
-  });
-  const saved = { 'secrex-title.txt': 'Automatic title', 'same.txt': 'first', 'same (2).txt': 'second' };
+  const content = folder => Object.fromEntries(readdirSync(folder, { withFileTypes: true }).map(({ name }) => {
+    const path = join(folder, name);
+    return [name, statSync(path).isDirectory() ? content(path) : name === 'secrex-session.json' ? 'session' : text(path)];
+  }));
+  const newFolders = () => readdirSync(tmp).filter(name => /^secrex-\d{8}-\d{6}(-\d+)?$/.test(name) && !known.has(name))
+    .map(folder => {
+      known.add(folder);
+      return [folder, content(join(tmp, folder))];
+    });
+  const saved = { 'secrex-title.txt': 'Automatic title', both: { first: { 'same.txt': 'first' }, second: { 'same.txt': 'second' } } };
   newFolders();
 
   statuses.length = 0;
@@ -439,17 +461,25 @@ async function typedPassword() {
     { exit_code, http_status: statuses.slice(), semantic: screen.includes('typed password') });
 }
 
-async function expiry() {
-  const id = await send('expiry');
-  // Observe the periodic sweep before any claim can invoke lazy expiry.
+// Opens the database of the running server.
+async function openReadonly() {
   const { openDatabase } = await import('../server/src/database.js');
   process.env.DB_ENCRYPTION_KEY = dbKey;
-  let db;
   try {
-    db = openDatabase(dbPath, { readonly: true });
+    return openDatabase(dbPath, { readonly: true });
   } finally {
     delete process.env.DB_ENCRYPTION_KEY;
   }
+}
+
+async function until(condition) {
+  for (let i = 0; i < 100 && !condition(); i++) await delay(100);
+}
+
+async function expiry() {
+  const id = await send('expiry');
+  // Observe the periodic sweep before any claim can invoke lazy expiry.
+  const db = await openReadonly();
   try {
     const query = db.prepare(`SELECT state='expired' AND finished_at IS NOT NULL AS expired,
       (SELECT count(*) FROM secrex_payload) AS payload,
@@ -465,6 +495,243 @@ async function expiry() {
     db.close();
   }
   await cli('expiry.receive', receive('expiry', 'expired.out'), 4, 404, unavailable);
+
+  const { http_status } = await create(envelope(1000));
+  const before = storedFiles().length;
+  await until(() => storedFiles().length === 0);
+  check('expiry.attachment', { http_status: 201, before: 1, after: 0 }, { http_status, before, after: storedFiles().length });
+}
+
+// ---- Attachments on the server. It cannot see what is encrypted, so random bytes are enough. ----
+const random = size => randomBytes(size).toString('base64url');
+const envelope = (attachmentBytes, bodyBytes = 100) => ({
+  id: remember(random(16)), claim: remember(random(32)), body: random(bodyBytes), bodyNonce: random(12), wrapped: random(48),
+  wrapNonce: random(12), ...(attachmentBytes && { attachment: random(attachmentBytes), attachmentNonce: random(12) }),
+});
+const create = (secret, headers) => call('/api/secrex/', JSON.stringify(secret), headers);
+const supported = { 'X-Secrex-Attachment': '1' };
+const claimSecret = ({ id, claim }, session, headers = supported) =>
+  call(`/api/secrex/${id}/claim`, JSON.stringify({ claim, session }), headers);
+const endSecret = ({ id }, session) => call(`/api/secrex/${id}/end`, JSON.stringify({ session }));
+const mode = path => (statSync(path).mode & 0o777).toString(8);
+// Whether an answer shows where or under which name the server keeps attachments.
+const showsPath = ({ body }) => body.includes(tmp) || /attachments\/|[0-9a-f]{32}/.test(body);
+
+async function attachmentLimits() {
+  const with13 = field => ({ ...envelope(100), [field]: random(13) });
+  const without = field => {
+    const { [field]: left, ...rest } = envelope(100);
+    return rest;
+  };
+  for (const [name, secret, http_status] of [
+    ['body.65536', envelope(0, 65_536), 201], ['body.65537', envelope(0, 65_537), 413],
+    ['attachment.5500000', envelope(5_500_000), 201], ['attachment.5500001', envelope(5_500_001), 413],
+    ['attachment.16', envelope(16), 400], ['attachment.without-nonce', without('attachmentNonce'), 400],
+    ['attachment.only-nonce', without('attachment'), 400], ['body.long-nonce', with13('bodyNonce'), 400],
+    ['attachment.long-nonce', with13('attachmentNonce'), 400],
+  ]) {
+    const files = storedFiles().length;
+    const result = await create(secret);
+    check(`limit.${name}`, { http_status, json: true, new_files: name === 'attachment.5500000' ? 1 : 0 },
+      { http_status: result.http_status, json: result.json, new_files: storedFiles().length - files });
+  }
+}
+
+async function attachmentStorage() {
+  const before = new Set(storedFiles());
+  const secret = envelope(2_000_000);
+  const { http_status } = await create(secret);
+  const files = storedFiles().filter(name => !before.has(name));
+  const path = join(attachmentsDir, files[0]);
+  const db = await openReadonly();
+  try {
+    const { envelope: saved } = db.prepare('SELECT envelope FROM secrex_payload WHERE id=?').get(secret.id);
+    const record = db.prepare('SELECT * FROM secrex_attachment WHERE id=?').get(secret.id);
+    check('stored.attachment', {
+      http_status: 201, files: 1, directory_mode: '700', file_mode: '600', raw_ciphertext: true, random_name: true,
+      in_database: ['body', 'bodyNonce', 'wrapNonce', 'wrapped'], record: { size_bytes: 2_000_000, same_file: true, same_nonce: true, fields: 4 },
+    }, {
+      http_status, files: files.length, directory_mode: mode(attachmentsDir), file_mode: mode(path),
+      raw_ciphertext: read(path).equals(Buffer.from(secret.attachment, 'base64url')), random_name: /^[0-9a-f]{32}$/.test(files[0]),
+      in_database: Object.keys(JSON.parse(saved)).sort(), record: { size_bytes: record.size_bytes, same_file: record.file === files[0],
+        same_nonce: record.nonce === secret.attachmentNonce, fields: Object.keys(record).length },
+    });
+  } finally {
+    db.close();
+  }
+
+  // An old CLI is told to update. That uses nothing up, so another session can still open the secret.
+  const session = remember(random(32));
+  const old = await claimSecret(secret, remember(random(32)), {});
+  const wrong = await claimSecret({ ...secret, claim: remember(random(32)) }, session, {});
+  const opened = await claimSecret(secret, session);
+  const answer = JSON.parse(opened.body);
+  check('claim.attachment', { http_status: [426, 404, 200], shows_path: false, same: true, file_kept: true }, {
+    http_status: [old, wrong, opened].map(result => result.http_status), shows_path: [old, wrong].some(showsPath),
+    same: answer.attachment === secret.attachment && answer.attachmentNonce === secret.attachmentNonce, file_kept: existsSync(path),
+  });
+  const ended = await endSecret(secret, session);
+  check('end.attachment', { http_status: 204, file_kept: false }, { http_status: ended.http_status, file_kept: existsSync(path) });
+
+  const revoked = envelope(1000);
+  const code = remember(random(32));
+  const verifier = createHash('sha256').update(`scaletag:secrex:revoke:v1:${revoked.id}:${code}`).digest('base64url');
+  const known = new Set(storedFiles());
+  await create(revoked, { 'X-Secrex-Revoke-Verifier': verifier });
+  const [created] = storedFiles().filter(name => !known.has(name));
+  const result = await call(`/api/secrex/${revoked.id}/revoke`, JSON.stringify({ revoke: code }));
+  check('revoke.attachment', { created: true, http_status: 204, file_kept: false },
+    { created: created !== undefined, http_status: result.http_status, file_kept: storedFiles().includes(created) });
+}
+
+async function attachmentLost() {
+  const known = new Set(storedFiles());
+  const [lost, other] = [envelope(1000), envelope(1000)];
+  await create(lost);
+  const [name] = storedFiles().filter(item => !known.has(item));
+  await create(other);
+  unlinkSync(join(attachmentsDir, name));
+  // Another session gets the same answer, so the first one was not started.
+  const results = [await claimSecret(lost, remember(random(32))), await claimSecret(lost, remember(random(32)))];
+  const next = await claimSecret(other, remember(random(32)));
+  check('lost.attachment', { http_status: [410, 410], json: true, shows_path: false, next_secret: 200 }, {
+    http_status: results.map(({ http_status }) => http_status), json: results.every(({ json }) => json),
+    shows_path: results.some(showsPath), next_secret: next.http_status,
+  });
+}
+
+async function orphans() {
+  const known = new Set(storedFiles());
+  await create(envelope(1000));
+  const [live] = storedFiles().filter(name => !known.has(name));
+  const [old, oldTemporary, recent, recentTemporary] = ['', '.tmp', '', '.tmp'].map(end => randomBytes(16).toString('hex') + end);
+  const eleven = new Date(Date.now() - 11 * 60_000);
+  for (const name of [recent, recentTemporary, old, oldTemporary, 'other.txt']) writeFileSync(join(attachmentsDir, name), 'x');
+  for (const name of [live, old, oldTemporary, 'other.txt']) utimesSync(join(attachmentsDir, name), eleven, eleven);
+  const kept = names => names.map(name => existsSync(join(attachmentsDir, name)));
+  await until(() => !kept([old, oldTemporary]).includes(true));
+  await delay(1000); // several more sweeps
+  check('orphans', { old: [false, false], recent: [true, true], used_or_foreign: [true, true] },
+    { old: kept([old, oldTemporary]), recent: kept([recent, recentTemporary]), used_or_foreign: kept([live, 'other.txt']) });
+}
+
+// The largest files that people send, through the real CLI and the real server.
+async function largeAttachment() {
+  file('large.bin', randomBytes(5_000_000));
+  const known = storedFiles().length;
+  const outputs = sendArgs('large').slice(3); // without --message-file
+  statuses.length = 0;
+  const sent = await execute(['send', '--host', host, '--message', 'with a file', '--attach', 'large.bin', ...outputs], ca, {});
+  check('large.send', { exit_code: 0, http_status: [201], prompt: false, new_files: 1 }, {
+    exit_code: sent.exit_code, http_status: statuses.slice(), prompt: /Type or paste/.test(sent.stderr.toString()),
+    new_files: storedFiles().length - known,
+  });
+  remember(text(join(tmp, 'large.pw')));
+  remember(JSON.parse(text(join(tmp, 'large.rev'))).revokeCode.split('.')[1]);
+  await cli('large.receive', [...receive('large', 'large.text'), '--attachments-dir', 'large-files'], 0, [200, 204]);
+  compare('large.file', 'large.bin', 'large-files/large.bin');
+  check('large.ended', { text: true, new_files: 0 },
+    { text: text(join(tmp, 'large.text')) === 'with a file', new_files: storedFiles().length - known });
+}
+
+// Four uploads at once, of which only two fit.
+async function quota() {
+  const secrets = [0, 1, 2, 3].map(() => envelope(1_000_000));
+  const results = await Promise.all(secrets.map(secret => create(secret)));
+  check('quota.parallel', { http_status: [201, 201, 503, 503], files: 2 },
+    { http_status: results.map(({ http_status }) => http_status).sort(), files: storedFiles().length });
+  const first = secrets[results.findIndex(({ http_status }) => http_status === 201)];
+  const session = remember(random(32));
+  await claimSecret(first, session);
+  await endSecret(first, session);
+  const next = await create(envelope(1_000_000));
+  check('quota.freed', { http_status: 201, files: 2 }, { http_status: next.http_status, files: storedFiles().length });
+}
+
+// A file system of its own that is really full.
+async function diskFull() {
+  const disk = join(tmp, 'small-disk');
+  mkdirSync(disk);
+  const { status } = spawnSync('sudo', ['-n', 'mount', '-t', 'tmpfs', '-o',
+    `size=4m,mode=0700,uid=${process.getuid()},gid=${process.getgid()}`, 'tmpfs', disk], { stdio: 'ignore' });
+  if (!check('full.mount', { exit_code: 0 }, { exit_code: status })) return;
+  try {
+    await start('full', 'full', { DATA_DIR: disk });
+    attachmentsDir = join(disk, 'attachments');
+    const large = envelope(5_000_000);
+    const result = await create(large);
+    const files = storedFiles().length;
+    const db = await openReadonly();
+    const { records } = db.prepare(`SELECT (SELECT count(*) FROM secrex_history) + (SELECT count(*) FROM secrex_payload)
+      + (SELECT count(*) FROM secrex_attachment) AS records`).get();
+    db.close();
+    check('full.large', { http_status: 503, json: true, shows_path: false, files: 0, records: 0 },
+      { http_status: result.http_status, json: result.json, shows_path: showsPath(result), files, records });
+    const small = envelope(1000);
+    const created = await create(small);
+    const opened = await claimSecret(small, remember(random(32)));
+    check('full.small', { http_status: [201, 200] }, { http_status: [created.http_status, opened.http_status] });
+  } finally {
+    await stop();
+    spawnSync('sudo', ['-n', 'umount', disk], { stdio: 'ignore' });
+  }
+}
+
+// ---- The last version before attachments were separated from the text ----
+const oldCommit = '262f03e4a469abfca52a5c6ca9added209a3e7dc';
+const old = join(tmp, 'old-version');
+const oldBin = join(tmp, 'secrex-old');
+
+function buildOld() {
+  mkdirSync(old);
+  const archive = join(tmp, 'old-version.tar');
+  let ready = true;
+  for (const [name, cmd, args, cwd] of [
+    ['fetch', 'git', ['fetch', '--quiet', '--no-tags', '--depth=1', 'origin', oldCommit]],
+    ['export', 'git', ['archive', '--output', archive, oldCommit, 'cli', 'server']],
+    ['unpack', 'tar', ['-xf', archive, '-C', old]],
+    ['build', 'go', ['build', '-o', oldBin, './cmd/secrex'], join(old, 'cli')],
+  ]) {
+    const { status } = spawnSync(cmd, args, { cwd, stdio: 'ignore', timeout: 300_000 });
+    ready &&= check(`old.${name}`, { exit_code: 0 }, { exit_code: status });
+  }
+  // Both versions have the same package-lock.json.
+  if (ready) symlinkSync(resolve('server/node_modules'), join(old, 'server', 'node_modules'));
+  return ready;
+}
+
+async function oldCli(name, [command, ...flags], exit_code, http_status, pattern) {
+  statuses.length = 0;
+  const result = await execute([command, '--host', host, ...flags], ca, {}, '', false, oldBin);
+  check(name, { exit_code, http_status, semantic: true }, {
+    exit_code: result.exit_code, http_status: statuses.slice(), semantic: !pattern || pattern.test(result.stderr.toString()),
+  });
+}
+
+async function oldCliWithNewServer() {
+  await send('new-text');
+  await oldCli('old-cli.receives.new-text', receive('new-text', 'new-text.out'), 0, [200]);
+  compare('old-cli.text', 'message', 'new-text.out');
+  await send('new-file', ['--attach', 'sample.bin']);
+  await oldCli('old-cli.refused.new-file', receive('new-file', 'old-file.out'), 4, [426], /Update the Secrex CLI to open this secret/);
+  await cli('new-cli.receives.after-old', [...receive('new-file', 'new-file.out'), '--attachments-dir', 'new-file'], 0, [200, 204]);
+  compare('new-cli.file.after-old', 'sample.bin', 'new-file/sample.bin');
+}
+
+async function newCliWithOldServer() {
+  const names = ['old-1.bin', 'old-2.bin', 'old-3.bin'];
+  for (const name of names) file(name, randomBytes(1024 * 1024));
+  await oldCli('old-cli.sends.three-files', sendArgs('old-files', names.flatMap(name => ['--attach', name])), 0, [201]);
+  remember(text(join(tmp, 'old-files.pw')));
+  remember(JSON.parse(text(join(tmp, 'old-files.rev'))).revokeCode.split('.')[1]);
+  // The new CLI does not end such a secret by itself.
+  await cli('new-cli.receives.three-files', [...receive('old-files', 'old-files.out'), '--attachments-dir', 'old-files'], 0, 200);
+  for (const name of names) compare(`new-cli.${name}`, name, join('old-files', name));
+  await send('to-old');
+  await cli('new-cli.text.old-server', receive('to-old', 'to-old.out'), 0, 200);
+  compare('new-cli.text', 'message', 'to-old.out');
+  await cli('new-cli.file.old-server', sendArgs('file-to-old', ['--attach', 'sample.bin']), 4, 400,
+    /This server may be an older version .* No secret was created\./);
 }
 
 async function run() {
@@ -505,6 +772,24 @@ async function run() {
     await send('first');
     await cli('capacity.overflow', sendArgs('overflow'), 4, 503, /at capacity/);
   });
+  await stop();
+
+  const oldReady = buildOld();
+  await start('attachments', 'attachments', { CREATE_LIMIT_PER_MINUTE: '1000', CLEANUP_INTERVAL_MS: '200' });
+  await group('limits', attachmentLimits);
+  await group('stored', attachmentStorage);
+  await group('lost', attachmentLost);
+  await group('orphans', orphans);
+  await group('large', largeAttachment);
+  if (oldReady) await group('old-cli', oldCliWithNewServer);
+  await stop();
+  await start('quota', 'quota', { MAX_ATTACHMENT_TOTAL_BYTES: '2500000' });
+  await group('quota', quota);
+  await stop();
+  await group('full', diskFull);
+  if (!oldReady) return;
+  await start('old-server', 'old', {}, join(old, 'server', 'src', 'server.js'));
+  await group('old-server', newCliWithOldServer);
 }
 
 function report() {
@@ -533,5 +818,7 @@ try {
   await stop();
   proxy?.close();
   check('logs.no_secrets', true, logs.every(safeLog));
+  // Neither the folder nor a file of the stored attachments may be named.
+  check('logs.no_storage_names', true, !logs.some(data => /attachments\/|\b[0-9a-f]{32}\b/.test(data.toString())));
   report();
 }

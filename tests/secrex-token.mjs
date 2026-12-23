@@ -1,4 +1,4 @@
-// CI checks for the CLI: API token, preset keys, GitHub Actions OIDC, --message, --email-to, typed input and receive,
+// CI checks for the CLI: API token, preset keys, GitHub Actions OIDC, --message, --email-to, typed input, receive and attachments,
 // run against a mock server on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
@@ -7,13 +7,16 @@ import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync as read, rmSync, statSync,
-  closeSync, openSync, symlinkSync, writeFileSync,
+  closeSync, openSync, symlinkSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { delimiter, join, relative, resolve, sep } from 'node:path';
+import { delimiter, join, parse, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { claimOf, openText, presetKeyCheck, sealSecret } from './secret.mjs';
+import { claimOf, openSecret, openText, presetKeyCheck, sealSecret } from './secret.mjs';
+import {
+  archive, end as tarEnd, entry, folder as tarFolder, gnuSparse, gzip, pax, paxSparse, readArchive,
+} from './tar.mjs';
 
 if (process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
 const windows = process.platform === 'win32';
@@ -160,7 +163,7 @@ function strictShare(share, action, body) {
   return true;
 }
 
-function answer({ action, check_label }, id, auth, body) {
+function answer({ action, check_label, accepts_attachment }, id, auth, body) {
   if (replies[action]) return replies[action];
   if (action === 'email') return emailReply;
   if (action === 'identity') return auth === `Bearer ${requestToken}` ? [200, { count: 1, value: identityToken }] : [401, {}];
@@ -174,8 +177,9 @@ function answer({ action, check_label }, id, auth, body) {
     if (share?.strict && !strictShare(share, action, body)) return [404, { error: unavailable }];
     if (action === 'claim') {
       const { payload, expiresAt } = shares.get(id);
-      const { body: data, bodyNonce, wrapped, wrapNonce } = payload;
-      return [200, { body: data, bodyNonce, wrapped, wrapNonce, expiresAt, remainingMs: 600_000 }];
+      const { body: data, bodyNonce, wrapped, wrapNonce, attachment, attachmentNonce } = payload;
+      if (attachment !== undefined && !accepts_attachment) return [426, { error: 'Update the Secrex CLI to open this secret.' }];
+      return [200, { body: data, bodyNonce, wrapped, wrapNonce, attachment, attachmentNonce, expiresAt, remainingMs: 600_000 }];
     }
     return [204];
   }
@@ -219,6 +223,7 @@ function handle(req, res) {
     const record = {
       action, host: req.headers.host, auth: authLabel(req.headers.authorization), bytes: body.length,
       check_label: checkLabel(req.headers['x-secrex-key-check']), url: req.url,
+      accepts_attachment: req.headers['x-secrex-attachment'] === '1',
       origin: req.headers.origin, content_type: req.headers['content-type'],
       temp: 'not inspected', body, time: Date.now(),
       raw: Buffer.concat([Buffer.from(`${req.url}\n${req.rawHeaders.join('\n')}\n`), body]),
@@ -242,6 +247,14 @@ function handle(req, res) {
       [status, json] = answer(record, id, req.headers.authorization, body);
     } catch { /* reported as an unexpected 500 */ }
     record.status = status;
+    const share = shares.get(id);
+    if (action === 'claim' && status === 200 && share.cut) {
+      share.cut = false;
+      const data = Buffer.from(JSON.stringify(json));
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': data.length });
+      res.write(data.subarray(0, data.length / 2), () => req.socket.destroySoon());
+      return;
+    }
     res.writeHead(status, { 'content-type': 'application/json' }).end(json && JSON.stringify(json));
   });
 }
@@ -267,7 +280,8 @@ async function run(home, args, { input = '', env = {}, cwd = work, closeStdout =
   requests.length = 0;
   watchedTmp = home.tmp;
   const target = stdout && openSync(stdout, 'w');
-  const child = spawn(command, args, { cwd, env: { ...home.env, ...env }, timeout: 90_000,
+  // Longer than the 120 seconds that the CLI gives curl.
+  const child = spawn(command, args, { cwd, env: { ...home.env, ...env }, timeout: 140_000,
     stdio: [stdin === 'null device' ? 'ignore' : 'pipe', target ?? 'pipe', 'pipe'] });
   if (stdout) closeSync(target);
   const out = { stdout: [], stderr: [] };
@@ -645,7 +659,7 @@ function recording(home) {
 const recorded = () => read(recordFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 
 const curlLimits = ['-q', '-sS', '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '0', '--tlsv1.2',
-  '--connect-timeout', '15', '--max-time', '60'];
+  '--connect-timeout', '15', '--max-time', '120'];
 function curlArgs(host, bodyArgs) {
   return [...curlLimits, '-X', 'POST', '-H', `Origin: https://${host}`,
     '-H', 'Content-Type: application/json', '-H', 'Accept: application/json', '-H', 'Cache-Control: no-store',
@@ -658,9 +672,10 @@ const inFlightBody = [{ name: 'body.json', mode: windows ? 'not applicable' : '6
 
 async function sendWithToken() {
   const home = await homeWith('send', tokenA);
-  const names = ['one.bin', 'two.bin', 'three.bin'];
+  const names = ['one.bin', 'two.bin', 'three.bin'].map(name => join('three', name));
+  mkdirSync(join(work, 'three'));
   for (const name of names) writeFileSync(join(work, name), randomBytes(1024 * 1024));
-  const result = await send(home, A, [...outputs('big'), ...names.flatMap(name => ['--attach', name])], recording(home));
+  const result = await send(home, A, [...outputs('big'), '--attach', 'three'], recording(home));
   check('request header', created(A, 'token A'), sent(result), result);
   check('temporary body during and after success', { during: inFlightBody, after: [] },
     { during: requests[0]?.temp, after: readdirSync(home.tmp) });
@@ -676,8 +691,10 @@ async function sendWithToken() {
   mkdirSync(join(work, 'files'));
   const received = await run(home, receive('big', ['--attachments-dir', 'files']));
   const sha = path => createHash('sha256').update(read(path)).digest('hex').slice(0, 16);
-  check('attachments arrive complete', { exit_code: 0, sha256: names.map(name => sha(join(work, name))) }, {
-    exit_code: received.exit_code,
+  check('attachments arrive complete', {
+    exit_code: 0, requests: [['claim', A, 'none', 200], ['end', A, 'none', 204]], sha256: names.map(name => sha(join(work, name))),
+  }, {
+    ...sent(received),
     sha256: names.map(name => (existsSync(join(work, 'files', name)) ? sha(join(work, 'files', name)) : 'missing')),
   }, received);
 }
@@ -1057,8 +1074,10 @@ const receiveIn = (home, item, args, { from = 'link', ...options } = {}) =>
 const f = (content, mode = '600') => (windows ? content : `${mode} ${content}`);
 const folder = windows ? 'folder' : '700 folder';
 const autoFolder = 'cwd/secrex-<n>/';
+// The automatic folder has the local time as its name. The one in the system's temporary folder has a random number.
+const folderNames = /secrex-(?:\d{8}-\d{6}(?:-\d+)?|\d+)/g;
 
-// Everything below dir, except folders that the test itself made.
+// Everything below dir, except folders that the test itself made or that were unpacked.
 function tree(dir, share) {
   const found = {};
   // The recursive option of readdirSync would follow links to folders.
@@ -1066,14 +1085,14 @@ function tree(dir, share) {
     .flatMap(item => [item, ...(item.isDirectory() ? list(join(parent, item.name)) : [])]);
   for (const item of list(dir)) {
     const path = join(item.parentPath, item.name);
-    const key = relative(dir, path).split(sep).join('/').replace(/secrex-\d+/, 'secrex-<n>');
+    const key = relative(dir, path).split(sep).join('/').replace(folderNames, 'secrex-<n>');
     if (item.isSymbolicLink()) {
       found[key] = 'link';
       continue;
     }
     const mode = (statSync(path).mode & 0o777).toString(8);
     if (item.isDirectory()) {
-      if (key.endsWith('secrex-<n>')) found[`${key}/`] = windows ? 'folder' : `${mode} folder`;
+      if (key.endsWith('secrex-<n>') || item.name.startsWith('.secrex-check-')) found[`${key}/`] = windows ? 'folder' : `${mode} folder`;
       continue;
     }
     let content = read(path, 'utf8');
@@ -1094,7 +1113,7 @@ function lock(dir) {
 function messages(result, item, home) {
   let text = normalize(result.stderr).replaceAll(item.cwd, '<cwd>').replaceAll(home.tmp, '<tmp>');
   if (windows) text = text.replaceAll('\\', '/');
-  return text.replace(/secrex-\d+/g, 'secrex-<n>').replace(/NOT SAVED: .+/g, 'NOT SAVED: <reason>').split('\n');
+  return text.replace(folderNames, 'secrex-<n>').replace(/NOT SAVED: .+/g, 'NOT SAVED: <reason>').split('\n');
 }
 
 const claimed = [['claim', A, 'none', 200]];
@@ -1226,7 +1245,6 @@ async function refusedBeforeClaiming() {
   for (const [name, args, prepare, message, { exit_code = 6, files = {}, from = 'link' } = {}] of [
     ['current folder not writable', ['--stdout'], item => lock(item.cwd), cannotSave],
     ['current folder not writable, from argument', ['--stdout'], item => lock(item.cwd), cannotSave, { from: 'argument' }],
-    ['--attachments-dir missing', ['--stdout', '--attachments-dir', 'missing'], () => {}, cannotUse],
     ['--attachments-dir not writable', ['--stdout', '--attachments-dir', 'locked'], locked, cannotUse],
     ['--attachments-dir is a symlink', ['--stdout', '--attachments-dir', 'link'],
       item => symlinkSync(root, join(item.cwd, 'link'), 'dir'), cannotUse, { files: { 'cwd/link': 'link' } }],
@@ -1255,6 +1273,16 @@ async function refusedBeforeClaiming() {
     exit_code: 0, requests: claimed,
     files: { 'elsewhere/title.txt': f('The title'), 'elsewhere/report.txt': f('first'), 'elsewhere/notes.txt': f('second') },
   }, { ...sent(result), files: tree(item.dir) }, result);
+
+  item = place({ ...full, title: '' });
+  result = await receiveIn(home, item, ['--stdout', '--attachments-dir', 'missing']);
+  check('--attachments-dir missing: it is created', {
+    exit_code: 0, requests: claimed, files: { 'cwd/missing/report.txt': f('first'), 'cwd/missing/notes.txt': f('second') },
+    mode: windows ? 'not applicable' : '700',
+  }, {
+    ...sent(result), files: tree(item.dir),
+    mode: windows ? 'not applicable' : (statSync(join(item.cwd, 'missing')).mode & 0o777).toString(8),
+  }, result);
 
   item = place(full);
   writeFileSync(item.keyFile, newSharePassword());
@@ -1356,6 +1384,329 @@ async function partlySaved() {
       [`${autoFolder}secrex-session.json`]: f('<session>') },
   }, report(result, item, home), result);
   await receiveAgain(name, home, item, result);
+}
+
+// ---- Attachments: one file or folder as a tar.gz, encrypted separately from the text (bundle v3) ----
+const sources = join(root, 'sources');
+const v3 = { title: 'The title', text: bodyText };
+// Made with the modes 777 and 755, which the recipient must not get.
+const bag = () => archive(tarFolder('bag'), entry('bag/one.txt', 'first'), tarFolder('bag/empty'), entry('bag/run.sh', 'second'));
+const bagFiles = parent => ({ [`${parent}bag/one.txt`]: f('first'), [`${parent}bag/run.sh`]: f('second') });
+const problem = 'The attachment itself is the problem';
+const sessionFile = { [autoFolder]: folder, [`${autoFolder}secrex-session.json`]: f('<session>') };
+const savedSession = result => /--session-file with the path (.+?)(?:, and choose .*)?$/m.exec(result.stderr)?.[1] ?? 'not reported';
+const digest = data => `${data.length} bytes, sha256 ${createHash('sha256').update(data).digest('hex').slice(0, 16)}`;
+
+// Everything below dir with its permissions, also empty folders.
+function layout(dir) {
+  return Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).map(found => {
+    const path = join(found.parentPath, found.name);
+    const mode = (lstatSync(path).mode & 0o777).toString(8);
+    return [relative(dir, path).split(sep).join('/'), found.isSymbolicLink() ? 'link'
+      : found.isDirectory() ? (windows ? 'folder' : `${mode} folder`) : f(digest(read(path)), mode)];
+  }).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+async function attachRefused() {
+  const home = makeHome('attach-refused');
+  const make = (name, prepare) => {
+    const dir = join(sources, name);
+    mkdirSync(dir, { recursive: true });
+    prepare(dir);
+    return dir;
+  };
+  const withFiles = (name, ...files) => make(name, dir => files.forEach(file => writeFileSync(join(dir, file), '')));
+  const link = join(make('refused', () => {}), 'link');
+  symlinkSync(join(work, 'message'), link, 'file');
+  const large = join(sources, 'refused', 'large');
+  writeFileSync(large, '');
+  truncateSync(large, 52_428_801);
+  const many = withFiles('too-many', ...Array.from({ length: 1000 }, (_, i) => `${i}`));
+  const notSent = /cannot be sent: .+; no secret was created\n$/;
+  for (const [name, paths, reason] of [
+    ['--attach twice', ['message', 'message'], /--attach can be given only once/],
+    ['symlink to a file', [link], /is a symbolic link; attach the file or folder it leads to/],
+    ['52,428,801 bytes before compression', [large], /larger than 50 MiB \(52428800 bytes\)/],
+    ['1,001 files and folders', [many], /more than 1000 files and folders/],
+    ['top of the drive or file system', [parse(root).root], /is the top of a drive or file system/],
+    ['direction character in a name', [withFiles('direction', 'a\u202eb.txt')], notSent],
+    // Windows cannot create the files for the others.
+    ...(windows ? [] : [['colon', 'a:b'], ['device name', 'CON.txt'], ['dot at the end', 'x.'], ['line break', 'a\nb']]
+      .map(([label, file]) => [`${label} in a name`, [withFiles(label.replaceAll(' ', '-'), file)], notSent])),
+    ...(linux ? [['names that differ only in case', [withFiles('case', 'A.txt', 'a.txt')], notSent]] : []),
+  ]) {
+    const result = await run(home, ['send', ...at(A), '--message', 'text', ...paths.flatMap(path => ['--attach', path])]);
+    check(name, { exit_code: 2, requests: [], stdout: '', reason: true, control_characters_shown: false }, {
+      ...sent(result), stdout: result.stdout, reason: reason.test(result.stderr),
+      control_characters_shown: /[\0-\x09\x0b-\x1f\u202e]/.test(result.stderr) || result.stderr.trim().includes('\n'),
+    }, result);
+  }
+}
+
+// Sends an attachment, opens what arrived at the server without the CLI, and then receives it with the CLI.
+async function sendAttachment(home, path, cwd = work) {
+  const result = await run(home, ['send', ...at(A), '--message', bodyText, '--attach', path, '--json'], { cwd });
+  const outcome = sent(result);
+  if (result.exit_code !== 0) return { result, outcome };
+  const { id, password } = JSON.parse(result.stdout);
+  const { archive: data, text } = openSecret(shares.get(id).payload, password);
+  return { result, outcome, data, text, receive: async (...args) => {
+    const dir = join(root, 'cases', String(++cases));
+    mkdirSync(dir, { recursive: true });
+    const received = await run(home, ['receive', id, ...at(A), ...args], { cwd: dir, env: keyEnv(password) });
+    return { received, outcome: sent(received), dir };
+  } };
+}
+
+async function attachmentSent() {
+  const home = makeHome('attach-sent');
+  const dir = join(sources, 'sent', 'bag');
+  const long = `${'long-folder.'.repeat(5)}x/${'long-name.'.repeat(6)}txt`; // over 100 bytes together
+  mkdirSync(join(dir, 'empty'), { recursive: true });
+  mkdirSync(join(dir, long, '..'));
+  for (const [name, data] of [['中文名.txt', '中文 content'], [long, 'long'], ['run.sh', '#!/bin/sh\n']]) writeFileSync(join(dir, name), data);
+  chmodSync(join(dir, 'run.sh'), 0o755);
+  symlinkSync(join(dir, 'empty'), join(dir, 'link'), 'dir');
+  if (!windows) execFileSync('mkfifo', [join(dir, 'fifo')]);
+
+  const files = [[long, 4], ['run.sh', 10], ['中文名.txt', 14]];
+  const folders = ['', '/empty', `/${long.split('/')[0]}`];
+  const byPath = (a, b) => (a.path < b.path ? -1 : 1);
+  const share = await sendAttachment(home, dir);
+  const { raw, entries } = share.data ? readArchive(share.data) : { raw: '', entries: [] };
+  check('folder with special content', {
+    ...created(A, 'none'), stderr: `Note: symbolic links or special files in the attached folder that are not sent: ${windows ? 1 : 2}\n`,
+    text: bodyText, entries: [
+      ...folders.map(path => ({ path: `bag${path}/`, type: '5', size: 0, mode: '700', owner: [0, 0, '', ''], time: 0 })),
+      ...files.map(([path, size]) => ({ path: `bag/${path}`, type: '0', size, mode: '600', owner: [0, 0, '', ''], time: 0 })),
+    ].sort(byPath), local_path: false,
+  }, {
+    ...share.outcome, stderr: share.result.stderr, text: share.text,
+    entries: entries.map(({ records, ...rest }) => rest).sort(byPath),
+    local_path: [root, 'sources', 'secrex-token-'].some(part => raw.includes(part)),
+  }, share.result);
+
+  for (const [name, path, cwd] of [['"." as the path', '.', dir], ['".." as the path', '..', join(dir, 'empty')]]) {
+    const other = await sendAttachment(home, path, cwd);
+    check(name, { ...created(A, 'none'), same_archive: true },
+      { ...other.outcome, same_archive: Boolean(share.data && other.data?.equals(share.data)) }, other.result);
+  }
+
+  const { received, outcome, dir: opened } = await share.receive('--stdout', '--attachments-dir', 'files');
+  check('folder with special content is received', {
+    exit_code: 0, requests: claimedAndEnded, stdout: bodyText, files: Object.fromEntries([
+      ['files', folder], ...folders.map(path => [`files/bag${path}`, folder]),
+      [`files/bag/${long}`, f(digest(Buffer.from('long')))], ['files/bag/run.sh', f(digest(Buffer.from('#!/bin/sh\n')))],
+      ['files/bag/中文名.txt', f(digest(Buffer.from('中文 content')))],
+    ].sort(([a], [b]) => (a < b ? -1 : 1))),
+  }, { ...outcome, stdout: received.stdout, files: layout(opened) }, received);
+
+  // The largest attachments that are allowed. What is just above them is refused in A1.
+  const zeros = join(sources, 'sent', 'zeros.bin');
+  writeFileSync(zeros, '');
+  truncateSync(zeros, 52_428_800);
+  const many = join(sources, 'sent', 'many');
+  mkdirSync(many);
+  for (let i = 0; i < 999; i++) writeFileSync(join(many, `${i}`), '');
+  for (const [name, path, expected] of [
+    ['52,428,800 bytes before compression', zeros, { 'files/zeros.bin': digest(Buffer.alloc(52_428_800)) }],
+    ['1,000 files and folders', many, { 'files/many': 999 }],
+  ]) {
+    const limit = await sendAttachment(home, path);
+    check(`${name}, sent`, created(A, 'none'), limit.outcome, limit.result);
+    const back = await limit.receive('--stdout', '--attachments-dir', 'files');
+    const found = path === many ? { 'files/many': readdirSync(join(back.dir, 'files', 'many')).length }
+      : { 'files/zeros.bin': digest(read(join(back.dir, 'files', 'zeros.bin'))) };
+    check(`${name}, received`, { exit_code: 0, requests: claimedAndEnded, files: expected }, { ...back.outcome, files: found },
+      back.received);
+  }
+}
+
+async function attachmentReceived() {
+  const home = makeHome('attach-received');
+  const inAuto = { [autoFolder]: folder, [`${autoFolder}secrex-title.txt`]: f('The title'), ...bagFiles(autoFolder) };
+
+  let item = place({ ...v3, archive: bag() });
+  let atEnd;
+  item.share.onEnd = () => { atEnd = tree(item.dir); };
+  let result = await receiveIn(home, item, ['--stdout']);
+  check('ended once by itself, after saving', {
+    exit_code: 0, requests: claimedAndEnded, stdout: bodyText, when_ended: inAuto, files: inAuto,
+    stderr: [`Folder "bag" (files: 2): saved to ${auto}/bag`, `Title: saved to ${auto}/secrex-title.txt`, folderNotice, summary(1, true), ''],
+  }, { ...sent(result), stdout: result.stdout, when_ended: atEnd, files: tree(item.dir), stderr: messages(result, item, home) }, result);
+
+  // Empty blocks after the end are normal padding.
+  item = place({ text: bodyText, archive: gzip(entry('one.txt', 'first'), tarEnd, Buffer.alloc(512 * 17)) });
+  result = await receiveIn(home, item, ['--session-out', 'session.json']);
+  check('--session-out keeps the secret', {
+    exit_code: 0, requests: claimed, files: { [autoFolder]: folder, [`${autoFolder}secrex-text.txt`]: f(bodyText),
+      [`${autoFolder}one.txt`]: f('first'), 'cwd/session.json': f('<session>') },
+  }, { ...sent(result), files: tree(item.dir, item.share) }, result);
+
+  replies = { end: [500, { error: 'mock failure' }] };
+  for (const [name, args, exit_code, noted] of [['', [], 0, true], [' with --end', ['--end'], 4, false]]) {
+    item = place({ ...v3, archive: bag() });
+    result = await receiveIn(home, item, ['--stdout', ...args]);
+    check(`the end request fails${name}`, { exit_code, requests: [...claimed, ['end', A, 'none', 500]], note: noted, files: inAuto }, {
+      ...sent(result), note: result.stderr.includes('Note: everything was saved, but the server could not be told to delete the secret now'),
+      files: tree(item.dir),
+    }, result);
+  }
+  replies = {};
+
+  // The names of the next 30 seconds are taken when the CLI picks one.
+  item = place({ ...v3, archive: bag() });
+  const taken = [];
+  item.share.onClaim = () => {
+    const now = Date.now();
+    for (let i = 0; i < 30; i++) {
+      const date = new Date(now + i * 1000);
+      const two = value => String(value).padStart(2, '0');
+      taken.push(`secrex-${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}-`
+        + `${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`);
+      mkdirSync(join(item.cwd, taken.at(-1)));
+      writeFileSync(join(item.cwd, taken.at(-1), 'one.txt'), 'original');
+    }
+  };
+  result = await receiveIn(home, item, ['--stdout']);
+  const added = readdirSync(item.cwd).filter(name => !taken.includes(name));
+  check('the name of the automatic folder is taken', { exit_code: 0, requests: claimedAndEnded, new_folders: ['-2'], others_unchanged: true,
+    files: ['bag', 'secrex-title.txt'] }, {
+    ...sent(result), new_folders: added.map(name => (taken.includes(name.slice(0, -2)) ? name.slice(-2) : name)),
+    others_unchanged: taken.length === 30 && taken.every(name => isDeepStrictEqual(readdirSync(join(item.cwd, name)), ['one.txt'])
+      && read(join(item.cwd, name, 'one.txt'), 'utf8') === 'original'),
+    files: added.flatMap(name => readdirSync(join(item.cwd, name))).sort(),
+  }, result);
+}
+
+async function attachmentAgain() {
+  const home = makeHome('attach-again');
+  const failure = { exit_code: 6, requests: claimed, problem_blamed: false };
+  const report = (result, item) =>
+    ({ ...sent(result), problem_blamed: result.stderr.includes(problem), files: tree(item.dir, item.share) });
+
+  // An existing file is not overwritten, and nothing goes to the paths that the next attempt needs.
+  let item = place({ ...v3, archive: archive(entry('one.txt', 'first')) });
+  mkdirSync(join(item.cwd, 'files'));
+  const existing = join(item.cwd, 'files', 'one.txt');
+  writeFileSync(existing, 'original', { mode: 0o644 });
+  const destinations = ['--out', 'text.txt', '--title-out', 'title.txt', '--attachments-dir', 'files'];
+  let result = await receiveIn(home, item, [...destinations, '--session-out', 'session.json']);
+  const texts = { [`${autoFolder}secrex-text.txt`]: f(bodyText), [`${autoFolder}secrex-title.txt`]: f('The title') };
+  check('name taken in --attachments-dir', { ...failure, files: { 'cwd/files/one.txt': f('original', '644'), ...sessionFile, ...texts } },
+    report(result, item), result);
+  rmSync(existing);
+  result = await receiveIn(home, item, [...destinations, '--session-file', savedSession(result)]);
+  check('name taken: receiving again after moving the file away', {
+    exit_code: 0, requests: claimedAndEnded, problem_blamed: false, files: { 'cwd/files/one.txt': f('first'), 'cwd/text.txt': f(bodyText),
+      'cwd/title.txt': f('The title'), ...sessionFile, ...texts },
+  }, report(result, item), result);
+
+  item = place({ text: bodyText, archive: bag() });
+  const toFolder = ['--stdout', '--attachments-dir', 'files'];
+  result = await receiveIn(home, item, toFolder, { closeStdout: true });
+  const unpacked = { ...bagFiles('cwd/files/'), ...sessionFile };
+  check('stdout closed after unpacking', { ...failure, files: unpacked }, report(result, item), result);
+  const withSession = [...toFolder, '--session-file', savedSession(result)];
+  const changedFile = join(item.cwd, 'files', 'bag', 'one.txt');
+  writeFileSync(changedFile, 'other');
+  result = await receiveIn(home, item, withSession);
+  check('receiving again: other content is refused and kept', { ...failure, files: { ...unpacked, 'cwd/files/bag/one.txt': f('other') } },
+    report(result, item), result);
+  writeFileSync(changedFile, 'first');
+  result = await receiveIn(home, item, withSession);
+  check('receiving again: the same content counts as saved',
+    { exit_code: 0, requests: claimedAndEnded, problem_blamed: false, stdout: bodyText, files: unpacked },
+    { ...report(result, item), stdout: result.stdout }, result);
+
+  item = place({ ...v3, archive: bag() });
+  item.share.cut = true;
+  result = await receiveIn(home, item, ['--stdout']);
+  check('the answer breaks off halfway', { exit_code: 3, requests: claimed, problem_blamed: false, stdout: '', nothing_saved: true,
+    files: sessionFile }, { ...report(result, item), stdout: result.stdout, nothing_saved: result.stderr.includes('Nothing was saved.') }, result);
+  result = await receiveIn(home, item, [...toFolder, '--title-out', 'title.txt', '--session-file', savedSession(result)]);
+  check('the answer breaks off halfway: receiving again', { exit_code: 0, requests: claimedAndEnded, problem_blamed: false, stdout: bodyText,
+    files: { ...unpacked, 'cwd/title.txt': f('The title') } }, { ...report(result, item), stdout: result.stdout }, result);
+}
+
+async function badArchives() {
+  const home = makeHome('attach-bad');
+  const inFolder = (...entries) => archive(tarFolder('d'), ...entries);
+  const badPath = /a part of the path is empty, "\.", or "\.\."/;
+  const badKind = /only regular files and folders are accepted/;
+  const normal = bag();
+  for (const [name, data, reason] of [
+    ['../x', () => archive(entry('../x', 'x')), badPath],
+    ['/x', () => archive(entry('/x', 'x')), badPath],
+    ['a\\b', () => archive(entry('a\\b', 'x')), /contains a control or direction character, or one of/],
+    ['control characters', () => archive(entry('a\x1b[31mb', 'x')), /"a\\x1b\[31mb" is not allowed/],
+    ['symlink', () => inFolder(entry('d/x', '', { type: '2', link: '/etc/passwd' })), badKind],
+    ['hard link', () => inFolder(entry('d/a', 'a'), entry('d/x', '', { type: '1', link: 'd/a' })), badKind],
+    ['FIFO', () => inFolder(entry('d/x', '', { type: '6' })), badKind],
+    ['GNU sparse file', () => inFolder(gnuSparse('d/x', 100_000)), badKind],
+    ['PAX sparse file', () => inFolder(paxSparse('d/x', 100_000)), /sparse files are not accepted/],
+    ['the same path twice', () => inFolder(entry('d/x', '1'), entry('d/x', '2')), /the path appears twice/],
+    ['names that differ only in case', () => inFolder(entry('d/x', '1'), entry('d/X', '2')), /differs only in upper and lower case/],
+    ['two entries at the top', () => inFolder(entry('x', 'x')), /it is not in the attached folder/],
+    ['a file before its folder', () => inFolder(entry('d/e/x', 'x')), /its folder is missing/],
+    ['.. in a long PAX path', () => inFolder(pax({ path: `d/${'n'.repeat(120)}/../../x` }), entry('d/x', 'x')), badPath],
+    ['cut off', () => normal.subarray(0, normal.length / 2), /unexpected EOF/],
+    ['without the end of the tar', () => gzip(entry('x', 'x')), /it is incomplete/],
+    ['one byte after the gzip data', () => Buffer.concat([normal, Buffer.from('x')]), /it has extra data after the gzip data/],
+    ['data after the end of the tar', () => gzip(entry('x', 'x'), tarEnd, Buffer.alloc(512, 1)), /it has extra data at the end/],
+    ['too much padding', () => gzip(entry('x', 'x'), tarEnd, Buffer.alloc(60_653_568)), /it unpacks to more data than allowed/],
+    ['1,001 files and folders', () => inFolder(...Array.from({ length: 1000 }, (_, i) => entry(`d/${i}`))),
+      /it has more than 1000 files and folders/],
+    ['52,428,801 bytes', () => archive(entry('x', Buffer.alloc(52_428_801))), /more than 52428800 bytes in total/],
+  ]) {
+    const item = place({ text: bodyText, archive: data() });
+    const result = await receiveIn(home, item, ['--stdout', '--end']);
+    check(name, { exit_code: 6, requests: claimed, stdout: bodyText, reason: true, problem_blamed: true, control_characters_shown: false,
+      files: sessionFile }, {
+      ...sent(result), stdout: result.stdout, reason: reason.test(result.stderr), problem_blamed: result.stderr.includes(problem),
+      control_characters_shown: /[\0-\x09\x0b\x0c\x0e-\x1f]/.test(result.stderr), files: tree(item.dir, item.share),
+    }, result);
+  }
+}
+
+async function changedAttachments() {
+  const home = makeHome('attach-changed');
+  const flip = value => {
+    const data = Buffer.from(value, 'base64url');
+    data[0] ^= 1;
+    return data.toString('base64url');
+  };
+  // Title and text are intact, and go where the user wants them.
+  for (const [name, secret, change] of [
+    ['missing', { archive: bag() }, payload => { delete payload.attachment; delete payload.attachmentNonce; }],
+    ['one bit changed', { archive: bag() }, payload => { payload.attachment = flip(payload.attachment); }],
+    ['nonce changed', { archive: bag() }, payload => { payload.attachmentNonce = flip(payload.attachmentNonce); }],
+    ['added to a v2 secret', {}, payload => Object.assign(payload, { attachment: 'A'.repeat(40), attachmentNonce: 'A'.repeat(16) })],
+  ]) {
+    const item = place({ text: bodyText, ...secret });
+    change(item.share.payload);
+    const result = await receiveIn(home, item, ['--out', 'text.txt', '--end']);
+    check(`attachment ${name}`, { exit_code: 6, requests: claimed, problem_blamed: true, files: { 'cwd/text.txt': f(bodyText), ...sessionFile } },
+      { ...sent(result), problem_blamed: result.stderr.includes(problem), files: tree(item.dir, item.share) }, result);
+  }
+
+  const edit = change => bundle => {
+    change(bundle);
+    return bundle;
+  };
+  for (const [name, change] of [
+    ['a flag is set', edit(bundle => { bundle[5] = 1; })],
+    ['wrong length of the title', edit(bundle => { bundle[9] += 1; })],
+    ['length of the attachment is 0', edit(bundle => bundle.fill(0, 14, 18))],
+    ['one byte too many', bundle => Buffer.concat([bundle, Buffer.from('x')])],
+  ]) {
+    const item = place({ ...v3, archive: bag(), change });
+    const result = await receiveIn(home, item, ['--stdout', '--end']);
+    check(`v3 header: ${name}`, { exit_code: 5, requests: claimed, stdout: '', nothing_saved: true, files: sessionFile }, {
+      ...sent(result), stdout: result.stdout, nothing_saved: result.stderr.includes('Nothing was saved.'),
+      files: tree(item.dir, item.share),
+    }, result);
+  }
 }
 
 // ---- Typed text, one-argument receive and typed passwords. Everything typed goes through a real terminal. ----
@@ -1671,7 +2022,7 @@ async function typedTextRefused() {
   }
 }
 
-const noContent = 'error: provide --message-file <path|-> and/or at least one --attach <path>\n';
+const noContent = 'error: provide --message-file <path|-> and/or --attach <path>\n';
 
 async function sendWithoutTerminal() {
   const home = makeHome('send-no-terminal');
@@ -2452,14 +2803,16 @@ async function messageArgument() {
   writeFileSync(join(work, 'message-all.url'), values.url ?? '');
   writeFileSync(join(work, 'message-all.pw'), values.password ?? '');
   mkdirSync(join(work, 'message-files'));
-  await run(home, receive('message-all', ['--title-out', 'message-all.title', '--attachments-dir', 'message-files']));
+  const received = await run(home, receive('message-all', ['--title-out', 'message-all.title', '--attachments-dir', 'message-files']));
   const saved = name => (existsSync(join(work, name)) ? read(join(work, name), 'utf8') : 'missing');
   check('with a title from stdin, a file, --email-to and --json', {
     exit_code: 0, requests: createdAndEmailed(200), stderr: '', email: 'sent',
     text: '正文 text', title: '标题 title', file: '密信 message\r\n',
+    received: { exit_code: 0, requests: [['claim', A, 'none', 200], ['end', A, 'none', 204]] },
   }, {
     ...outcome, stderr: all.stderr, email: values.email,
     text: saved('message-all.out'), title: saved('message-all.title'), file: saved('message-files/message'),
+    received: sent(received),
   }, all);
 }
 
@@ -2813,6 +3166,12 @@ if (ready) {
   await group('R3 dangerous names', dangerousNames);
   await group('R4 refused before claiming', refusedBeforeClaiming);
   await group('R5 partly saved', partlySaved);
+  await group('A1 attachment is refused before any request', attachRefused);
+  await group('A2 attachment is sent', attachmentSent);
+  await group('A3 attachment is received', attachmentReceived);
+  await group('A4 receiving an attachment again', attachmentAgain);
+  await group('A5 archives that are refused', badArchives);
+  await group('A6 changed attachments', changedAttachments);
   await group('T1 typed text', typedText);
   if (linux) await group('T1 screen while typing', typedScreen);
   await group('T2 nothing is sent', typedTextRefused);

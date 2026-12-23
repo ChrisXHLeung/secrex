@@ -4,6 +4,9 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 
 const base64url = data => Buffer.from(data).toString('base64url');
 const bundleStart = Buffer.from('005358460201fffe', 'hex');
+const bundleStartV3 = Buffer.from('005358460300fffe', 'hex');
+const sha256 = data => createHash('sha256').update(data).digest();
+const attachmentKey = dataKey => createHmac('sha256', dataKey).update('secrex-v3-attachment').digest();
 
 function deriveKeys(id, key) {
   const nonce = createHash('sha256').update(`secrex-master-v2:${id}`).digest().subarray(0, 16);
@@ -47,31 +50,63 @@ function newIdBytes() {
   }
 }
 
-// Encrypts a secret like a sender, but keeps file names that the CLI itself would never send.
-export function sealSecret({ title = '', text = '', files = [], idBytes = newIdBytes(), key = base64url(randomBytes(32)) }) {
+function bundleV2(title, text, files) {
   const contents = files.map(([, data]) => Buffer.from(data));
   const header = Buffer.from(JSON.stringify({
     v: 2, title, text, files: files.map(([name], i) => ({ name, type: 'text/plain', size: contents[i].length })),
   }));
   const length = Buffer.alloc(4);
   length.writeUInt32BE(header.length);
-  const bundle = Buffer.concat([bundleStart, gzipSync(Buffer.concat([length, header, ...contents]))]);
+  return Buffer.concat([bundleStart, gzipSync(Buffer.concat([length, header, ...contents]))]);
+}
+
+// 50 bytes of header, the title, and the text. The attachment is encrypted separately.
+function bundleV3(title, text, archive) {
+  const lengths = Buffer.alloc(10);
+  lengths.writeUInt16BE(Buffer.byteLength(title), 0);
+  lengths.writeUInt32BE(Buffer.byteLength(text), 2);
+  lengths.writeUInt32BE(archive.length, 6);
+  return Buffer.concat([bundleStartV3, lengths, sha256(archive), Buffer.from(title), Buffer.from(text)]);
+}
+
+// Encrypts a secret like a sender, but keeps file names that the CLI itself would never send. With archive, a tar.gz,
+// it is a v3 bundle, and otherwise a v2 bundle. change can alter the bundle before it is encrypted.
+export function sealSecret({
+  title = '', text = '', files = [], archive, change = bundle => bundle, idBytes = newIdBytes(), key = base64url(randomBytes(32)),
+}) {
+  const bundle = change(archive ? bundleV3(title, text, archive) : bundleV2(title, text, files));
   const dataKey = randomBytes(32);
   const id = base64url(idBytes);
   const { claim, wrapKey } = deriveKeys(id, key);
   const [body, bodyNonce] = seal(dataKey, bundle, id, 'body');
   const [wrapped, wrapNonce] = seal(wrapKey, dataKey, id, 'wrap');
-  return { id, claim, password: key, payload: { body, bodyNonce, wrapped, wrapNonce } };
+  const payload = { body, bodyNonce, wrapped, wrapNonce };
+  if (archive) [payload.attachment, payload.attachmentNonce] = seal(attachmentKey(dataKey), archive, id, 'attachment');
+  return { id, claim, password: key, payload };
 }
 
-// Decrypts what a sender uploaded and returns its text. keyId is the ID from which the keys are derived.
-export function openText({ id, body, bodyNonce, wrapped, wrapNonce }, key, keyId = id) {
+// Decrypts what a sender uploaded. The result has an archive only for a v3 bundle. keyId is the ID from which the keys
+// are derived.
+export function openSecret({ id, body, bodyNonce, wrapped, wrapNonce, attachment, attachmentNonce }, key, keyId = id) {
+  const dataKey = unseal(deriveKeys(keyId, key).wrapKey, wrapped, wrapNonce, id, 'wrap');
+  const bundle = unseal(dataKey, body, bodyNonce, id, 'body');
+  const start = bundle.subarray(0, 8);
+  if (start.equals(bundleStartV3)) {
+    const titleEnd = 50 + bundle.readUInt16BE(8);
+    const archive = unseal(attachmentKey(dataKey), attachment, attachmentNonce, id, 'attachment');
+    if (bundle.length !== titleEnd + bundle.readUInt32BE(10) || archive.length !== bundle.readUInt32BE(14)
+      || !sha256(archive).equals(bundle.subarray(18, 50))) throw Error('Wrong v3 header');
+    return { title: bundle.toString('utf8', 50, titleEnd), text: bundle.toString('utf8', titleEnd), archive };
+  }
+  if (!start.equals(bundleStart) || attachment !== undefined) return { text: 'unknown format' };
+  const content = gunzipSync(bundle.subarray(8));
+  const { title, text } = JSON.parse(content.toString('utf8', 4, 4 + content.readUInt32BE(0)));
+  return { title, text };
+}
+
+export function openText(payload, key, keyId) {
   try {
-    const dataKey = unseal(deriveKeys(keyId, key).wrapKey, wrapped, wrapNonce, id, 'wrap');
-    const bundle = unseal(dataKey, body, bodyNonce, id, 'body');
-    if (!bundle.subarray(0, 8).equals(bundleStart)) return 'unknown format';
-    const content = gunzipSync(bundle.subarray(8));
-    return JSON.parse(content.toString('utf8', 4, 4 + content.readUInt32BE(0))).text;
+    return openSecret(payload, key, keyId).text;
   } catch {
     return 'cannot be opened';
   }
