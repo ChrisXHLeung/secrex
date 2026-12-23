@@ -1428,6 +1428,15 @@ let typedCount = 0;
 const terminalAfter = ({ echo_after, settings_restored, left_over }) => ({ echo_after, settings_restored, left_over });
 const terminalClean = { echo_after: true, settings_restored: true, left_over: '' };
 
+// The rows on a Windows screen from the prompt to the first Ctrl+D, and from there to each further one.
+function editedRows({ rows }) {
+  const parts = [[]];
+  for (const row of rows.slice(rows.findIndex(text => text.endsWith(typing)) + 1)) {
+    if (row === reminder) parts.push([]); else if (row !== '') parts.at(-1).push(row);
+  }
+  return parts.slice(0, -1);
+}
+
 // Types a text into send, then receives the secret to see what was really sent.
 async function sendTyped(home, steps, options, env = {}) {
   const name = `typed-${++typedCount}`;
@@ -1440,10 +1449,12 @@ async function sendTyped(home, steps, options, env = {}) {
 
 async function typedText() {
   const home = makeHome('typed');
+  const wrapped = 'x'.repeat(247); // a row has 250 cells, so the second of the wide characters after it does not fit
+  const backspaces = count => '\x7f'.repeat(count);
   const full12000 = `${'x'.repeat(999)}\r`.repeat(12);
   // Stopped with Ctrl+Z, a shell with job control continues the command with fg.
   const shell = ['/bin/bash', '--noprofile', '--norc', '-ic', '"$0" "$@"; echo "stopped-$?"; fg'];
-  for (const [name, steps, expected, { options, lines_shown = [] } = {}] of [
+  for (const [name, steps, expected, { options, lines_shown = [], rows } = {}] of [
     ['typed line by line, also lines with only a dot',
       type('第一行 first\r', '\r', '  spaces around  \r', '.\r', '。\r', '最后 last\r', sendKeys),
       '第一行 first\n\n  spaces around  \n.\n。\n最后 last\n'],
@@ -1463,7 +1474,24 @@ async function typedText() {
       ['cursor at the start of the line', type('前中后 abc', '\x1b[H', sendKeys), '前中后 abc'],
       ['cursor inside the line, then more text',
         [...type('前中后 abc', '\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D', '\x04'), afterReminder(' 继续'), afterReminder(sendKeys)], '前中后 abc 继续'],
-      ['Backspace after the first Ctrl+D', [...type('密码错', '\x04'), afterReminder('\x7f'), afterReminder(`对${sendKeys}`)], '密码对'],
+      ['Backspace after the first Ctrl+D, further than the start of the line',
+        [...type('上一行\r密码', '\x04'), afterReminder(backspaces(4)), afterReminder(`新${sendKeys}`)], '上一行\n新',
+        { rows: [['上一行', '密码'], ['新']] }],
+      ['Backspace deletes ^A, a tab, an emoji and a Chinese character', type('ab密😀\t\x01', backspaces(4), `完${sendKeys}`), 'ab完',
+        { rows: [['ab完']] }],
+      ['Backspace goes back to the row above', type(`${wrapped}跨行文字`, backspaces(4), `ok${sendKeys}`), `${wrapped}ok`,
+        { rows: [[`${wrapped}ok`]] }],
+      ['Backspace goes back to the row above at the bottom of the screen',
+        type('\r'.repeat(60), `${wrapped}跨行文字`, backspaces(4), `ok${sendKeys}`), `${'\n'.repeat(60)}${wrapped}ok`,
+        { rows: [[`${wrapped}ok`]] }],
+      ['Delete, End and the other arrow keys', type('前中后', '\x1b[D\x1b[3~', '\x1b[F\x1b[A\x1b[B\x1b[C', ` abc${sendKeys}`), '前中后 abc'],
+      ['Ctrl+Backspace deletes one character', type('two words', '\x08', `!${sendKeys}`), 'two word!'],
+      ['a character typed and deleted between two Ctrl+D starts the count again',
+        [...type('text', '\x04'), afterReminder('a\x7f'), afterReminder('\x04'), afterReminder(`!${sendKeys}`, 2)], 'text!'],
+      ['pasted CRLF is one line break', type(`one\r\ntwo\r\n\r\nthree${sendKeys}`), 'one\ntwo\n\nthree'],
+      ['exactly 12,000 bytes, one Chinese line', type(`${'密'.repeat(4000)}${sendKeys}`), '密'.repeat(4000)],
+      // The odd start makes a read of any even size end inside an emoji.
+      ['exactly 12,000 bytes, one line of emoji', type(`a${'😀'.repeat(2999)}bcd${sendKeys}`), `a${'😀'.repeat(2999)}bcd`],
     ] : [
       // The line is shown again once the command has set the terminal up again.
       ['Ctrl+Z and fg, then more text', [...type('before\rhalf', '\x04'), afterReminder('\x1a'),
@@ -1471,10 +1499,22 @@ async function typedText() {
         'before\nhalf more', { options: { wrapper: shell } }],
     ]),
   ]) {
+    const started = Date.now();
     const { result, outcome, text } = await sendTyped(home, steps, options);
-    check(name, { ...created(A, 'none'), ...terminalClean, text: describeText(expected), lines_shown },
-      { ...outcome, text: text === undefined ? 'not sent' : describeText(text), lines_shown: shownOn(result, lines_shown) }, result);
+    if (name.includes('12,000')) console.log(`    ${((Date.now() - started) / 1000).toFixed(1)} s, with sending and receiving`);
+    check(name, { ...created(A, 'none'), ...terminalClean, text: describeText(expected), lines_shown, ...(rows && { rows }) }, {
+      ...outcome, text: text === undefined ? 'not sent' : describeText(text), lines_shown: shownOn(result, lines_shown),
+      ...(rows && { rows: editedRows(result) }),
+    }, result);
   }
+
+  const path = join(root, 'typed.stderr');
+  const { result, outcome, text } = await sendTyped(home, [{ file: path, text: typing, send: `正文 text${sendKeys}` }],
+    { redirect: { stderr: path } });
+  check('stderr redirected to a file', {
+    ...created(A, 'none'), ...terminalClean, text: '正文 text', lines_shown: ['正文 text'],
+    file: `Type or paste the text, then press Ctrl+D twice to send it or ${typing}\n\n${reminder}\n\n`,
+  }, { ...outcome, text: text ?? 'not sent', lines_shown: shownOn(result, ['正文 text']), file: read(path, 'utf8') }, result);
 }
 
 async function typedTextRefused() {
@@ -1490,9 +1530,9 @@ async function typedTextRefused() {
     ['nothing typed', type(sendKeys), empty],
     ['only blank lines', type(`\r  \r${sendKeys}`), empty],
     // These end with the first Ctrl+D.
-    ['one line too long', type(`${'x'.repeat(windows ? 10_050 : mac ? 1_100 : 4_100)}\r\x04`), longLine],
+    ['one line too long', type(`${'x'.repeat(windows ? 12_050 : mac ? 1_100 : 4_100)}\r\x04`), windows ? tooLong : longLine],
     // macOS takes no Ctrl+D after 1,024 bytes.
-    ['unfinished line too long', type(`${'x'.repeat(windows ? 10_050 : mac ? 1_010 : 4_100)}\x04`), longLine],
+    ['unfinished line too long', type(`${'x'.repeat(windows ? 12_001 : mac ? 1_010 : 4_100)}\x04`), windows ? tooLong : longLine],
     ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(500)}\r${'x'.repeat(500)}\x04`), tooLong],
   ]) {
     const { result, outcome, name: files } = await sendTyped(home, steps);
