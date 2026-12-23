@@ -1,9 +1,12 @@
 """Run a command in a real terminal (Unix pty or Windows ConPTY) and type into it.
 
-Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, after, send|close}], redirect}.
+Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, after, wait, send|close}], redirect, stty}.
 Each step waits for text on the screen (below the text `after`, if given) or for a file to exist (and to contain
-the text, if given), then types `send`, or closes the terminal (Unix only). `redirect` maps stdout or stderr to a file, like > and 2> in a shell.
-The result file receives {exit_code, echo_before, echo_after, settings_restored, left_over, screen}. left_over is
+the text, if given), waits another `wait` seconds (0.3 if not given), then types `send`, or closes the terminal (Unix
+only). `redirect` maps stdout or stderr to a file, like > and 2> in a shell. `stty` are settings that the user has made
+before (Unix only).
+The result file receives {exit_code, echo_before, echo_after, settings_restored, left_over, sent_at, screen}. sent_at is
+when each step was typed, in milliseconds since 1970, after one for the start of the command. left_over is
 the input that the command did not take, which a shell would run. On Windows, rows is what the screen shows at
 the end. Nothing is printed, because the screen may contain a leaked token; the caller checks it.
 """
@@ -100,13 +103,14 @@ def inner(spec):
     if WINDOWS:
         ctypes, _, kernel32, _, screen = console()
         kernel32.SetConsoleCtrlHandler(None, False)
+        signal.signal(signal.SIGBREAK, lambda *_: None)  # Ctrl+Break reaches every process in the console
         # Escape sequences are on, as in PowerShell. A command that turns them off has to turn them on again.
         if not kernel32.SetConsoleMode(screen, 7):
             raise ctypes.WinError(ctypes.get_last_error())
     else:
         signal.signal(signal.SIGHUP, lambda *_: None)  # to report what the command did when the terminal closed
         # As terminal windows do, so that Backspace deletes a whole character.
-        subprocess.run(['stty', 'iutf8'], check=True)
+        subprocess.run(['stty', 'iutf8', *spec.get('stty', [])], check=True)
     before, echo_before = settings()
     print('control>', end=' ', flush=True)
     sys.stdin.readline()
@@ -196,6 +200,7 @@ def outer(spec, spec_path):
     deadline = time.monotonic() + 60
     done = spec['result'] + '.inner'
     problem = None
+    sent_at = []
     for step in [{'text': 'control>', 'send': CONTROL + '\r'}, *spec['steps']]:
         while not reached(step):
             if time.monotonic() > deadline or os.path.exists(done):
@@ -204,7 +209,8 @@ def outer(spec, spec_path):
             time.sleep(0.05)
         if problem:
             break
-        time.sleep(0.3)
+        time.sleep(step.get('wait', 0.3))
+        sent_at.append(time.time() * 1000)
         if 'close' in step:
             close()
         else:
@@ -217,7 +223,7 @@ def outer(spec, spec_path):
             result = json.load(f)
     else:
         problem = problem or 'timed out'
-    save(spec['result'], {**result, 'problem': problem, 'screen': screen()})
+    save(spec['result'], {**result, 'problem': problem, 'sent_at': sent_at, 'screen': screen()})
     kill()
 
 

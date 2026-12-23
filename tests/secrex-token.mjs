@@ -219,7 +219,7 @@ function handle(req, res) {
       action, host: req.headers.host, auth: authLabel(req.headers.authorization), bytes: body.length,
       check_label: checkLabel(req.headers['x-secrex-key-check']), url: req.url,
       origin: req.headers.origin, content_type: req.headers['content-type'],
-      temp: 'not inspected', body,
+      temp: 'not inspected', body, time: Date.now(),
       raw: Buffer.concat([Buffer.from(`${req.url}\n${req.rawHeaders.join('\n')}\n`), body]),
     };
     try {
@@ -429,14 +429,14 @@ async function tokenInput() {
 }
 
 // Runs the CLI in a real terminal and types into it. See terminal.py.
-async function terminal(home, args, steps, env = {}, { cwd = work, wrapper = [], redirect = {} } = {}) {
+async function terminal(home, args, steps, env = {}, { cwd = work, wrapper = [], redirect = {}, stty = [] } = {}) {
   requests.length = 0;
   watchedTmp = home.tmp;
   const spec = join(root, 'tty.json');
   const result = join(root, 'tty-result.json');
   for (const path of [arrived, result, `${result}.inner`]) rmSync(path, { force: true });
   writeFileSync(spec, JSON.stringify({
-    argv: [...wrapper, bin, ...args], env: { ...home.env, ...env }, cwd, steps, result, redirect,
+    argv: [...wrapper, bin, ...args], env: { ...home.env, ...env }, cwd, steps, result, redirect, stty,
   }), { mode: 0o600 });
   const child = spawn(process.env.PYTHON, ['tests/terminal.py', spec], { timeout: 100_000 });
   const log = [];
@@ -1361,11 +1361,8 @@ async function partlySaved() {
 const squash = text => text.replace(/\s+/g, ''); // a terminal may wrap lines and redraw spaces
 const shownOn = (result, texts) => texts.filter(text => squash(normalize(result.screen)).includes(squash(text)));
 const typing = 'Ctrl+C to cancel.';
-const reminder = 'Press Ctrl+D again to send.';
 const sendKeys = '\x04\x04'; // Ctrl+D twice
 const type = (...sends) => sends.map(send => ({ text: typing, send }));
-// Goes on after the first or second reminder, when the line has been shown again.
-const afterReminder = (send, count = 1) => ({ ...(count === 2 && { after: reminder }), text: reminder, send });
 const describeText = text => (text.length < 200 ? text
   : `${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex').slice(0, 16)}`);
 let typedCount = 0;
@@ -1374,13 +1371,24 @@ let typedCount = 0;
 const terminalAfter = ({ echo_after, settings_restored, left_over }) => ({ echo_after, settings_restored, left_over });
 const terminalClean = { echo_after: true, settings_restored: true, left_over: '' };
 
-// The rows on a Windows screen from the prompt to the first Ctrl+D, and from there to each further one.
-function editedRows({ rows }) {
-  const parts = [[]];
-  for (const row of rows.slice(rows.findIndex(text => text.endsWith(typing)) + 1)) {
-    if (row === reminder) parts.push([]); else if (row !== '') parts.at(-1).push(row);
+// What a line of Unix terminal output looks like after its backspaces. All characters count as one cell wide.
+function drawn(line) {
+  const cells = [];
+  let at = 0;
+  for (const char of line) {
+    if (char === '\b') at = Math.max(at - 1, 0); else cells[at++] = char;
   }
-  return parts.slice(0, -1);
+  return cells.join('').trimEnd();
+}
+
+// The rows on the screen between the prompt and the result, also empty ones.
+function editedRows(result) {
+  const rows = result.rows ?? result.screen.split(/\r*\n/).map(drawn);
+  const prompt = rows.findIndex(row => row.endsWith(typing));
+  const end = rows.findIndex(row => row.startsWith('Share URL:'));
+  const edited = rows.slice(prompt + 1, end < 0 ? undefined : end);
+  // Without the prompt, the screen has scrolled, and starts with some of the empty lines that were typed.
+  return prompt < 0 ? edited.slice(edited.findIndex(row => row !== '')) : edited;
 }
 
 // Types a text into send, then receives the secret to see what was really sent.
@@ -1388,6 +1396,7 @@ async function sendTyped(home, steps, options, env = {}) {
   const name = `typed-${++typedCount}`;
   const result = await terminal(home, ['send', ...at(A), ...outputs(name)], steps, env, options);
   const outcome = { ...sent(result), ...terminalAfter(result) };
+  result.requested_at = requests.map(({ time }) => time); // receive starts a new list
   if (result.exit_code !== 0) return { result, outcome, name };
   const received = await run(home, receive(name, []));
   return { result, name, outcome, text: received.exit_code === 0 ? read(join(work, `${name}.out`), 'utf8') : 'not received' };
@@ -1400,18 +1409,23 @@ async function typedText() {
   const full12000 = `${'x'.repeat(999)}\r`.repeat(12);
   // Stopped with Ctrl+Z, a shell with job control continues the command with fg.
   const shell = ['/bin/bash', '--noprofile', '--norc', '-ic', '"$0" "$@"; echo "stopped-$?"; fg'];
-  for (const [name, steps, expected, { options, lines_shown = [], rows } = {}] of [
+  const unwanted = ['^D', 'again to send']; // on the screen
+  for (const [name, steps, expected, { options, rows } = {}] of [
     ['typed line by line, also lines with only a dot',
       type('第一行 first\r', '\r', '  spaces around  \r', '.\r', '。\r', '最后 last\r', sendKeys),
       '第一行 first\n\n  spaces around  \n.\n。\n最后 last\n'],
     ['pasted at once, the last line without Enter', type(`粘贴 pasted\r\r第二段 second${sendKeys}`), '粘贴 pasted\n\n第二段 second'],
     ['exactly 12,000 bytes', type(`${full12000}${sendKeys}`), full12000.replaceAll('\r', '\n')],
-    // If the second Ctrl+D sent the text, the rest would be missing.
-    ['typing between two Ctrl+D starts the count again',
-      [...type('一 one', '\x04'), afterReminder(' 二 two'), afterReminder('\x04'), afterReminder(' three', 2), afterReminder(sendKeys, 2)],
-      '一 one 二 two three', { lines_shown: [`${reminder}一 one`, `${reminder}一 one 二 two`] }],
-    ['Enter between two Ctrl+D starts the count again',
-      [...type('one', '\x04'), afterReminder('\r'), afterReminder('\x04'), afterReminder(`two${sendKeys}`, 2)], 'one\ntwo'],
+    ['one Ctrl+D on a new line', type('first\r', 'second\r', '\x04'), 'first\nsecond\n', { rows: ['first', 'second'] }],
+    ['one Ctrl+D after Backspace has emptied the line', type('kept\r', 'ab', backspaces(2), '\x04'), 'kept\n', { rows: ['kept'] }],
+    // The first Ctrl+D has already finished the text. The key repeats while the command still waits for that.
+    ['Ctrl+D held down on a new line', [...type('held\r', '\x04'), { text: typing, wait: 0.5, send: '\x04'.repeat(5) }], 'held\n',
+      { rows: ['held'] }],
+    // If the second Ctrl+D sent the text, the rest would be missing. The line is shown only once.
+    ['typing between two Ctrl+D starts the count again', type('一 one', '\x04', ' 二 two', '\x04', ' three', sendKeys),
+      '一 one 二 two three', { rows: ['一 one 二 two three'] }],
+    ['Enter after the first Ctrl+D, then one Ctrl+D is enough', type('one', '\x04', '\r', '\x04', `two${sendKeys}`), 'one\n',
+      { rows: ['one'] }],
     ['Backspace deletes a whole Chinese character', type('密码错', '\x7f', `对${sendKeys}`), '密码对'],
     // Outside the command, the rest would be run by the shell.
     ['what follows the second Ctrl+D is thrown away', type(`before${sendKeys}left over\r\x04\x04\x04more`), 'before'],
@@ -1419,39 +1433,64 @@ async function typedText() {
       ['cursor inside the line', type('前中后 abc', '\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D', sendKeys), '前中后 abc'],
       ['cursor at the start of the line', type('前中后 abc', '\x1b[H', sendKeys), '前中后 abc'],
       ['cursor inside the line, then more text',
-        [...type('前中后 abc', '\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D', '\x04'), afterReminder(' 继续'), afterReminder(sendKeys)], '前中后 abc 继续'],
+        type('前中后 abc', '\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D', '\x04', ' 继续', sendKeys), '前中后 abc 继续'],
       ['Backspace after the first Ctrl+D, further than the start of the line',
-        [...type('上一行\r密码', '\x04'), afterReminder(backspaces(4)), afterReminder(`新${sendKeys}`)], '上一行\n新',
-        { rows: [['上一行', '密码'], ['新']] }],
+        type('上一行\r密码', '\x04', backspaces(4), `新${sendKeys}`), '上一行\n新', { rows: ['上一行', '新'] }],
+      // Nothing is typed over the deleted characters.
+      ['Chinese characters pasted together with Ctrl+D are deleted completely', type('保留中文\x04', backspaces(2), sendKeys), '保留',
+        { rows: ['保留'] }],
       ['Backspace deletes ^A, a tab, an emoji and a Chinese character', type('ab密😀\t\x01', backspaces(4), `完${sendKeys}`), 'ab完',
-        { rows: [['ab完']] }],
+        { rows: ['ab完'] }],
       ['Backspace goes back to the row above', type(`${wrapped}跨行文字`, backspaces(4), `ok${sendKeys}`), `${wrapped}ok`,
-        { rows: [[`${wrapped}ok`]] }],
+        { rows: [`${wrapped}ok`] }],
       ['Backspace goes back to the row above at the bottom of the screen',
         type('\r'.repeat(60), `${wrapped}跨行文字`, backspaces(4), `ok${sendKeys}`), `${'\n'.repeat(60)}${wrapped}ok`,
-        { rows: [[`${wrapped}ok`]] }],
+        { rows: [`${wrapped}ok`] }],
       ['Delete, End and the other arrow keys', type('前中后', '\x1b[D\x1b[3~', '\x1b[F\x1b[A\x1b[B\x1b[C', ` abc${sendKeys}`), '前中后 abc'],
       ['Ctrl+Backspace deletes one character', type('two words', '\x08', `!${sendKeys}`), 'two word!'],
       ['a character typed and deleted between two Ctrl+D starts the count again',
-        [...type('text', '\x04'), afterReminder('a\x7f'), afterReminder('\x04'), afterReminder(`!${sendKeys}`, 2)], 'text!'],
+        type('text', '\x04', 'a\x7f', '\x04', `!${sendKeys}`), 'text!'],
       ['pasted CRLF is one line break', type(`one\r\ntwo\r\n\r\nthree${sendKeys}`), 'one\ntwo\n\nthree'],
       ['exactly 12,000 bytes, one Chinese line', type(`${'密'.repeat(4000)}${sendKeys}`), '密'.repeat(4000)],
       // The odd start makes a read of any even size end inside an emoji.
       ['exactly 12,000 bytes, one line of emoji', type(`a${'😀'.repeat(2999)}bcd${sendKeys}`), `a${'😀'.repeat(2999)}bcd`],
     ] : [
       // The line is shown again once the command has set the terminal up again.
-      ['Ctrl+Z and fg, then more text', [...type('before\rhalf', '\x04'), afterReminder('\x1a'),
+      ['Ctrl+Z and fg, then more text', [...type('before\rhalf', '\x04', '\x1a'),
         { after: `stopped-${mac ? 146 : 148}`, text: 'half', send: ` more${sendKeys}` }],
         'before\nhalf more', { options: { wrapper: shell } }],
+      // terminalClean also checks that the settings are the same again.
+      ...['eol', 'eol2'].map(key => [`Ctrl+D is already the ${key} key`, type('前 one', '\x04', ' 后 two', sendKeys), '前 one 后 two',
+        { options: { stty: [key, '^D'] }, rows: ['前 one 后 two'] }]),
     ]),
+    ...(linux ? [['an arrow key becomes part of the text, and is shown', type('ab', '\x1b[D', 'c', sendKeys), 'ab\x1b[Dc',
+      { rows: ['ab^[[Dc'] }]] : []),
   ]) {
     const started = Date.now();
     const { result, outcome, text } = await sendTyped(home, steps, options);
     if (name.includes('12,000')) console.log(`    ${((Date.now() - started) / 1000).toFixed(1)} s, with sending and receiving`);
-    check(name, { ...created(A, 'none'), ...terminalClean, text: describeText(expected), lines_shown, ...(rows && { rows }) }, {
-      ...outcome, text: text === undefined ? 'not sent' : describeText(text), lines_shown: shownOn(result, lines_shown),
+    check(name, { ...created(A, 'none'), ...terminalClean, text: describeText(expected), unwanted: [], ...(rows && { rows }) }, {
+      ...outcome, text: text === undefined ? 'not sent' : describeText(text), unwanted: shownOn(result, unwanted),
       ...(rows && { rows: editedRows(result) }),
     }, result);
+  }
+
+  {
+    const { result, outcome, text } = await sendTyped(home, [...type('half', '\x04'), { text: typing, wait: 1.5, send: '\x04' }]);
+    const [first, second] = result.sent_at.slice(-2);
+    check('nothing is sent until the second Ctrl+D', {
+      ...created(A, 'none'), ...terminalClean, text: 'half', waited: true, requests_before: 0,
+    }, {
+      ...outcome, text: text ?? 'not sent', waited: second - first > 1000,
+      requests_before: result.requested_at.filter(time => time < second).length,
+    }, result);
+  }
+
+  if (!windows) {
+    const { env, refused } = sttyWithout('eol2');
+    const { result, outcome, text } = await sendTyped(home, type('no eol2', sendKeys), {}, env);
+    check('stty does not know eol2', { ...created(A, 'none'), ...terminalClean, text: 'no eol2', refused: true },
+      { ...outcome, text: text ?? 'not sent', refused: existsSync(refused) }, result);
   }
 
   const path = join(root, 'typed.stderr');
@@ -1459,8 +1498,19 @@ async function typedText() {
     { redirect: { stderr: path } });
   check('stderr redirected to a file', {
     ...created(A, 'none'), ...terminalClean, text: '正文 text', lines_shown: ['正文 text'],
-    file: `Type or paste the text, then press Ctrl+D twice to send it or ${typing}\n\n${reminder}\n\n`,
+    file: `Type or paste the text, then press Ctrl+D to send (twice if not on a new line) or ${typing}\n\n`,
   }, { ...outcome, text: text ?? 'not sent', lines_shown: shownOn(result, ['正文 text']), file: read(path, 'utf8') }, result);
+}
+
+// A stty that refuses one setting, and creates the file `refused` when it does.
+function sttyWithout(setting) {
+  const dir = join(root, `stty-without-${setting}`);
+  const refused = join(dir, 'refused');
+  mkdirSync(dir);
+  const stty = execFileSync('/bin/sh', ['-c', 'command -v stty']).toString().trim();
+  writeFileSync(join(dir, 'stty'), `#!/bin/sh\ncase " $* " in *" ${setting} "*) : >'${refused}'; exit 1 ;; esac\nexec '${stty}' "$@"\n`,
+    { mode: 0o755 });
+  return { env: { PATH: dir + delimiter + process.env.PATH }, refused };
 }
 
 async function typedTextRefused() {
@@ -1472,14 +1522,16 @@ async function typedTextRefused() {
   const canceled = 'error: input canceled; no secret was created';
   for (const [name, steps, message] of [
     ['Ctrl+C', type('half\r', 'more', '\x03'), canceled],
-    ['Ctrl+C after the first Ctrl+D', [...type('half', '\x04'), afterReminder('\x03')], canceled],
+    ['Ctrl+C after the first Ctrl+D', type('half', '\x04', '\x03'), canceled],
+    // The key as Windows Terminal reports it: key code, scan code, character, pressed, left Ctrl, once.
+    ...(windows ? [['Ctrl+Break', type('half', '\x1b[3;70;3;1;8;1_'), canceled]] : []),
     ['nothing typed', type(sendKeys), empty],
     ['only blank lines', type(`\r  \r${sendKeys}`), empty],
-    // These end with the first Ctrl+D.
+    // This ends with the first Ctrl+D.
     ['one line too long', type(`${'x'.repeat(windows ? 12_050 : mac ? 1_100 : 4_100)}\r\x04`), windows ? tooLong : longLine],
     // macOS takes no Ctrl+D after 1,024 bytes.
-    ['unfinished line too long', type(`${'x'.repeat(windows ? 12_001 : mac ? 1_010 : 4_100)}\x04`), windows ? tooLong : longLine],
-    ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(500)}\r${'x'.repeat(500)}\x04`), tooLong],
+    ['unfinished line too long', type(`${'x'.repeat(windows ? 12_001 : mac ? 1_010 : 4_100)}${sendKeys}`), windows ? tooLong : longLine],
+    ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(500)}\r${'x'.repeat(500)}${sendKeys}`), tooLong],
   ]) {
     const { result, outcome, name: files } = await sendTyped(home, steps);
     check(name, { exit_code: 2, requests: [], ...terminalClean, message: [message], output_files: false },
@@ -1489,24 +1541,34 @@ async function typedTextRefused() {
 
   const setupFailed = 'error: cannot set up the terminal for typing; save the text in a file and use --message-file <path>; '
     + 'no secret was created';
-  const fake = join(root, 'fake-stty');
-  mkdirSync(fake);
-  const stty = execFileSync('/bin/sh', ['-c', 'command -v stty']).toString().trim();
-  writeFileSync(join(fake, 'stty'), `#!/bin/sh\ncase " $* " in *" eol "*) exit 1 ;; esac\nexec '${stty}' "$@"\n`, { mode: 0o755 });
-  for (const [name, path, message] of [
-    ['no stty', join(root, 'empty'), noContent], // made by the hidden input checks
-    ['stty cannot change the settings', fake, setupFailed],
+  for (const [name, env, message] of [
+    ['no stty', { PATH: join(root, 'empty') }, noContent], // made by the hidden input checks
+    ['stty cannot change the settings', sttyWithout('eol').env, setupFailed],
   ]) {
-    const { result, outcome } = await sendTyped(home, [], {}, { PATH: path });
+    const { result, outcome } = await sendTyped(home, [], {}, env);
     check(name, { exit_code: 2, requests: [], ...terminalClean, shown: [message] },
       { ...outcome, shown: shownOn(result, [message, typing]) }, result);
   }
 
-  const { result, outcome, name: files } = await sendTyped(home, [...type('half\r'), { text: typing, close: true }]);
-  check('terminal closed', { command_failed: true, requests: [], output_files: false }, {
-    command_failed: Number.isInteger(outcome.exit_code) && outcome.exit_code !== 0, requests: outcome.requests,
-    output_files: existsSync(join(work, `${files}.url`)),
-  }, result);
+  // The end of input looks like Ctrl+D. The shell in between keeps the hangup signal away from the command, which would
+  // report "input canceled" after the signal.
+  const shield = ['/bin/sh', '-c', 'trap "" HUP; "$0" "$@"; exit $?'];
+  const ended = 'error: input ended before the text was finished; no secret was created';
+  for (const [name, ...typed] of [
+    ['terminal closed in an unfinished line', 'half'],
+    ['terminal closed after the first Ctrl+D', 'half', '\x04'],
+    ['terminal closed after a complete line', 'whole\r'],
+  ]) {
+    const path = join(root, 'closed.stderr'); // the screen is gone
+    rmSync(path, { force: true });
+    const { result, outcome, name: files } = await sendTyped(home,
+      [...typed.map(send => ({ send })), { close: true }].map(step => ({ file: path, text: typing, ...step })),
+      { wrapper: shield, redirect: { stderr: path } });
+    check(name, { exit_code: 2, requests: [], message: true, output_files: false }, {
+      exit_code: outcome.exit_code, requests: outcome.requests, message: read(path, 'utf8').includes(ended),
+      output_files: existsSync(join(work, `${files}.url`)),
+    }, result);
+  }
 }
 
 const noContent = 'error: provide --message-file <path|-> and/or at least one --attach <path>\n';
