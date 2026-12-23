@@ -42,11 +42,12 @@
 
 ## 用邮件发送
 
-只有闭源 Server（`secrex.scaletag.top`）能发邮件。除第一种情况外，密信都已经创建，屏幕上会显示链接和密码。
+只有闭源 Server（`secrex.scaletag.top`）能发邮件。除前两种情况外，密信都已经创建，屏幕上会显示链接和密码。
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
-| `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。在 CI 里，请检查 `SECREX_TOKEN` 有没有设置，是不是空的。 |
+| `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。在 CI 里，请检查 `SECREX_TOKEN` 有没有设置，是不是空的；如果不是发往 `secrex.scaletag.top`，还要设置 `SECREX_TOKEN_HOST`。 |
+| `the JSON output could not be written` | 密信已经创建，但链接、密码和附件密码都丢失了，除非已经存进文件。请腾出磁盘空间，或把输出存到别处，然后重新发送。如果收件人收到了失败那次的邮件，附件是打不开的。 |
 | `this server does not support sending email` | 你用的是开源 Server，它不能发邮件。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email limit has been reached` | 邮件没有发出。每个账户 24 小时内最多发 10 封。请自己把链接和密码告诉收件人。 |

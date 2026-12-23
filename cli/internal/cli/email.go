@@ -139,6 +139,24 @@ func failedEmail(status client.EmailStatus, attachmentPassword string, cause err
 	}
 }
 
+// lostOutputError reports that the JSON output with the only copy of the secret's values could not be
+// written. It names none of the values.
+func lostOutputError(outcome emailOutcome, writeErr error) error {
+	email := "the email was sent, but its attachment cannot be opened without the lost attachment password"
+	switch outcome.status {
+	case client.EmailFailed:
+		email = fmt.Sprintf("the email was not sent: %v", errors.Unwrap(outcome.err))
+	case client.EmailUnconfirmed:
+		email = fmt.Sprintf("it could not be confirmed whether the email was sent: %v; if it arrives, its attachment cannot be opened without the lost attachment password", errors.Unwrap(outcome.err))
+	}
+	return &Error{
+		Code: ExitEmail,
+		Message: "the secret was created, but the JSON output could not be written, so the link, password, revoke code, and attachment password are lost, " +
+			"except for values saved with --url-out, --password-out, or --revoke-out; " + email + "; send the secret again",
+		Err: writeErr,
+	}
+}
+
 func (a *App) printEmailOutcome(to string, outcome emailOutcome) {
 	switch outcome.status {
 	case client.EmailSent:

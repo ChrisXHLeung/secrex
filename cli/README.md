@@ -81,7 +81,7 @@ The summary on stdout ends with a `Secret ID:` line; with `--json`, the same val
 - The share URL and secret password are encrypted locally into `secrex-share.tar.gz.enc` (max 8 KiB). The server receives only that file and the recipient address, never the attachment password.
 - The attachment password is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
 - With `--json`, the output also has `email` (`sent`, `failed`, or `unconfirmed`) and, unless `email` is `failed`, `attachmentPassword`.
-- If the secret is created but the email is not sent or cannot be confirmed, or an output file cannot be saved, the URL, password, and revoke code are still shown (values already saved with `--*-out` stay in their files) and the exit code is `7`. Nothing is retried. An unconfirmed email may already have been sent, so check with the recipient before sending it again.
+- If the secret is created but the email is not sent or cannot be confirmed, or an output file cannot be saved, the URL, password, and revoke code are still shown (values already saved with `--*-out` stay in their files) and the exit code is `7`. Nothing is retried. The exception is `--json` output that cannot be written to stdout: it goes to stderr only if that is a terminal. Otherwise the values that were not saved in files are lost, and the error, also with exit code `7`, says so and what happened to the email. An unconfirmed email may already have been sent, so check with the recipient before sending it again.
 
 ### 2. `receive` — Claim a reading session and decrypt
 

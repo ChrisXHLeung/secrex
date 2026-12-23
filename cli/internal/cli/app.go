@@ -300,9 +300,13 @@ func (a *App) runSend(ctx context.Context, args []string, envToken string) error
 		return err
 	}
 	if emailTo != "" && token.value == "" {
+		variables := tokenEnv
+		if origin != protocol.DefaultOrigin {
+			variables = fmt.Sprintf("%s together with %s=%s", tokenEnv, tokenHostEnv, hostOf(origin))
+		}
 		return &Error{
 			Code:    ExitUsage,
-			Message: fmt.Sprintf("--email-to requires an API token, but none is saved for %s; run 'secrex token set%s' first", hostOf(origin), hostArg(origin)),
+			Message: fmt.Sprintf("--email-to requires an API token, but none is saved for %s; run 'secrex token set%s' first, or set %s", hostOf(origin), hostArg(origin), variables),
 		}
 	}
 
@@ -444,6 +448,10 @@ func (a *App) runSend(ctx context.Context, args []string, envToken string) error
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(outObj); err != nil {
 			if emailTo != "" {
+				// Elsewhere, stderr may be a log that others can read.
+				if !isTerminalWriter(a.stderr()) {
+					return lostOutputError(outcome, err)
+				}
 				// Do not lose the only copy of the secret's link, password, and revoke code.
 				enc = json.NewEncoder(a.stderr())
 				enc.SetEscapeHTML(false)

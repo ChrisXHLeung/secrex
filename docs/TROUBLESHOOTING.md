@@ -42,11 +42,12 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 
 ## Sending by email
 
-Only the closed-source server (`secrex.scaletag.top`) can send email. In all these cases except the first, the secret was created and its link and password are shown.
+Only the closed-source server (`secrex.scaletag.top`) can send email. In all these cases except the first two, the secret was created and its link and password are shown.
 
 | What you see | What to do |
 | --- | --- |
-| `--email-to requires an API token` | Nothing was sent. Save a token with `secrex token set` first. In CI, check that `SECREX_TOKEN` is set and not empty. |
+| `--email-to requires an API token` | Nothing was sent. Save a token with `secrex token set` first. In CI, check that `SECREX_TOKEN` is set and not empty, and for a host other than `secrex.scaletag.top` also `SECREX_TOKEN_HOST`. |
+| `the JSON output could not be written` | The secret was created, but its link, password, and attachment password are lost unless you saved them in files. Free some disk space or choose another place for the output, and send the secret again. If an email from the failed run arrives, its attachment cannot be opened. |
 | `this server does not support sending email` | You are using an open-source server, which cannot send email. Give the link and password to the recipient yourself, in two different ways. |
 | `the email was not sent` | Give the link and password to the recipient yourself, in two different ways. |
 | `the email limit has been reached` | The email was not sent. An account can send 10 emails in 24 hours. Give the link and password to the recipient yourself. |

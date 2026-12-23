@@ -63,10 +63,11 @@ func (c *Client) Email(ctx context.Context, in EmailInput) (EmailStatus, error) 
 		}
 		return EmailUnconfirmed, err
 	}
-	return classifyEmailResponse(resp)
+	return classifyEmailResponse(resp, in.TokenName)
 }
 
-func classifyEmailResponse(resp transport.Response) (EmailStatus, error) {
+// tokenName is what messages call the API token.
+func classifyEmailResponse(resp transport.Response, tokenName string) (EmailStatus, error) {
 	code := ""
 	var errResp protocol.ErrorResponse
 	if json.Unmarshal(resp.Body, &errResp) == nil {
@@ -91,7 +92,7 @@ func classifyEmailResponse(resp transport.Response) (EmailStatus, error) {
 	case resp.StatusCode == 400:
 		return fail(EmailFailed, "the server rejected the email address or attachment")
 	case resp.StatusCode == 401:
-		return fail(EmailFailed, in.TokenName+" is invalid or has been revoked")
+		return fail(EmailFailed, tokenName+" is invalid or has been revoked")
 	case resp.StatusCode == 404 && code == "Endpoint not found.":
 		// The open-source server has no email endpoint and answers unknown paths with this text.
 		return fail(EmailFailed, "this server does not support sending email")

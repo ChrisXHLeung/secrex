@@ -154,7 +154,7 @@ The [example in the README](../README.md#use-in-ci) installs Secrex and emails a
   echo "$HOME/.local/bin" >> "$GITHUB_PATH"
   ```
 
-**What the log shows.** Without `--json` and a file, the output with the password, the revoke code, and the attachment password goes to the log. In the example, it goes to a file that only the runner's user can read, because of `umask 077`. Errors still go to the log. They do not contain these values, with one exception: if the file cannot be written, for example because the disk is full, and you use `--email-to`, Secrex writes the output to the log so that it is not lost. Then [cancel the secret](#cancel-a-secret).
+**What the log shows.** Without `--json` and a file, the output with the password, the revoke code, and the attachment password goes to the log. In the example, it goes to a file that only the runner's user can read, because of `umask 077`. Errors still go to the log. They do not contain these values. If the file cannot be written, for example because the disk is full, the secret exists but these values are lost. With `--email-to`, the error says so, and whether the email was sent. Send the secret again; the recipient cannot open an email from the failed run.
 
 **If the email fails**, the step fails with exit code `7`, but the secret exists and the file has its link, password, and revoke code. If `email` in the file is `unconfirmed`, ask the recipient before you send again.
 
