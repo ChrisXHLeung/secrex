@@ -75,8 +75,24 @@ type RevokeRequest struct {
 
 // EmailRequest is the JSON request body for POST /api/secrex/<id>/email.
 type EmailRequest struct {
-	To         string `json:"to"`
-	Attachment string `json:"attachment"`
+	To string `json:"to"`
+}
+
+// PresetKeySaltResponse is the JSON response body for HTTP 200 from GET /api/secrex/preset-keys/salt.
+type PresetKeySaltResponse struct {
+	Salt  string `json:"salt"`
+	Count int    `json:"count"`
+}
+
+// OIDCRequest is the JSON request body for POST /api/auth/github-oidc.
+type OIDCRequest struct {
+	RuleID string `json:"ruleId"`
+	Token  string `json:"token"`
+}
+
+// OIDCResponse is the JSON response body for HTTP 200 from POST /api/auth/github-oidc.
+type OIDCResponse struct {
+	Token string `json:"token"`
 }
 
 // ErrorResponse is the JSON error envelope returned by the server APIs.

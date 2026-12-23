@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -30,6 +31,8 @@ const (
 	maxStderrBytes          int64 = 4096
 	// bodyFileName is the request body file, relative to curl's working directory, used with an API token.
 	bodyFileName = "body.json"
+	// statusTrailer makes curl print the HTTP status code after the body.
+	statusTrailer = "\n%{http_code}"
 )
 
 var (
@@ -41,21 +44,26 @@ var (
 	ErrMalformedResponse = errors.New("malformed curl response")
 )
 
-// Request represents a JSON POST request to a Secrex API endpoint.
+// Request represents a request to a Secrex API endpoint: a JSON POST request, or GET without a Body.
 type Request struct {
 	Origin         string
 	Path           string
 	Body           []byte
 	RevokeVerifier string
-	// APIToken is sent as a bearer token. It is only permitted for creating and emailing secrets.
+	// APIToken is an API token or a short-lived token. It is only permitted for creating and emailing
+	// secrets and for the salt of the preset keys.
 	APIToken string
-	// AttachmentCheck tells the server which attachment password an email uses: a check value, or
-	// NoAttachmentCheck. It is only permitted together with APIToken and as confidential as the token.
-	AttachmentCheck string
+	// KeyCheck is the check value of a preset key. It is only permitted for creating secrets, together with
+	// APIToken, and as confidential as the token.
+	KeyCheck string
 }
 
-// NoAttachmentCheck is the AttachmentCheck for a random attachment password.
-const NoAttachmentCheck = "none"
+// IdentityRequest represents a GET request for a GitHub Actions identity token. The server at URL belongs
+// to GitHub, not to Secrex, and is the only one that gets Token.
+type IdentityRequest struct {
+	URL   string
+	Token string
+}
 
 // Response represents the HTTP status code and body returned by a Secrex endpoint.
 type Response struct {
@@ -63,9 +71,10 @@ type Response struct {
 	Body       []byte
 }
 
-// Transport executes Secrex HTTPS POST requests.
+// Transport executes HTTPS requests.
 type Transport interface {
 	Do(ctx context.Context, req Request) (Response, error)
+	RequestIdentity(ctx context.Context, req IdentityRequest) (Response, error)
 }
 
 // Error wraps transport, TLS, timeout, and curl execution failures without exposing sensitive payloads.
@@ -91,7 +100,7 @@ func (e *Error) Unwrap() error {
 	return e.Err
 }
 
-// CurlTransport executes Secrex HTTPS requests strictly via the system curl binary.
+// CurlTransport executes HTTPS requests strictly via the system curl binary.
 type CurlTransport struct {
 	Binary           string
 	ConnectTimeout   time.Duration
@@ -120,57 +129,12 @@ func durationSeconds(d, fallback time.Duration) int {
 	return sec
 }
 
-// BuildCurlArgs validates the request and constructs the exact hardened curl argv slice.
-// Security invariants enforced here:
+// baseCurlArgs returns the arguments that every request has. Security invariants enforced here:
 //   - args[0] is ALWAYS "-q" (disables .curlrc / implicit curl config).
-//   - Only validated HTTPS origins (default https://secrex.scaletag.top) on port 443.
 //   - Certificate verification remains enabled (never -k/--insecure/--proxy-insecure), minimum TLS 1.2.
 //   - Redirects are strictly disabled (--proto =https, --proto-redir =https for curl 8.18+ compatibility, --max-redirs 0, no -L, and 3xx responses rejected in Go).
-//   - Request body is piped via stdin (--data-binary @-), never placed in argv.
-//   - An API token is never placed in argv or the environment. It takes over stdin as a curl config
-//     (-K -), and the body moves to a private temporary file. Such a body holds only encrypted content
-//     plus, for email, the recipient address. This is preferred over a header file because older curl
-//     versions only warn when "-H @file" cannot be read and would then silently send the request
-//     without the token.
-//   - An attachment password check value goes the same way as the token and is refused without one.
-//   - Origin header matches the validated origin; Content-Type and Accept are application/json.
-func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, string, error) {
-	origin, endpointURL, err := protocol.BuildEndpointURL(req.Origin, req.Path)
-	if err != nil {
-		return nil, "", err
-	}
-	if connectTimeoutSec < 1 {
-		connectTimeoutSec = int(DefaultConnectTimeout / time.Second)
-	}
-	if maxTimeSec < 1 {
-		maxTimeSec = int(DefaultMaxTime / time.Second)
-	}
-	if req.RevokeVerifier != "" {
-		if req.Path != "/api/secrex/" {
-			return nil, "", errors.New("X-Secrex-Revoke-Verifier header is only permitted on secret creation")
-		}
-		if !crypto.IsValidToken32(req.RevokeVerifier) {
-			return nil, "", errors.New("invalid X-Secrex-Revoke-Verifier header value")
-		}
-	}
-	if req.APIToken != "" {
-		if req.Path != "/api/secrex/" && !strings.HasSuffix(req.Path, "/email") {
-			return nil, "", errors.New("API token is only permitted for creating and emailing secrets")
-		}
-		if !protocol.IsValidAPIToken(req.APIToken) {
-			return nil, "", errors.New("invalid API token format")
-		}
-	}
-	if req.AttachmentCheck != "" {
-		if req.APIToken == "" {
-			return nil, "", errors.New("X-Secrex-Attachment-Check header is only permitted with an API token")
-		}
-		if req.AttachmentCheck != NoAttachmentCheck && !crypto.IsValidToken32(req.AttachmentCheck) {
-			return nil, "", errors.New("invalid X-Secrex-Attachment-Check header value")
-		}
-	}
-
-	args := []string{
+func baseCurlArgs(connectTimeoutSec, maxTimeSec int) []string {
+	return []string{
 		"-q",
 		"-sS",
 		"--proto", "=https",
@@ -179,12 +143,69 @@ func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, st
 		"--tlsv1.2",
 		"--connect-timeout", strconv.Itoa(connectTimeoutSec),
 		"--max-time", strconv.Itoa(maxTimeSec),
-		"-X", "POST",
-		"-H", "Origin: " + origin,
-		"-H", "Content-Type: application/json",
+	}
+}
+
+func checkCredentials(req Request) error {
+	if req.RevokeVerifier != "" {
+		if req.Path != protocol.CreatePath {
+			return errors.New("X-Secrex-Revoke-Verifier header is only permitted on secret creation")
+		}
+		if !crypto.IsValidToken32(req.RevokeVerifier) {
+			return errors.New("invalid X-Secrex-Revoke-Verifier header value")
+		}
+	}
+	if req.APIToken != "" {
+		if req.Path != protocol.CreatePath && req.Path != protocol.PresetKeySaltPath && !strings.HasSuffix(req.Path, "/email") {
+			return errors.New("API token is only permitted for sending secrets")
+		}
+		if !protocol.IsValidAPIToken(req.APIToken) && !protocol.IsValidShortToken(req.APIToken) {
+			return errors.New("invalid API token format")
+		}
+	}
+	if req.KeyCheck != "" {
+		if req.Path != protocol.CreatePath || req.APIToken == "" {
+			return errors.New("X-Secrex-Key-Check header is only permitted on secret creation with an API token")
+		}
+		if !crypto.IsValidToken32(req.KeyCheck) {
+			return errors.New("invalid X-Secrex-Key-Check header value")
+		}
+	}
+	return nil
+}
+
+// BuildCurlArgs validates the request and constructs the exact hardened curl argv slice.
+// Besides those of baseCurlArgs, these security invariants are enforced here:
+//   - Only validated HTTPS origins (default https://secrex.scaletag.top) on port 443.
+//   - Request body is piped via stdin (--data-binary @-), never placed in argv.
+//   - An API token is never placed in argv or the environment. It takes over stdin as a curl config
+//     (-K -), and the body moves to a private temporary file. Such a body holds only encrypted content
+//     or, for email, the recipient address. This is preferred over a header file because older curl
+//     versions only warn when "-H @file" cannot be read and would then silently send the request
+//     without the token.
+//   - The check value of a preset key goes the same way as the token and is refused without one.
+//   - Origin header matches the validated origin; Content-Type and Accept are application/json.
+func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, error) {
+	origin, endpointURL, err := protocol.BuildEndpointURL(req.Origin, req.Path)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCredentials(req); err != nil {
+		return nil, err
+	}
+
+	args := baseCurlArgs(connectTimeoutSec, maxTimeSec)
+	if req.Body != nil {
+		args = append(args, "-X", "POST")
+	}
+	args = append(args, "-H", "Origin: "+origin)
+	if req.Body != nil {
+		args = append(args, "-H", "Content-Type: application/json")
+	}
+	args = append(args,
 		"-H", "Accept: application/json",
 		"-H", "Cache-Control: no-store",
-	}
+	)
 	if req.RevokeVerifier != "" {
 		args = append(args, "-H", "X-Secrex-Revoke-Verifier: "+req.RevokeVerifier)
 	}
@@ -193,13 +214,46 @@ func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, st
 		args = append(args, "-K", "-")
 		bodySource = "@" + bodyFileName
 	}
-	args = append(args,
-		"--data-binary", bodySource,
-		"-w", "\n%{http_code}",
+	if req.Body != nil {
+		args = append(args, "--data-binary", bodySource)
+	}
+	return append(args, "-w", statusTrailer, "--", endpointURL), nil
+}
+
+// buildIdentityArgs is BuildCurlArgs for an IdentityRequest. The token goes through stdin as a curl config.
+func buildIdentityArgs(req IdentityRequest, connectTimeoutSec, maxTimeSec int) ([]string, error) {
+	u, err := url.Parse(req.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return nil, errors.New("the address for GitHub Actions identity tokens must be an https URL")
+	}
+	if !isBearerToken(req.Token) {
+		return nil, errors.New("the GitHub Actions request token has an invalid format")
+	}
+	return append(baseCurlArgs(connectTimeoutSec, maxTimeSec),
+		"--globoff", // the URL is used as it is
+		"-H", "Accept: application/json",
+		"-K", "-",
+		"-w", statusTrailer,
 		"--",
-		endpointURL,
-	)
-	return args, endpointURL, nil
+		u.String(),
+	), nil
+}
+
+// isBearerToken reports whether token has only the characters of RFC 6750, none of which is special in a
+// curl config.
+func isBearerToken(token string) bool {
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlnum && strings.IndexByte("-._~+/=", c) < 0 {
+			return false
+		}
+	}
+	return token != ""
+}
+
+func headerConfig(name, value string) string {
+	return "header = \"" + name + ": " + value + "\"\n"
 }
 
 // ParseCurlResponse splits the body and trailing HTTP status code produced by curl -w "\n%{http_code}".
@@ -266,7 +320,7 @@ func summarizeCurlExit(code int) string {
 	case 6:
 		return "DNS resolution failed"
 	case 7:
-		return "failed to connect to Secrex server"
+		return "failed to connect to the server"
 	case 28:
 		return "request timed out"
 	case 35:
@@ -311,28 +365,20 @@ func failedBeforeSending(code int) bool {
 	return false
 }
 
-// Do invokes curl directly (without a shell). The JSON request body is piped via stdin, or read
-// from a private temporary file when stdin carries an API token (see BuildCurlArgs).
+// Do sends the request. The JSON request body is piped via stdin, or read from a private temporary file
+// when stdin carries an API token (see BuildCurlArgs).
 func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
-	binary := t.Binary
-	if binary == "" {
-		binary = "curl"
-	}
-	connectSec := durationSeconds(t.ConnectTimeout, DefaultConnectTimeout)
-	maxSec := durationSeconds(t.MaxTime, DefaultMaxTime)
-	maxResp := t.MaxResponseBytes
-	if maxResp <= 0 {
-		maxResp = DefaultMaxResponseBytes
-	}
-
-	args, _, err := BuildCurlArgs(req, connectSec, maxSec)
+	connectSec, maxSec := t.timeouts()
+	args, err := BuildCurlArgs(req, connectSec, maxSec)
 	if err != nil {
 		return Response{}, &Error{Message: err.Error(), Err: err, NotSent: true}
 	}
+	if req.APIToken == "" {
+		return t.run(ctx, args, req.Body, "")
+	}
 
-	stdin := req.Body
 	workDir := ""
-	if req.APIToken != "" {
+	if req.Body != nil {
 		// Turn interrupts into cancellation so that the temporary body file is removed.
 		var stop context.CancelFunc
 		ctx, stop = notifyInterrupt(ctx)
@@ -344,13 +390,41 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 		}
 		defer cleanup()
 		workDir = dir
+	}
+	config := headerConfig("Authorization", "Bearer "+req.APIToken)
+	if req.KeyCheck != "" {
+		config += headerConfig("X-Secrex-Key-Check", req.KeyCheck)
+	}
+	stdin := []byte(config)
+	defer crypto.Wipe(stdin)
+	return t.run(ctx, args, stdin, workDir)
+}
 
-		config := "header = \"Authorization: Bearer " + req.APIToken + "\"\n"
-		if req.AttachmentCheck != "" {
-			config += "header = \"X-Secrex-Attachment-Check: " + req.AttachmentCheck + "\"\n"
-		}
-		stdin = []byte(config)
-		defer crypto.Wipe(stdin)
+// RequestIdentity sends the request. The token is passed via stdin.
+func (t *CurlTransport) RequestIdentity(ctx context.Context, req IdentityRequest) (Response, error) {
+	connectSec, maxSec := t.timeouts()
+	args, err := buildIdentityArgs(req, connectSec, maxSec)
+	if err != nil {
+		return Response{}, &Error{Message: err.Error(), Err: err, NotSent: true}
+	}
+	stdin := []byte(headerConfig("Authorization", "Bearer "+req.Token))
+	defer crypto.Wipe(stdin)
+	return t.run(ctx, args, stdin, "")
+}
+
+func (t *CurlTransport) timeouts() (connectSec, maxSec int) {
+	return durationSeconds(t.ConnectTimeout, DefaultConnectTimeout), durationSeconds(t.MaxTime, DefaultMaxTime)
+}
+
+// run invokes curl directly (without a shell), in workDir unless it is empty.
+func (t *CurlTransport) run(ctx context.Context, args []string, stdin []byte, workDir string) (Response, error) {
+	binary := t.Binary
+	if binary == "" {
+		binary = "curl"
+	}
+	maxResp := t.MaxResponseBytes
+	if maxResp <= 0 {
+		maxResp = DefaultMaxResponseBytes
 	}
 
 	cmd := exec.CommandContext(ctx, binary, args...)

@@ -15,6 +15,13 @@ const (
 	DefaultHost = "secrex.scaletag.top"
 	// DefaultOrigin is the default Secrex HTTPS origin.
 	DefaultOrigin = "https://secrex.scaletag.top"
+
+	// CreatePath creates a secret.
+	CreatePath = "/api/secrex/"
+	// PresetKeySaltPath returns the salt for the preset keys of an account (closed-source server only).
+	PresetKeySaltPath = "/api/secrex/preset-keys/salt"
+	// OIDCPath exchanges a GitHub Actions identity token for a short-lived token (closed-source server only).
+	OIDCPath = "/api/auth/github-oidc"
 )
 
 var (
@@ -155,7 +162,8 @@ func ValidateOrigin(raw string) (string, error) {
 }
 
 func isValidAPIPath(path string) bool {
-	if path == "/api/secrex/" {
+	switch path {
+	case CreatePath, PresetKeySaltPath, OIDCPath:
 		return true
 	}
 	if !strings.HasPrefix(path, "/api/secrex/") {

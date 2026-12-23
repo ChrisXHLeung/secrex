@@ -9,7 +9,7 @@ This repository is open source ([MIT](LICENSE)) and has two parts:
 - **CLI** ([`cli/`](cli/)): the terminal command `secrex`, which encrypts, sends, and opens content.
 - **Server** ([`server/`](server/)): a basic relay for encrypted content that you can run yourself. It has no user registration, no web pages, and no admin interface.
 
-`secrex.scaletag.top` runs a different, **closed-source server**. Its code is not in this repository. It relays content in the same way and adds accounts, API tokens, a web page with your sent secrets, and email sending.
+`secrex.scaletag.top` runs a different, **closed-source server**. Its code is not in this repository. It relays content in the same way and adds accounts, API tokens, a web page with your sent secrets, email sending, preset keys, and GitHub Actions OIDC.
 
 | Feature | Open-source server (this repository) | Closed-source server (secrex.scaletag.top) |
 | --- | --- | --- |
@@ -18,6 +18,8 @@ This repository is open source ([MIT](LICENSE)) and has two parts:
 | API tokens | No | Yes |
 | See your sent secrets on a web page | No | Yes |
 | Email the recipient | No | Yes |
+| Preset keys, to use the same key again | No | Yes |
+| GitHub Actions without a stored token (OIDC) | No | Yes |
 
 **The same CLI works with both servers**, and it is fully compatible with every feature of the closed-source server. It connects to `secrex.scaletag.top` by default. To use a server you run yourself, add `--host` and its domain name to the command.
 
@@ -57,26 +59,7 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 
 ### Use in CI
 
-These GitHub Actions steps, for an `ubuntu-latest` runner, email a secret. First add these to the secrets of your GitHub repository:
-
-- `SECREX_TOKEN`: an [API token](#register) of the closed-source server.
-- `SECREX_ATTACHMENT_PASSWORD`: a long random password for the email attachment, for example from `openssl rand -base64 24`. **Agree on it with the recipient beforehand by phone or chat, never by email.**
-- `MESSAGE`: the text.
-
-```yaml
-- name: Install Secrex
-  run: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
-- name: Send the secret
-  env:
-    SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
-    SECREX_ATTACHMENT_PASSWORD: ${{ secrets.SECREX_ATTACHMENT_PASSWORD }}
-    MESSAGE: ${{ secrets.MESSAGE }}
-  run: |
-    umask 077
-    secrex send --message "$MESSAGE" --email-to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
-```
-
-The recipient opens the attachment with the password you agreed on, so you do not have to pass on anything from the job. `secrex.json` has the link, the password, and the revoke code of the secret, but not the attachment password. Never print this file to the log. [More about CI](docs/CLI_GUIDE.md#use-in-ci)
+Secrex also works in GitHub Actions and other CI systems. With the closed-source server, a GitHub Actions job needs no stored token. See [Use Secrex in CI](docs/CI.md).
 
 ## Open
 
@@ -86,15 +69,15 @@ The recipient installs Secrex and runs:
 secrex receive EXAMPLE-ID-NOT-REAL-0A
 ```
 
-They enter the password, which stays invisible, and see the text:
+They enter the password as the extraction key. It stays invisible. Then they see the text:
 
 ```text
-Password (input is hidden):
+Extraction key or password (input is hidden):
 Guest Wi-Fi password: example-only-1234
 Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
-**This works only once**, so copy the text before closing the terminal. A mistyped password does not use it up.
+**This works only once**, so copy the text before closing the terminal. A mistyped password does not use it up. Files and a title are saved in a new `secrex-` folder.
 
 ## Run the open-source server yourself
 
@@ -111,7 +94,7 @@ The open-source server has none of the features in this section. Only the sender
 
 ### Register
 
-Register only if you want Secrex to send the email, or want to see which secrets were read.
+Register only if you want Secrex to send the email, to use your own key, to send from GitHub Actions without a stored token, or to see which secrets were read.
 
 1. Open <https://secrex.scaletag.top>, choose **Create account**, enter your email address, and press **Send link**.
 2. Open the link in the email and press **Set your password**. Then sign in.
@@ -134,21 +117,24 @@ The output then has these extra lines:
 
 ```text
 Email:       sent to sam@example.com
-Attachment password: EXAM-P1E0-N0TR-EA10-0000-0000-0000-0000
-Give the attachment password to the recipient by phone or chat. Do not send it by email.
+Give the password to the recipient by phone or chat. Do not send it by email.
 ```
 
-**Give Sam the attachment password by phone or chat**, never by email. You can also [choose this password yourself](docs/CLI_GUIDE.md#choose-the-attachment-password).
+Sam gets an email with the ID and the two commands to install Secrex and open the secret. The email has no attachment and does not contain the password. **Give Sam the password by phone or chat**, never by email.
 
-Sam saves the attachment from the email without unpacking it, runs this in the same folder, and enters the attachment password:
+### Use your own key
+
+Instead of a new random password for every secret, you can use a **preset key** that the recipient already knows. Add it on the **Preset keys** page of the website, put it in a file, and run:
 
 ```sh
-secrex receive secrex-share.tar.gz.enc
+secrex send --key-file key.txt
 ```
+
+An account can have up to 5 preset keys. [More about preset keys](docs/CLI_GUIDE.md#use-a-preset-key)
 
 ### See your sent secrets
 
-Sign in at <https://secrex.scaletag.top> and open **Sent secrets**. The list shows whether each secret was read, but never its content. It has only the secrets you sent after saving a token.
+Sign in at <https://secrex.scaletag.top> and open **Sent secrets**. The list shows whether each secret was read, but never its content. It has only the secrets you sent with a token or from GitHub Actions with a rule.
 
 ## How it works
 
@@ -159,13 +145,11 @@ flowchart LR
     A -.->|password, by phone or chat| B
 ```
 
-This is the same with both servers. Your computer creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
-
-**Email attachments (closed-source server only):** an email contains the ID and password in an attachment that is encrypted with a second password, which is random unless you choose one. That is why you pass on the attachment password yourself.
+This is the same with both servers. Your computer creates a random password, or uses your preset key, and encrypts the content with it. The server stores only the encrypted content and never receives the password or key. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
 
 ## More
 
-- [Send files](docs/CLI_GUIDE.md#send-files) · [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret) · [All options](docs/CLI_GUIDE.md)
+- [Send files](docs/CLI_GUIDE.md#send-files) · [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret) · [Use in CI](docs/CI.md) · [All options](docs/CLI_GUIDE.md)
 - [Common problems](docs/TROUBLESHOOTING.md) · [Security and privacy](docs/SECURITY_MODEL.md)
 - [Run the open-source server](docs/SELF_HOSTING.md) · [Development](docs/DEVELOPMENT.md) · [CLI reference for scripts](cli/README.md)
 

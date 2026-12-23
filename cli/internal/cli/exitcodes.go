@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 
-	"github.com/ChrisXHLeung/secrex/cli/internal/attachment"
 	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
@@ -67,15 +66,11 @@ func ClassifyError(err error) int {
 	}
 
 	var serverErr *client.ServerError
-	if errors.As(err, &serverErr) {
+	if errors.As(err, &serverErr) || errors.Is(err, client.ErrNoPresetKeys) {
 		return ExitServer
 	}
 
 	if errors.Is(err, crypto.ErrAuthFailed) ||
-		errors.Is(err, attachment.ErrInvalid) ||
-		errors.Is(err, attachment.ErrUnsupported) ||
-		errors.Is(err, attachment.ErrDecrypt) ||
-		errors.Is(err, attachment.ErrContent) ||
 		errors.Is(err, crypto.ErrInvalidBundle) ||
 		errors.Is(err, crypto.ErrInvalidEncoding) {
 		return ExitCrypto

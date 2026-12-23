@@ -3,20 +3,48 @@ package protocol
 import "strings"
 
 const (
-	apiTokenPrefix    = "sxt_"
-	apiTokenBodyChars = 43
+	apiTokenPrefix   = "sxt_"
+	shortTokenPrefix = "sxs_"
+	tokenBodyChars   = 43
+
+	oidcRulePrefix   = "sxg_"
+	maxOIDCRuleChars = 128
 )
 
-// IsValidAPIToken reports whether token matches ^sxt_[A-Za-z0-9_-]{43}$.
-func IsValidAPIToken(token string) bool {
-	body, ok := strings.CutPrefix(token, apiTokenPrefix)
-	if !ok || len(body) != apiTokenBodyChars {
+func isToken(token, prefix string) bool {
+	body, ok := strings.CutPrefix(token, prefix)
+	if !ok || len(body) != tokenBodyChars {
 		return false
 	}
 	for i := 0; i < len(body); i++ {
 		c := body[i]
 		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 		if !isAlnum && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// IsValidAPIToken reports whether token matches ^sxt_[A-Za-z0-9_-]{43}$.
+func IsValidAPIToken(token string) bool {
+	return isToken(token, apiTokenPrefix)
+}
+
+// IsValidShortToken reports whether token matches ^sxs_[A-Za-z0-9_-]{43}$, the form of the short-lived
+// tokens issued for GitHub Actions.
+func IsValidShortToken(token string) bool {
+	return isToken(token, shortTokenPrefix)
+}
+
+// IsValidOIDCRule reports whether rule has the form of a GitHub Actions rule ID, sxg_ and hexadecimal digits.
+func IsValidOIDCRule(rule string) bool {
+	body, ok := strings.CutPrefix(rule, oidcRulePrefix)
+	if !ok || body == "" || len(rule) > maxOIDCRuleChars {
+		return false
+	}
+	for i := 0; i < len(body); i++ {
+		if c := body[i]; !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') {
 			return false
 		}
 	}

@@ -9,7 +9,7 @@
 - **CLI**（[`cli/`](cli/)）：在终端里使用的命令 `secrex`，用来加密、发送和打开内容。
 - **Server**（[`server/`](server/)）：只做最基础的加密内容中转，可以部署在你自己的服务器上。它不能注册用户，也没有网页或管理界面。
 
-`secrex.scaletag.top` 运行的是另一套**闭源 Server**，它的代码不在本仓库。它做同样的中转，另外增加了账户、API token、发送记录网页和邮件发送。
+`secrex.scaletag.top` 运行的是另一套**闭源 Server**，它的代码不在本仓库。它做同样的中转，另外增加了账户、API token、发送记录网页、邮件发送、预设 key 和 GitHub Actions OIDC。
 
 | 功能 | 开源 Server（本仓库） | 闭源 Server（secrex.scaletag.top） |
 | --- | --- | --- |
@@ -18,6 +18,8 @@
 | API token | 没有 | 有 |
 | 在网页上查看发送记录 | 没有 | 有 |
 | 发邮件给收件人 | 没有 | 有 |
+| 预设 key，可以重复使用同一个 key | 没有 | 有 |
+| 在 GitHub Actions 里不用存 token（OIDC） | 没有 | 有 |
 
 **两种 Server 用的是同一个 CLI**，它完全兼容闭源 Server 的全部功能。CLI 默认连接 `secrex.scaletag.top`；要连接自己部署的 Server，就在命令里加上 `--host` 和它的域名。
 
@@ -57,26 +59,7 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 
 ### 在 CI 里使用
 
-下面的 GitHub Actions 步骤在 `ubuntu-latest` runner 上用邮件发送一封密信。请先在 GitHub 仓库的 secrets 里添加：
-
-- `SECREX_TOKEN`：闭源 Server 的 [API token](#注册)。
-- `SECREX_ATTACHMENT_PASSWORD`：邮件附件的密码，要用长的随机密码，例如用 `openssl rand -base64 24` 生成。**请事先打电话或用聊天软件与收件人约定好，不要用邮件。**
-- `MESSAGE`：要发送的文字。
-
-```yaml
-- name: Install Secrex
-  run: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
-- name: Send the secret
-  env:
-    SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
-    SECREX_ATTACHMENT_PASSWORD: ${{ secrets.SECREX_ATTACHMENT_PASSWORD }}
-    MESSAGE: ${{ secrets.MESSAGE }}
-  run: |
-    umask 077
-    secrex send --message "$MESSAGE" --email-to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
-```
-
-收件人用事先约定的密码打开附件，所以你不用再从 job 里转交任何东西。`secrex.json` 里有密信的链接、密码和撤回码，但没有附件密码。不要把这个文件打印到日志。[CI 的更多说明](docs/CLI_GUIDE.zh-CN.md#在-ci-里使用)
+Secrex 也可以在 GitHub Actions 和其他 CI 系统里使用。用闭源 Server 时，GitHub Actions 的 job 不需要存 token。见[在 CI 里使用 Secrex](docs/CI.zh-CN.md)。
 
 ## 打开
 
@@ -86,15 +69,15 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 secrex receive EXAMPLE-ID-NOT-REAL-0A
 ```
 
-输入密码（屏幕上不会显示），就能看到内容：
+把密码作为提取 key（extraction key）输入，屏幕上不会显示。然后就能看到内容：
 
 ```text
-Password (input is hidden):
+Extraction key or password (input is hidden):
 Guest Wi-Fi password: example-only-1234
 Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
-**只能打开一次**，关闭终端之前请先把文字复制出来。密码输错不会用掉这次机会。
+**只能打开一次**，关闭终端之前请先把文字复制出来。密码输错不会用掉这次机会。文件和标题会存进新建的 `secrex-` 开头的文件夹。
 
 ## 自己部署开源 Server
 
@@ -111,7 +94,7 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 
 ### 注册
 
-想让 Secrex 发邮件，或者想知道密信（你发送的内容）有没有被读过，才要注册。
+想让 Secrex 发邮件、使用自己的 key、在 GitHub Actions 里不存 token 就能发送，或者想知道密信（你发送的内容）有没有被读过，才要注册。
 
 1. 打开 <https://secrex.scaletag.top>，点**注册**，填写邮箱，点**发送链接**。
 2. 打开邮件里的链接，输入密码，点**设置密码**，然后登录。
@@ -134,21 +117,24 @@ secrex send --email-to sam@example.com
 
 ```text
 Email:       sent to sam@example.com
-Attachment password: EXAM-P1E0-N0TR-EA10-0000-0000-0000-0000
-Give the attachment password to the recipient by phone or chat. Do not send it by email.
+Give the password to the recipient by phone or chat. Do not send it by email.
 ```
 
-**打电话或用聊天软件把附件密码（`Attachment password`）告诉对方**，千万不要用邮件发。这个密码也可以[由你自己指定](docs/CLI_GUIDE.zh-CN.md#自己指定附件密码)。
+收件人会收到一封英文邮件，里面有 ID，以及安装 Secrex 和打开密信的两条命令。邮件没有附件，也不含密码。**请打电话或用聊天软件把密码告诉对方**，千万不要用邮件发。
 
-收件人从邮件里保存附件（不要解压），在附件所在的文件夹里运行下面的命令，再输入附件密码：
+### 使用自己的 key
+
+除了每次随机生成新密码，你也可以使用收件人已经知道的**预设 key**。先在网站的 **Preset keys** 页面（英文）添加它，再把它存进文件，然后运行：
 
 ```sh
-secrex receive secrex-share.tar.gz.enc
+secrex send --key-file key.txt
 ```
+
+每个账户最多 5 个预设 key。[预设 key 的更多说明](docs/CLI_GUIDE.zh-CN.md#使用预设-key)
 
 ### 查看发送记录
 
-登录 <https://secrex.scaletag.top>，打开**发送记录**，可以看到密信有没有被读过，但看不到内容。只有保存 token 之后发送的密信才会出现在这里。
+登录 <https://secrex.scaletag.top>，打开**发送记录**，可以看到密信有没有被读过，但看不到内容。只有用 token 或 GitHub Actions 规则发送的密信才会出现在这里。
 
 ## 原理
 
@@ -159,13 +145,11 @@ flowchart LR
     A -.->|用电话或聊天告知密码| B
 ```
 
-两种 Server 的原理相同。你的电脑会生成一个随机密码，用它加密内容。Server 只保存加密后的内容，从来收不到密码。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
-
-**邮件附件（只适用于闭源 Server）：** 发邮件时，ID 和密码放在附件里，附件用另一个密码加密，这个密码默认随机生成，也可以由你指定。所以附件密码要由你亲自告诉对方。
+两种 Server 的原理相同。你的电脑会生成一个随机密码，或者使用你的预设 key，用它加密内容。Server 只保存加密后的内容，从来收不到密码或 key。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
 
 ## 更多
 
-- [发送文件](docs/CLI_GUIDE.zh-CN.md#发送文件) · [撤回密信](docs/CLI_GUIDE.zh-CN.md#撤回密信) · [全部选项](docs/CLI_GUIDE.zh-CN.md)
+- [发送文件](docs/CLI_GUIDE.zh-CN.md#发送文件) · [撤回密信](docs/CLI_GUIDE.zh-CN.md#撤回密信) · [在 CI 里使用](docs/CI.zh-CN.md) · [全部选项](docs/CLI_GUIDE.zh-CN.md)
 - [常见问题](docs/TROUBLESHOOTING.zh-CN.md) · [安全与隐私](docs/SECURITY_MODEL.zh-CN.md)
 - [自己部署开源 Server](docs/SELF_HOSTING.zh-CN.md) · [开发文档](docs/DEVELOPMENT.zh-CN.md) · [供脚本使用的 CLI 参考（英文）](cli/README.md)
 

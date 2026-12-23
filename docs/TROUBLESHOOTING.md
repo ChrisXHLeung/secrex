@@ -2,7 +2,7 @@
 
 [中文](TROUBLESHOOTING.zh-CN.md) · [Back to the README](../README.md)
 
-Find the message you see, or part of it, and follow the advice next to it. API tokens and email exist only on the closed-source server (`secrex.scaletag.top`), not on the open-source server that you run yourself.
+Find the message you see, or part of it, and follow the advice next to it. API tokens, preset keys, GitHub Actions OIDC, and email exist only on the closed-source server (`secrex.scaletag.top`), not on the open-source server that you run yourself.
 
 ## Installing
 
@@ -32,27 +32,42 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | `the saved API token is invalid or has been revoked` | Nothing was sent. Run `secrex token set` with a valid token, or `secrex token delete` to send as a guest. |
 | `the API token in SECREX_TOKEN is invalid or has been revoked` | Nothing was sent. Set `SECREX_TOKEN` to a valid token. |
 | `invalid API token format in SECREX_TOKEN` | Nothing was sent. Copy the whole token into the variable; it starts with `sxt_`. |
-| `SECREX_TOKEN was not used` | The variable belongs to another server than the one you send to. See [Use in CI](CLI_GUIDE.md#use-in-ci). |
+| `SECREX_TOKEN was not used` | The variable belongs to another server than the one you send to. See [Use Secrex in CI](CI.md#with-an-api-token). |
 | `the text given with --message is empty` | Nothing was sent. In CI, check that the variable with the text is set. |
 | `send does not accept positional arguments` | Nothing was sent. Put the text after `--message` in quotes. |
 | `the token file is corrupted` | Run `secrex token set` again, or `secrex token delete` to send as a guest. |
 | `Too many secrets are being created. Try again shortly.` | Wait a minute and send again. |
 | `Secrex is currently at capacity.` | The server is full for now. Try again later. |
 
+## Preset keys and GitHub Actions
+
+Only the closed-source server (`secrex.scaletag.top`) has these. In all of these cases, no secret was created.
+
+| What you see | What to do |
+| --- | --- |
+| `--key is not accepted` | Use `--key-file` or `SECREX_KEY`, or type the key when asked. If you typed a real key after `--key`, it is now in the history of your terminal, so replace it. |
+| `is a preset key, which requires an API token` | Save a token with `secrex token set`, or unset `SECREX_KEY` to send with a new random password. |
+| `cannot be a preset key` | The message says why. See the [rules](CLI_GUIDE.md#use-a-preset-key). If a key in a file has only allowed characters, save the file as UTF-8 without BOM. |
+| `the key in SECREX_KEY is empty` | In CI, check that the secret with the key exists. To use a random password, do not set the variable at all. |
+| `is not one of the preset keys of your account` | Check the key, or add it on the **Preset keys** page of the website. |
+| `your account has no preset keys` | Add the key on the **Preset keys** page of the website first. |
+| `this server does not support preset keys` | You are using an open-source server. Send without a key of your own. |
+| `too many attempts with a key` | Check the key, wait a while, and send again. |
+| `works only in a GitHub Actions job` | Add `permissions: id-token: write` to the job. Jobs for pull requests from forks usually cannot get it. |
+| `cannot be used together` with `SECREX_TOKEN` | Use either the OIDC rule or the token. |
+| `the server did not accept this job for the OIDC rule` | Compare the rule on the **GitHub Actions** page of the website with the job: rule ID, repository, and branch, tag, or environment. If the rule has an environment, the job needs `environment:` too. |
+| `too many failed GitHub Actions sign-ins` | Correct the rule or the job, wait a while, and run it again. |
+
 ## Sending by email
 
-Only the closed-source server (`secrex.scaletag.top`) can send email. In the first four cases, nothing was sent. In the others, the secret was created, and except in the fifth, its link and password are shown.
+Only the closed-source server (`secrex.scaletag.top`) can send email. In the first case, nothing was sent. In the others, the secret was created, and except in the second, its details are shown.
 
 | What you see | What to do |
 | --- | --- |
 | `--email-to requires an API token` | Nothing was sent. Save a token with `secrex token set` first. In CI, check that `SECREX_TOKEN` is set and not empty, and for a host other than `secrex.scaletag.top` also `SECREX_TOKEN_HOST`. |
-| `the attachment password in SECREX_ATTACHMENT_PASSWORD cannot be used` or `the attachment password from --attachment-password-file cannot be used` | The message says why. See the [rules](CLI_GUIDE.md#choose-the-attachment-password). If a password in a file has only allowed characters, save the file as UTF-8 without BOM. |
-| `an attachment password was set on the website for` | You must use the attachment password that was set for this token. Provide it with `SECREX_ATTACHMENT_PASSWORD` or `--attachment-password-file`. |
-| `is not the one set for` with `no secret was created` | Use the attachment password that was set for this token. If you no longer have it, create a new token and revoke the old one. |
-| `the JSON output could not be written` | The secret was created, but its link and password are lost unless you saved them in files. Free some disk space or choose another place for the output. The message says whether the email was sent. If the attachment password was random, it is lost too and nobody can open that email, so send the secret again. If you chose the password, the recipient can open the email. |
+| `the JSON output could not be written` | The secret was created, but the values in the output are lost unless you saved them in files. Free some disk space or choose another place for the output. The message says whether the email was sent. If the password was random, it is lost too and nobody can open that secret, so send it again. With a preset key, the recipient can open it. |
 | `this server does not support sending email` | You are using an open-source server, which cannot send email. Give the link and password to the recipient yourself, in two different ways. |
 | `the email was not sent` | Give the link and password to the recipient yourself, in two different ways. |
-| `the email was not sent` with `attachment password` | The password was set for the token just now. Give the link and password to the recipient yourself, and use the attachment password of the token next time. |
 | `the email limit has been reached` | The email was not sent. An account can send 10 emails in 24 hours. Give the link and password to the recipient yourself. |
 | `could not be confirmed whether the email was sent` | The email may already be on its way. Ask the recipient before sending again. |
 
@@ -61,21 +76,16 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In the fir
 | What you see | What to do |
 | --- | --- |
 | The share link shows an error in a browser | This is normal. Use `secrex receive`. |
-| `This secret is unavailable or the share password is incorrect.` | Check that you copied the whole ID or link and the whole password. If the secret is on another server, add `--host`. If everything is right, the secret has expired, was cancelled, or has already been opened. Ask the sender for a new one. If it had not expired and neither of you opened or cancelled it, treat the content as leaked. |
-| `Either the ID or password is wrong, or the secret is no longer available` | The same as above. You can type the password again; a wrong one does not use up the secret. |
-| `the argument is not a complete secret ID or share link, and there is no file with that name` | Copy the ID or link again; an ID has 22 characters. For an email attachment, go to the folder that contains it. Nothing was opened. |
-| `a link with a password (the part from # on) is not accepted as an argument` | Leave out the `#` and what follows, and type the password when asked. |
-| `invalid share password format` or `This is not a complete password` | The password is incomplete or has extra characters. Copy it again. It is 43 characters long. |
+| `This secret is unavailable or the share password is incorrect.` | Check that you copied the whole ID or link and the whole password or key. Upper and lower case, spaces, and hyphens matter. Both of you need an up-to-date version of Secrex; run the install command again. If the secret is on another server, add `--host`. If everything is right, the secret has expired, was cancelled, or has already been opened. Ask the sender for a new one. If it had not expired and neither of you opened or cancelled it, treat the content as leaked. |
+| `Either the ID or key is wrong, or the secret is no longer available` | The same as above. You can type the key again; a wrong one does not use up the secret. |
+| `the argument is not a complete secret ID or share link` | Copy the ID or link again; an ID has 22 characters. Nothing was opened. If you have an email with the attachment `secrex-share.tar.gz.enc` from an older version, it can no longer be opened. Ask the sender to send it again. |
+| `a link with a password (the part from # on) is not accepted as an argument` | Leave out the `#` and what follows, and type it when asked. |
+| `The key came from SECREX_KEY` | This environment variable is set on your computer, so Secrex did not ask for the key. Correct it, or run `unset SECREX_KEY` and try again. |
 | `invalid Secrex share link` | The link is incomplete or has extra characters. Copy it again. |
 | `specify at least one explicit output target` | Add `--stdout` to show the text, or another option from [Reading options](CLI_GUIDE.md#reading-options). The secret has not been opened. |
 | `cannot save files in the current folder` | The secret has not been opened. Go to a folder you can write to, such as `cd ~`, and run the command again. If files that you name in the command are elsewhere, write their full paths. |
 | `part of the secret could not be saved` | Act right away. See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved). |
 | `share URL host does not match default host`, `--host does not match the share URL host` | The secret is on another server. Add `--host` with that server's name, for example `--host secrex.example.com`. |
-| `the attachment password is wrong or the file is damaged` | Check the attachment password with the sender, or save the attachment from the email again. The secret has not been used up. |
-| `the password came from SECREX_ATTACHMENT_PASSWORD` | This environment variable is set on your computer, so Secrex did not ask for the password. Correct it, or run `unset SECREX_ATTACHMENT_PASSWORD` and try again. The secret has not been used up. |
-| `This cannot be the attachment password` or `invalid attachment password` | The password is incomplete or has extra characters. Copy it again; upper and lower case, spaces, and hyphens matter if the sender chose it. |
-| `the format of this attachment is not supported` | Run the install command again to update Secrex. If that does not help, ask the sender to send it again. The secret has not been used up. |
-| `this file is not a valid Secrex attachment` | Run the install command again to update Secrex; older versions do not know attachments with a password chosen by the sender. If that does not help, save `secrex-share.tar.gz.enc` from the email again, and do not unpack it. The secret has not been used up. |
 
 ## Cancelling
 
@@ -90,7 +100,8 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In the fir
 | `network transport error` | Check your internet connection and try again. If this happened while you were opening a secret, it may already be used up. Try once more; if Secrex then says that it is unavailable, ask the sender for a new one. |
 | `required curl binary was not found in PATH` | Install `curl`. |
 | `Secrex is busy. Try again shortly.` | Wait a moment and run the command again. |
-| `because stdin is not a terminal` | Secrex cannot ask for the password here, for example in a script. Use `--password-file` or `--attachment-password-file`. |
-| `cannot hide typed input in this terminal` | For a token, see [API token](CLI_GUIDE.md#api-token). For a password, save it in a file and add `--password-file` with the file name, or `--attachment-password-file` for an attachment password. |
+| `because stdin is not a terminal` | Secrex cannot ask for the password here, for example in a script. Use `--key-file` or `SECREX_KEY`. |
+| `SECREX_ATTACHMENT_PASSWORD is no longer used`, or `was removed, because emails have no attachment anymore` | Emails now contain only the ID. Remove the variable or option. See [Send by email](CLI_GUIDE.md#send-by-email). |
+| `cannot hide typed input in this terminal` | For a token, see [API token](CLI_GUIDE.md#api-token). For a password or key, save it in a file and add `--key-file` with the file name. |
 
 Scripts can tell errors apart by their [exit code](CLI_GUIDE.md#exit-codes).

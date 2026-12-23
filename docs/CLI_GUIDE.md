@@ -6,7 +6,7 @@ This page has the details that the [README](../README.md) leaves out. Run the co
 
 [Install](#install) · [Send](#send) · [Send files](#send-files) · [Send by email](#send-by-email) · [Open a secret](#open-a-secret) · [Cancel a secret](#cancel-a-secret) · [API token](#api-token) · [Exit codes](#exit-codes)
 
-The same CLI works with two servers: the **open-source server** in this repository, which you [run yourself](SELF_HOSTING.md), and the **closed-source server** at `secrex.scaletag.top`, which is the default. Accounts, API tokens, the website, and email sending exist only on the closed-source server. Everything else works with both. To use your own server, add `--host` with its name to every command.
+The same CLI works with two servers: the **open-source server** in this repository, which you [run yourself](SELF_HOSTING.md), and the **closed-source server** at `secrex.scaletag.top`, which is the default. Accounts, API tokens, preset keys, GitHub Actions OIDC, the website, and email sending exist only on the closed-source server. Everything else works with both. To use your own server, add `--host` with its name to every command.
 
 For a short list of every option, run `secrex send --help`, `secrex receive --help`, `secrex end --help`, `secrex revoke --help`, or `secrex token --help`.
 
@@ -51,6 +51,8 @@ What you send, text or files, is called a **secret** here. You can send in three
 | Without an account | Both | No | No | No |
 | With a saved [API token](#api-token) | Closed-source only | Yes | Yes | No |
 | [By email](#send-by-email), with a saved API token | Closed-source only | Yes | Yes | Yes |
+
+GitHub Actions can also send [without a stored token](CI.md#github-actions-without-a-stored-token).
 
 To type the text, run:
 
@@ -114,17 +116,56 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--attach report.pdf` | Sends a file. Repeat it for up to 3 files, each 1 MiB or smaller. |
 | `--title-file title.txt` | Adds a title, read from a file. At most 120 characters and 480 bytes. |
 | `--expires 1h` | How long the secret can wait to be opened: `15m`, `1h`, `1d`, or `7d` (the default). |
-| `--email-to name@example.com` | Emails the link and password in an encrypted attachment to one address. Works only with the closed-source server and needs an API token. |
-| `--attachment-password-file file.txt` | With `--email-to`: uses the attachment password in this file instead of a random one. See [Choose the attachment password](#choose-the-attachment-password). |
+| `--email-to name@example.com` | Emails the ID and instructions to one address, but not the password. Works only with the closed-source server and needs an API token or `--oidc-rule`. |
+| `--key-file key.txt` | Encrypts with the [preset key](#use-a-preset-key) in this file instead of a new random password. `-` reads it from stdin. Works only with the closed-source server. |
+| `--oidc-rule sxg_...` | Signs in with a GitHub Actions rule instead of an API token. See [Use Secrex in CI](CI.md). |
 | `--url-out link.txt` | Saves the share link in a new file instead of showing it. |
-| `--password-out pass.txt` | Saves the password in a new file instead of showing it. |
+| `--password-out pass.txt` | Saves the random password in a new file instead of showing it. Cannot be used with a preset key. |
 | `--revoke-out revoke.json` | Saves the revoke code in a new file instead of showing it. The file works with `secrex revoke --revoke-file`. |
 | `--json` | Prints the result as JSON, for scripts. |
 | `--host secrex.example.com` | Uses another server instead of `secrex.scaletag.top`. |
 
 The files for `--url-out`, `--password-out`, and `--revoke-out` must not exist yet. If one of them cannot be written, the command stops with an error although the secret was already created. Without `--email-to`, the values that were not saved are then lost, so send the content again.
 
-With `--json`, the output has `url`, `id`, `expiresAt` (milliseconds since 1970), `revocable`, `password`, and `revokeCode`. A password or revoke code that was saved in a file is left out. With `--email-to`, it also has `email` (`sent`, `failed`, or `unconfirmed`) and, unless the email failed, `attachmentPassword`. If you [chose the attachment password](#choose-the-attachment-password), it has `attachmentPasswordProvided: true` instead, and the password is not in the output.
+With `--json`, the output has `url`, `id`, `expiresAt` (milliseconds since 1970), `revocable`, `password`, and `revokeCode`. A password or revoke code that was saved in a file is left out. With a [preset key](#use-a-preset-key), there is `keyProvided: true` instead of `password`. With `--email-to`, there is also `email` (`sent`, `failed`, or `unconfirmed`).
+
+### Use a preset key
+
+**Only on the closed-source server (`secrex.scaletag.top`).** The open-source server has no preset keys.
+
+Normally, Secrex creates a new random password for every secret. With a **preset key**, you agree on a key with the recipient once and use it again. The recipient enters it in the same way as a password.
+
+1. Sign in on <https://secrex.scaletag.top>, open **Preset keys**, and add a key. The website can create one for you. It is shown only once. An account can have up to 5, and you can delete them at any time.
+2. Give the key to the recipient by phone or chat, never by email.
+3. Save an [API token](#api-token) on your computer, if you have not done so.
+4. Put the key in a file and send:
+
+   ```sh
+   secrex send --key-file key.txt
+   ```
+
+Instead of a file, you can use the environment variable `SECREX_KEY`, for example [in CI](CI.md). `--key-file` is used before it. With `--key-file -`, Secrex reads the key from stdin; in a terminal, it asks for it and hides what you type. The text cannot come from stdin at the same time.
+
+The key is never accepted in the command itself, and `--key` is an error. In a file, one line break at the end is removed; everything else counts, including upper and lower case and spaces. Secrex never shows the key. It only prints:
+
+```text
+Key: the one you provided
+```
+
+A preset key must:
+
+- have 16 to 256 characters,
+- have only English letters, digits, spaces, and the symbols on a US keyboard,
+- not start or end with a space, and
+- not only repeat the same 1 to 8 characters.
+
+You do not say which of your keys it is; the server finds it by itself. If it is none of them, or if you are not signed in with a token, nothing is sent. Secrex does not use a random password instead.
+
+**Your secrets are only as safe as this key.** The key itself never leaves your computer, but someone who has the server's data can try to guess it on their own computer, as often as they like:
+
+- Use a long random key, for example one created on the website or by `openssl rand -base64 24`.
+- Use a different key for each recipient. Anyone who knows a key and gets the ID can open a secret sent with it.
+- If a key may have leaked, delete it on the website and add a new one. Deleting it does not change secrets that were already sent; [cancel](#cancel-a-secret) those that nobody has opened.
 
 ### Text as an argument
 
@@ -142,27 +183,11 @@ some-command | secrex send --message-file -
 
 The terminal can also change the text before Secrex gets it. Git Bash turns an argument that starts with `/` into a Windows path, and Windows PowerShell 5.1 removes double quotes inside an argument. `--message-file -` avoids changes to arguments.
 
-Passwords, tokens, and revoke codes are never accepted as arguments.
+Passwords, keys, tokens, and revoke codes are never accepted as arguments.
 
 ## Use in CI
 
-The [example in the README](../README.md#use-in-ci) installs Secrex and emails a secret from GitHub Actions. This is how it works, also for other CI systems:
-
-- **Text**: take it from a secret of the CI system through an environment variable, and write `"$MESSAGE"` with the quotes. Do not write `${{ secrets.MESSAGE }}` inside `run`: GitHub would paste the text into the script, where the shell can run parts of it.
-- **Token**: `secrex send` uses the environment variable `SECREX_TOKEN` before a [saved token](#api-token). An empty variable counts as not set, and spaces and line breaks around the token are ignored. A token in the wrong format is an error; Secrex then uses neither the saved token nor a guest. Other commands ignore the variable, and `secrex token status` shows only the saved token.
-- **Host**: `SECREX_TOKEN` belongs to `secrex.scaletag.top`. If yours is for another host, set `SECREX_TOKEN_HOST` to that host, in the same form as for `--host`. When you send to any other host, the token is not used and Secrex prints a note. It then uses the token saved for that host, or sends as a guest.
-- **Attachment password**: `SECREX_ATTACHMENT_PASSWORD` holds the password that you agreed on with the recipient. See [Choose the attachment password](#choose-the-attachment-password). An empty variable counts as not set; the password is then random. Without `--email-to`, `secrex send` ignores the variable.
-- **Finding the command**: on GitHub's Ubuntu runners, `~/.local/bin` is already on the `PATH`, so `secrex` works at once, even in the same step. If another runner does not find it, add this line to the install step. It takes effect from the next step on:
-
-  ```sh
-  echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-  ```
-
-**What the log shows.** Without `--json` and a file, the output with the password, the revoke code, and a random attachment password goes to the log. An attachment password that you chose is never shown. In the example, it goes to a file that only the runner's user can read, because of `umask 077`. Errors still go to the log. They do not contain these values. If the file cannot be written, for example because the disk is full, the secret exists but these values are lost. With `--email-to`, the error says so, whether the email was sent, and whether you need to send the secret again. With an attachment password that you chose, the recipient can still open an email from that run; with a random one, nobody can.
-
-**If the email fails**, the step fails with exit code `7`, but the secret exists and the file has its link, password, and revoke code. If `email` in the file is `unconfirmed`, ask the recipient before you send again.
-
-**The file** has the link and password of the secret, so do not print it or upload it as an artifact. In the example, it does not have the attachment password, because the recipient already knows it. Without `SECREX_ATTACHMENT_PASSWORD`, the password is random and only in this file, as `attachmentPassword`. That is hard to use in CI: on GitHub's own runners, the file is gone when the job ends, and the recipient cannot open the attachment without the password.
+See [Use Secrex in CI](CI.md) for GitHub Actions with and without a stored token, and for other CI systems.
 
 ## Send files
 
@@ -202,41 +227,10 @@ secrex send --email-to sam@example.com --attach report.pdf
 ```
 
 - [Register](../README.md#register) first. This needs an account on the closed-source server and an API token.
-- The recipient gets an email with the subject `You received an encrypted Secrex share` and the attachment `secrex-share.tar.gz.enc`. The email shows your account's email address.
-- A random attachment password is shown only once. Give it to the recipient by phone or chat, **never by email**.
-- The revoke code is not in the email. Keep it yourself.
+- The recipient gets an email in English with the subject `You received a Secrex secret`. It has the ID and the commands to install Secrex and open the secret. It has no attachment. The email shows your account's email address.
+- **The password is not in the email.** Give it to the recipient by phone or chat, **never by email**. With a [preset key](#use-a-preset-key), the recipient already knows what to enter.
+- The revoke code is not in the email either. Keep it yourself.
 - An account can send 10 emails in 24 hours. Emails that the mail service refuses or does not confirm also count.
-
-### Choose the attachment password
-
-Without your own choice, every email gets a new random attachment password. You can instead use one that you agreed on with the recipient by phone or chat, for example for CI. Put it in one of these places:
-
-- The environment variable `SECREX_ATTACHMENT_PASSWORD`.
-- A file: `--attachment-password-file file.txt`, or `-` for stdin. It is used before the variable. Only one option can read stdin, and the text cannot be typed then.
-
-The password cannot be written in the command itself. One line break at its end is removed; everything else counts, including upper and lower case, spaces, and hyphens. Secrex does not show it. It only prints:
-
-```text
-Attachment password: the one you provided
-If the recipient does not have it yet, pass it on by phone or chat. Do not send it by email.
-```
-
-Secrex refuses a password, without sending anything, unless it:
-
-- has 16 to 256 characters,
-- has only English letters, digits, spaces, and the symbols on a US keyboard,
-- does not start or end with a space, and
-- does not only repeat the same 1 to 8 characters.
-
-**The attachment is only as safe as this password.** Anyone who gets the attachment can try passwords on their own computer, as often as they like:
-
-- Use a long random password, for example one generated on the website or by `openssl rand -base64 24`.
-- Use a different password for each recipient.
-- If it may have leaked, change it.
-
-**Set it for an API token.** When you create a token on <https://secrex.scaletag.top>, you can also set an attachment password for it. Every email sent with that token must then use this password; otherwise nothing is sent. It cannot be changed: create a new token and revoke the old one. This prevents mistakes, but it is not proof: the server only compares a value that the CLI reports and cannot check which password the attachment really uses. The open-source server has none of this.
-
-The recipient needs a version of Secrex that knows this kind of attachment. If theirs says `this file is not a valid Secrex attachment`, they should run the install command again.
 
 ## Open a secret
 
@@ -244,15 +238,16 @@ The recipient runs one of these commands:
 
 | You have | Command |
 | --- | --- |
-| The email attachment (closed-source server only) | `secrex receive secrex-share.tar.gz.enc` |
-| The ID | `secrex receive EXAMPLE-ID-NOT-REAL-0A` |
+| The ID, for example from an email | `secrex receive EXAMPLE-ID-NOT-REAL-0A` |
 | The share link | `secrex receive https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A` |
 
-Secrex asks for the password, which stays invisible while you type or paste it. Then it shows the text and saves the title and files. For the attachment, first go to the folder where you saved it, for example with `cd ~/Downloads`. In WSL, Windows folders are under `/mnt/c/Users/`.
+Secrex asks for the extraction key. That is the password that the sender gave you, or the preset key that you agreed on. It stays invisible while you type or paste it.
+
+Then Secrex shows the text in the terminal. A title and files are saved in a new `secrex-` folder inside the folder you are in, and Secrex shows where. If there is neither, no folder is created.
 
 **A secret can be opened only once**, so use a stable connection and copy the text before you close the terminal. Secrex does not save it. If the connection breaks while you open it, the secret may already count as opened. If Secrex then says that it is unavailable, ask the sender for a new one.
 
-**If the password is wrong**, you can type it again, 3 times in total. A wrong password does not use up the secret. For an ID or link, the server gives the same answer for a wrong password and for a secret that is no longer available, so Secrex cannot tell you which it is.
+**If the key is wrong**, you can type it again, 3 times in total. A wrong key does not use up the secret. The server gives the same answer for a wrong key and for a secret that is no longer available, so Secrex cannot tell you which it is.
 
 **If the secret is on another server**, add `--host` with its name. An ID does not say which server it belongs to, so without `--host` Secrex always asks the closed-source server `secrex.scaletag.top`:
 
@@ -260,7 +255,7 @@ Secrex asks for the password, which stays invisible while you type or paste it. 
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-**How Secrex tells the three apart:** 22 characters that form a valid ID are an ID, even if they start with `-` or a file has that name; for such a file, write `./` in front. Anything with `://` in it is a link. Anything else is a file, which must exist. Leave out the password (`#` and what follows) from a link, because commands stay in the history of your terminal.
+Leave out the password (`#` and what follows) from a link, because commands stay in the history of your terminal.
 
 ### Reading options
 
@@ -269,13 +264,11 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 | Option | What it does |
 | --- | --- |
 | `--url-file url.txt` | Reads the share link from this file. |
-| `--password-file pass.txt` | Reads the password from this file instead of asking for it. Also works with an ID or link. |
-| `--attachment secrex-share.tar.gz.enc` | Opens an email attachment, like giving the file name alone. |
-| `--attachment-password-file file.txt` | Reads the attachment password from a file instead of asking for it. Without this option, Secrex uses the environment variable `SECREX_ATTACHMENT_PASSWORD` if it is set. Either is tried only once. |
+| `--key-file key.txt` | Reads the password or preset key from this file instead of asking for it. It is tried only once. Without this option, Secrex uses the environment variable `SECREX_KEY` if it is set. `--password-file` does the same. |
 | `--session-file session.json` | Continues a reading session that is still open. See [below](#read-again-within-5-minutes). |
 | `--host secrex.example.com` | Needed when the secret is on a server other than `secrex.scaletag.top`. |
 
-**Where the content goes.** If you give an ID, link, or file name as in the first table, the text is shown and you need none of these. With `--url-file` or `--attachment`, use at least one; otherwise the command stops before it opens the secret.
+**Where the content goes.** If you give an ID or link as in the first table, the text is shown and you need none of these. With `--url-file`, use at least one; otherwise the command stops before it opens the secret.
 
 | Option | What it does |
 | --- | --- |
@@ -331,7 +324,7 @@ This can happen when the disk is full, for example. Secrex saves the rest, lists
 
 ```text
 File "report.pdf": NOT SAVED: failed to write private output file
-error: part of the secret could not be saved, as listed above. It was not destroyed on the server. Until 2030-01-01T09:20:00Z you can receive it again: use the same link or attachment and password, add --session-file with the path /home/sam/secrex-1234567890/secrex-session.json, and choose output paths that do not exist yet
+error: part of the secret could not be saved, as listed above. It was not destroyed on the server. Until 2030-01-01T09:20:00Z you can receive it again: use the same ID or link and key, add --session-file with the path /home/sam/secrex-1234567890/secrex-session.json, and choose output paths that do not exist yet
 ```
 
 The recipient should act right away, because the time shown is at most 5 minutes after opening:
@@ -342,8 +335,6 @@ The recipient should act right away, because the time shown is at most 5 minutes
    ```sh
    secrex receive EXAMPLE-ID-NOT-REAL-0A --session-file "/home/sam/secrex-1234567890/secrex-session.json"
    ```
-
-   For an email attachment, write its file name instead of the ID. If you changed the folder, write the full path.
 
 If the message says that the reading session could not be saved either, the secret cannot be received again. Keep what was saved, and ask the sender to send the rest again.
 
@@ -380,7 +371,7 @@ secrex token delete   # delete it and send as a guest again
 ```
 
 - The token is sent only to the host it was saved for, and only when you send.
-- In CI, use the environment variable `SECREX_TOKEN` instead. See [Use in CI](#use-in-ci).
+- In CI, use the environment variable `SECREX_TOKEN` or GitHub Actions OIDC instead. See [Use Secrex in CI](CI.md).
 - The token is stored unencrypted [in your user folder](SECURITY_MODEL.md#your-api-token). If it may have leaked, press **Revoke** next to it on the **API tokens** page. `secrex token delete` alone does not stop it from working.
 - Secrex never needs your account password in the terminal. Do not enter it there.
 
@@ -452,8 +443,8 @@ When a command ends, it gives scripts a number that says what happened.
 | `0` | Success |
 | `2` | Wrong option, input format, link, or server name, or content that is too large |
 | `3` | Network or `curl` problem |
-| `4` | The server refused the request, for example because the secret is unavailable, the API token was rejected, the attachment password is not the one set for the token, or there are too many requests |
-| `5` | The content or the email attachment could not be decrypted |
+| `4` | The server refused the request, for example because the secret is unavailable, the API token or preset key was rejected, or there are too many requests |
+| `5` | The content could not be decrypted |
 | `6` | A file could not be read or written, or part of the received content could not be saved |
 | `7` | With `--email-to`: the secret was created, but the email was not sent or could not be confirmed, or a later step on this computer failed |
 

@@ -254,7 +254,7 @@ func (a *App) saveReceived(res client.ReceiveResult, t receiveTargets) (int, err
 		s.explainChanged(res, sessionPath != "")
 	}
 	if sessionPath != "" {
-		msg += fmt.Sprintf("It was not destroyed on the server. Until %s you can receive it again: use the same link or attachment and password, add --session-file with the path %s, and choose output paths that do not exist yet",
+		msg += fmt.Sprintf("It was not destroyed on the server. Until %s you can receive it again: use the same ID or link and key, add --session-file with the path %s, and choose output paths that do not exist yet",
 			formatExpiryISO(res.ExpiresAt), s.shown(sessionPath))
 	} else {
 		msg += "The reading session could not be saved either, so the secret cannot be received again. Keep what was saved, and ask the sender to send the rest again"

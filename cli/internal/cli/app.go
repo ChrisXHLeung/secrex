@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ChrisXHLeung/secrex/cli/internal/attachment"
 	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
@@ -91,9 +90,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	// Not every command uses these, but none may pass them on to a child process.
-	envToken := takeEnv(tokenEnv)
-	envPassword := takeEnv(attachmentPasswordEnv)
+	env := takeSecretEnv()
 
 	cmd := args[0]
 	rest := args[1:]
@@ -105,9 +102,9 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	case "help":
 		return a.runHelp(rest)
 	case "send":
-		return a.handleResult(a.runSend(ctx, rest, envToken, envPassword))
+		return a.handleResult(a.runSend(ctx, rest, env))
 	case "receive":
-		return a.handleResult(a.runReceive(ctx, rest, envPassword))
+		return a.handleResult(a.runReceive(ctx, rest, env))
 	case "end":
 		return a.handleResult(a.runEnd(ctx, rest))
 	case "revoke":
@@ -166,11 +163,13 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return flag.ErrHelp
 		}
-		return &Error{
-			Code:    ExitUsage,
-			Message: fmt.Sprintf("invalid flags for %s (run 'secrex %s --help' for usage)", subcmd, subcmd),
-			Err:     err,
-		}
+		message := fmt.Sprintf("invalid flags for %s (run 'secrex %s --help' for usage)", subcmd, subcmd)
+		fs.VisitAll(func(f *flag.Flag) {
+			if refused, ok := f.Value.(*refusedFlag); ok && refused.used {
+				message = refused.message
+			}
+		})
+		return &Error{Code: ExitUsage, Message: message, Err: err}
 	}
 	if fs.NArg() > 0 {
 		// Never echo the arguments: they may be a part of the secret.
@@ -227,7 +226,7 @@ func formatExpiryISO(unixMs int64) string {
 	return time.UnixMilli(unixMs).UTC().Format(time.RFC3339)
 }
 
-func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword string) error {
+func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
 	var messages stringListFlag
@@ -243,13 +242,18 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 	fs.Var(&attachFiles, "attach", "")
 	var emailFlags stringListFlag
 	fs.Var(&emailFlags, "email-to", "")
-	attachmentPasswordFile := fs.String("attachment-password-file", "", "")
+	keyFile := fs.String("key-file", "", "")
+	oidcRule := fs.String("oidc-rule", "", "")
+	refuseKeyFlag(fs)
 
 	if err := parseFlags(fs, args, "send"); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			a.printSendHelp(a.stdout())
 			return nil
 		}
+		return err
+	}
+	if err := env.checkRemoved(); err != nil {
 		return err
 	}
 
@@ -273,19 +277,15 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 			return &Error{Code: ExitUsage, Message: "secret text exceeds maximum allowed size (12,000 bytes)"}
 		}
 	}
-	// An empty path, for example from an unset variable, must not lead to a random password.
-	passwordFileGiven := false
-	fs.Visit(func(f *flag.Flag) {
-		passwordFileGiven = passwordFileGiven || f.Name == "attachment-password-file"
-	})
-	if passwordFileGiven && len(emailFlags) == 0 {
-		return &Error{Code: ExitUsage, Message: "--attachment-password-file requires --email-to; no secret was created"}
+	keys := keySource{file: *keyFile, fileGiven: flagGiven(fs, "key-file"), env: env.key, consequence: nothingCreated}
+	if keys.given() && *passwordOut != "" {
+		return &Error{Code: ExitUsage, Message: "--password-out is only for the random password and cannot be used together with " + keys.name() + nothingCreated}
 	}
 	// Without any content, a user at a terminal can type the text.
 	var typedInput *os.File
 	if len(messages) == 0 && *messageFile == "" && len(attachFiles) == 0 {
-		if *attachmentPasswordFile == "-" {
-			return &Error{Code: ExitUsage, Message: "--attachment-password-file - uses stdin, so the text cannot be typed; use --message-file <path>, --message, or --attach as well; no secret was created"}
+		if *keyFile == "-" {
+			return &Error{Code: ExitUsage, Message: keyFlag + " - uses stdin, so the text cannot come from there; use --message-file <path>, --message, or --attach as well" + nothingCreated}
 		}
 		if *titleFile != "-" {
 			typedInput = a.interactiveInput()
@@ -297,7 +297,7 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 	if len(attachFiles) > crypto.MaxFiles {
 		return &Error{Code: ExitUsage, Message: fmt.Sprintf("at most %d files may be attached", crypto.MaxFiles)}
 	}
-	if err := checkSingleStdin(*messageFile, *titleFile, *attachmentPasswordFile); err != nil {
+	if err := checkSingleStdin(*messageFile, *titleFile, *keyFile); err != nil {
 		return err
 	}
 	if err := validateDistinctOutputPaths(*urlOut, *passwordOut, *revokeOut); err != nil {
@@ -308,30 +308,32 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 		return err
 	}
 
-	// Resolve the token before reading any input. A broken token file must not fall back to guest.
-	token, err := a.resolveToken(origin, envToken)
+	// Resolve the credentials before reading any input. A broken token file must not fall back to guest.
+	var token sendToken
+	oidc, err := resolveOIDC(origin, *oidcRule, flagGiven(fs, "oidc-rule"), env)
 	if err != nil {
 		return err
 	}
-	if emailTo != "" && token.value == "" {
-		variables := tokenEnv
-		if origin != protocol.DefaultOrigin {
-			variables = fmt.Sprintf("%s together with %s=%s", tokenEnv, tokenHostEnv, hostOf(origin))
+	if oidc == nil {
+		if token, err = a.resolveToken(origin, env.token); err != nil {
+			return err
 		}
-		return &Error{
-			Code:    ExitUsage,
-			Message: fmt.Sprintf("--email-to requires an API token, but none is saved for %s; run 'secrex token set%s' first, or set %s", hostOf(origin), hostArg(origin), variables),
+	}
+	if oidc == nil && token.value == "" {
+		if emailTo != "" {
+			return needsAccountError("--email-to requires an API token", origin)
+		}
+		if keys.given() {
+			return needsAccountError(keys.name()+" is a preset key, which requires an API token", origin)
 		}
 	}
 
-	var attachmentPassword []byte
-	var chosen chosenPassword
-	if emailTo != "" {
-		attachmentPassword, chosen.source, err = a.readChosenPassword(*attachmentPasswordFile, passwordFileGiven, envPassword)
-		if err != nil {
+	var key []byte
+	if keys.given() {
+		if key, err = a.readPresetKey(keys); err != nil {
 			return err
 		}
-		defer crypto.Wipe(attachmentPassword)
+		defer crypto.Wipe(key)
 	}
 
 	var textBytes []byte
@@ -406,20 +408,21 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 	}
 
 	if emailTo != "" {
-		chosen.check = transport.NoAttachmentCheck
-		if attachmentPassword != nil {
-			// Slow, and done now so that a failure cannot leave a secret behind.
-			chosen.sealer, err = attachment.NewSealer(attachmentPassword)
-			if err != nil {
-				return &Error{Code: ExitCrypto, Message: fmt.Sprintf("failed to prepare the attachment: %v; no secret was created", err), Err: err}
-			}
-			defer chosen.sealer.Wipe()
-			chosen.check = attachment.PasswordCheck(attachmentPassword, token.value)
-		}
-
 		var stop context.CancelFunc
 		ctx, stop = catchTermination(ctx)
 		defer stop()
+	}
+
+	if oidc != nil {
+		if token, err = a.signInWithOIDC(ctx, *oidc); err != nil {
+			return err
+		}
+	}
+	keyCheck := ""
+	if key != nil {
+		if keyCheck, err = a.presetKeyCheck(ctx, origin, token, key); err != nil {
+			return err
+		}
 	}
 
 	res, err := a.client().Send(ctx, client.SendInput{
@@ -429,19 +432,18 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 		Files:            bundleFiles,
 		ExpiresInMinutes: lifetime,
 		APIToken:         token.value,
-		AttachmentCheck:  chosen.check,
+		Key:              key,
+		KeyCheck:         keyCheck,
 	})
 	if err != nil {
-		if emailTo != "" && client.IsPasswordMismatch(err) {
-			return passwordMismatchError(token, chosen, err)
+		if key != nil && client.IsPresetKeyMismatch(err) {
+			return presetKeyMismatchError(keys, err)
 		}
-		var serverErr *client.ServerError
-		if token.value != "" && errors.As(err, &serverErr) && serverErr.StatusCode == 401 {
-			return &Error{
-				Code:    ExitServer,
-				Message: fmt.Sprintf("server error (HTTP 401): %s is invalid or has been revoked, so no secret was created; %s", token.name, token.fix),
-				Err:     err,
-			}
+		if token.value != "" && isRejectedToken(err) {
+			return rejectedTokenError(token, err)
+		}
+		if client.IsPresetKeyLimit(err) {
+			return &Error{Code: ExitServer, Message: err.Error() + nothingCreated, Err: err}
 		}
 		return err
 	}
@@ -459,15 +461,17 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 			Revocable  bool   `json:"revocable"`
 			Password   string `json:"password,omitempty"`
 			RevokeCode string `json:"revokeCode,omitempty"`
-			// Present only with --email-to; a random attachment password only if the email may have been sent.
-			Email                      *client.EmailStatus `json:"email,omitempty"`
-			AttachmentPassword         *string             `json:"attachmentPassword,omitempty"`
-			AttachmentPasswordProvided bool                `json:"attachmentPasswordProvided,omitempty"`
+			// Present instead of the password if the sender provided the key.
+			KeyProvided bool `json:"keyProvided,omitempty"`
+			// Present only with --email-to.
+			Email *client.EmailStatus `json:"email,omitempty"`
 		}{
 			URL:       res.ShareURL,
 			ID:        res.ID,
 			ExpiresAt: res.ExpiresAt,
 			Revocable: res.Revocable,
+
+			KeyProvided: key != nil,
 		}
 		if !saved.password {
 			outObj.Password = res.Password
@@ -477,12 +481,8 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 		}
 		var outcome emailOutcome
 		if emailTo != "" {
-			outcome = a.emailShare(ctx, res, emailTo, token, chosen, saveErr)
+			outcome = a.emailShare(ctx, res, emailTo, token, saveErr)
 			outObj.Email = &outcome.status
-			outObj.AttachmentPasswordProvided = outcome.passwordProvided
-			if !outcome.passwordProvided && outcome.status != client.EmailFailed {
-				outObj.AttachmentPassword = &outcome.attachmentPassword
-			}
 		}
 		enc := json.NewEncoder(a.stdout())
 		enc.SetEscapeHTML(false)
@@ -491,7 +491,7 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 			if emailTo != "" {
 				// Elsewhere, stderr may be a log that others can read.
 				if !isTerminalWriter(a.stderr()) {
-					return lostOutputError(outcome, err)
+					return lostOutputError(outcome, key != nil || saved.password, err)
 				}
 				// Do not lose the only copy of the secret's link, password, and revoke code.
 				enc = json.NewEncoder(a.stderr())
@@ -510,9 +510,12 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 		fmt.Fprintf(a.stdout(), "Share URL:   %s\n", res.ShareURL)
 	}
 	fmt.Fprintf(a.stdout(), "Expires at:  %s\n", formatExpiryISO(res.ExpiresAt))
-	if saved.password {
+	switch {
+	case key != nil:
+		fmt.Fprintf(a.stdout(), "Key: the one you provided\n")
+	case saved.password:
 		fmt.Fprintf(a.stdout(), "Password:    saved to %s (0600)\n", *passwordOut)
-	} else {
+	default:
 		fmt.Fprintf(a.stdout(), "Password:    %s\n", res.Password)
 	}
 	if res.Revocable {
@@ -530,16 +533,17 @@ func (a *App) runSend(ctx context.Context, args []string, envToken, envPassword 
 		return nil
 	}
 	// The secret's details are already shown, so nothing that happens to the email can lose them.
-	outcome := a.emailShare(ctx, res, emailTo, token, chosen, saveErr)
-	a.printEmailOutcome(emailTo, outcome)
+	outcome := a.emailShare(ctx, res, emailTo, token, saveErr)
+	a.printEmailOutcome(emailTo, outcome, key != nil)
 	a.printHandover(res, saved, *passwordOut, outcome.status)
 	return outcome.err
 }
 
-func (a *App) runReceive(ctx context.Context, args []string, envPassword string) error {
+func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) error {
 	fs := flag.NewFlagSet("receive", flag.ContinueOnError)
 	urlFile := fs.String("url-file", "", "")
-	passwordFile := fs.String("password-file", "", "")
+	keyFile := fs.String("key-file", "", "")
+	fs.StringVar(keyFile, "password-file", "", "")
 	sessionFile := fs.String("session-file", "", "")
 	hostFlag := fs.String("host", "", "")
 	outFile := fs.String("out", "", "")
@@ -548,8 +552,8 @@ func (a *App) runReceive(ctx context.Context, args []string, envPassword string)
 	attachmentsDir := fs.String("attachments-dir", "", "")
 	sessionOut := fs.String("session-out", "", "")
 	endAfter := fs.Bool("end", false, "")
-	attachmentFile := fs.String("attachment", "", "")
-	attachmentPasswordFile := fs.String("attachment-password-file", "", "")
+	fs.Var(&refusedFlag{message: "--attachment" + removedAttachment + "use the ID in the email: secrex receive <ID>"}, "attachment", "")
+	refuseKeyFlag(fs)
 
 	flagArgs, positional := splitPositional(fs, args)
 	if err := parseFlags(fs, flagArgs, "receive"); err != nil {
@@ -560,28 +564,35 @@ func (a *App) runReceive(ctx context.Context, args []string, envPassword string)
 		return err
 	}
 
-	// target is nil unless the secret or attachment was given as an argument.
-	var target *receiveTarget
+	if err := env.checkRemoved(); err != nil {
+		return err
+	}
+	if flagGiven(fs, "key-file") && flagGiven(fs, "password-file") {
+		return &Error{Code: ExitUsage, Message: "--password-file is another name for " + keyFlag + "; use only one of them"}
+	}
+	keys := keySource{
+		file:        *keyFile,
+		fileGiven:   flagGiven(fs, "key-file") || flagGiven(fs, "password-file"),
+		env:         env.key,
+		consequence: notOpened,
+	}
+
+	var origin, id string
 	if len(positional) > 0 {
 		if len(positional) > 1 {
-			return &Error{Code: ExitUsage, Message: "receive accepts only one ID, share link, or attachment file"}
+			return &Error{Code: ExitUsage, Message: "receive accepts only one ID or share link"}
 		}
-		if *urlFile != "" || *attachmentFile != "" {
-			return &Error{Code: ExitUsage, Message: "an ID, share link, or attachment file given as an argument cannot be combined with --url-file or --attachment"}
+		if *urlFile != "" {
+			return &Error{Code: ExitUsage, Message: "an ID or share link given as an argument cannot be combined with --url-file"}
 		}
-		parsed, err := parseReceiveTarget(positional[0])
+		target, err := parseReceiveTarget(positional[0])
 		if err != nil {
 			return err
 		}
-		target = &parsed
-		*attachmentFile = parsed.attachment
+		origin, id = target.origin, target.id
 		if *outFile == "" && *titleOut == "" && *attachmentsDir == "" && *sessionOut == "" {
 			*useStdout = true
 		}
-	}
-	askPassword := target != nil && target.id != "" && *passwordFile == ""
-	if askPassword && *sessionFile == "-" {
-		return &Error{Code: ExitUsage, Message: "--session-file - requires --password-file <path>, because stdin is already in use"}
 	}
 
 	if *outFile != "" && *useStdout {
@@ -596,29 +607,22 @@ func (a *App) runReceive(ctx context.Context, args []string, envPassword string)
 			Message: "specify at least one explicit output target (--out, --stdout, --title-out, --attachments-dir, or --session-out)",
 		}
 	}
-	if *attachmentFile != "" {
-		if *urlFile != "" || *passwordFile != "" {
-			return &Error{Code: ExitUsage, Message: "--attachment already contains the share URL and password; do not combine it with --url-file or --password-file"}
-		}
-		if *attachmentFile == "-" {
-			return &Error{Code: ExitUsage, Message: "--attachment requires a local file path, not stdin ('-')"}
-		}
-		if *sessionFile == "-" && *attachmentPasswordFile == "" && envPassword == "" {
-			return &Error{Code: ExitUsage, Message: "--session-file - requires --attachment-password-file <path>, because stdin is already in use"}
-		}
-	} else if *attachmentPasswordFile != "" {
-		return &Error{Code: ExitUsage, Message: "--attachment-password-file requires --attachment <file>"}
+	if id == "" && *urlFile == "" && *sessionFile == "" {
+		return &Error{Code: ExitUsage, Message: "give an ID or share link, or use --url-file <path|->"}
 	}
-	if target == nil && *urlFile == "" && *sessionFile == "" && *attachmentFile == "" {
-		return &Error{Code: ExitUsage, Message: "--url-file <path|-> or --attachment <file> is required"}
-	}
-	if err := checkSingleStdin(*urlFile, *passwordFile, *sessionFile, *attachmentPasswordFile); err != nil {
+	if err := checkSingleStdin(*urlFile, *keyFile, *sessionFile); err != nil {
 		return err
 	}
+	// A link in a file may contain the key, which is known only after reading it.
+	stdinUsed := *urlFile == "-" || *sessionFile == "-"
+	stdinError := &Error{Code: ExitUsage, Message: "cannot ask for the key, because stdin is already in use; use " + keyFlag + " <path> or " + keyEnv}
+	if stdinUsed && *urlFile == "" && !keys.given() {
+		return stdinError
+	}
 
+	var err error
 	expectedOrigin := protocol.DefaultOrigin
 	if *hostFlag != "" {
-		var err error
 		expectedOrigin, err = protocol.ValidateHost(*hostFlag)
 		if err != nil {
 			return &Error{Code: ExitUsage, Message: err.Error(), Err: err}
@@ -634,26 +638,12 @@ func (a *App) runReceive(ctx context.Context, args []string, envPassword string)
 		}
 	}
 
-	var origin, id, password, session string
-
-	if target != nil && target.id != "" {
-		origin = target.origin
-		if origin == "" {
-			origin = expectedOrigin
-		}
-		id = target.id
+	if id != "" && origin == "" {
+		origin = expectedOrigin
 	}
 
-	if *attachmentFile != "" {
-		link, secretPassword, err := a.openAttachment(*attachmentFile, *attachmentPasswordFile, envPassword)
-		if err != nil {
-			return err
-		}
-		origin = link.Origin
-		id = link.ID
-		password = secretPassword
-	}
-
+	var key []byte
+	defer func() { crypto.Wipe(key) }()
 	if *urlFile != "" {
 		rawURL, err := filesafe.ReadLimitedInput(*urlFile, a.stdin(), maxControlFileBytes)
 		if err != nil {
@@ -666,9 +656,12 @@ func (a *App) runReceive(ctx context.Context, args []string, envPassword string)
 		}
 		origin = link.Origin
 		id = link.ID
-		password = link.FragmentPassword
+		if link.FragmentPassword != "" {
+			key = []byte(link.FragmentPassword)
+		}
 	}
 
+	session := ""
 	if *sessionFile != "" {
 		rawSession, err := filesafe.ReadLimitedInput(*sessionFile, a.stdin(), maxControlFileBytes)
 		if err != nil {
@@ -703,24 +696,17 @@ func (a *App) runReceive(ctx context.Context, args []string, envPassword string)
 		}
 	}
 
-	if *passwordFile != "" {
-		if password != "" {
-			return &Error{Code: ExitUsage, Message: "password was provided in both share URL fragment and --password-file; provide only one"}
-		}
-		rawPW, err := filesafe.ReadLimitedInput(*passwordFile, a.stdin(), maxControlFileBytes)
-		if err != nil {
-			return &Error{Code: ExitFile, Message: "failed to read password file", Err: err}
-		}
-		pwStr := strings.TrimSpace(string(rawPW))
-		crypto.Wipe(rawPW)
-		if !crypto.IsValidPassword(pwStr) {
-			return &Error{Code: ExitUsage, Message: "invalid share password format"}
-		}
-		password = pwStr
+	if key != nil && keys.given() {
+		return &Error{Code: ExitUsage, Message: "the share URL already contains the password; do not provide " + keys.name() + " as well"}
 	}
-
-	if password == "" && !askPassword {
-		return &Error{Code: ExitUsage, Message: "--password-file <path|-> is required when share URL has no password fragment"}
+	askKey := key == nil && (!keys.given() || (*keyFile == "-" && a.stdinIsTerminal()))
+	if askKey && stdinUsed {
+		return stdinError
+	}
+	if keys.given() && !askKey {
+		if key, err = a.readKey(keys); err != nil {
+			return err
+		}
 	}
 
 	targets := receiveTargets{
@@ -738,17 +724,19 @@ func (a *App) runReceive(ctx context.Context, args []string, envPassword string)
 	}
 
 	input := client.ReceiveInput{
-		Origin:   origin,
-		ID:       id,
-		Password: password,
-		Session:  session,
+		Origin:  origin,
+		ID:      id,
+		Key:     key,
+		Session: session,
 	}
 	var res client.ReceiveResult
-	var err error
-	if askPassword {
-		res, err = a.receiveWithTypedPassword(ctx, input)
+	if askKey {
+		res, err = a.receiveWithTypedKey(ctx, input)
 	} else {
 		res, err = a.client().Receive(ctx, input)
+		if client.IsUnavailable(err) && keys.given() && !keys.fileGiven {
+			err = &Error{Code: ExitServer, Message: err.Error() + " The key came from " + keyEnv + "; unset it to type the key instead.", Err: err}
+		}
 	}
 	if err != nil {
 		return err
@@ -938,9 +926,9 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  secrex help [command]\n\n")
 	b.WriteString("Examples:\n")
 	b.WriteString("  secrex send                                 Type a text and send it\n")
-	b.WriteString("  secrex send --email-to sam@example.com      The same, and email it (closed-source server only, needs an API token)\n")
+	b.WriteString("  secrex send --email-to sam@example.com      The same, and email it (closed-source server only, needs an account)\n")
 	b.WriteString("  secrex receive <ID>                         Open a secret by its ID\n")
-	b.WriteString("  secrex receive secrex-share.tar.gz.enc      Open an email attachment\n\n")
+	b.WriteString("\n")
 	b.WriteString("Commands:\n")
 	b.WriteString("  send     Encrypt and create a new one-time secret\n")
 	b.WriteString("  receive  Claim a reading session and decrypt a secret\n")
@@ -948,12 +936,12 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
 	b.WriteString("  token    Save, check, or delete the API token used by send (closed-source server only)\n")
 	b.WriteString("  help     Show help for a command\n\n")
-	b.WriteString("API tokens and 'send --email-to' work only with the closed-source server secrex.scaletag.top, not with\n")
-	b.WriteString("the open-source server. Everything else works with both.\n\n")
+	b.WriteString("API tokens, preset keys, GitHub Actions OIDC, and 'send --email-to' work only with the closed-source\n")
+	b.WriteString("server secrex.scaletag.top, not with the open-source server. Everything else works with both.\n\n")
 	b.WriteString("Security model:\n")
 	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
-	b.WriteString("  - Passwords, tokens, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
-	b.WriteString("  - SECREX_TOKEN and SECREX_ATTACHMENT_PASSWORD can hold an API token and attachment password. Child processes do not get them.\n")
+	b.WriteString("  - Keys, tokens, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
+	b.WriteString("  - SECREX_TOKEN and SECREX_KEY can hold an API token and an extraction key. Child processes do not get them.\n")
 	b.WriteString("  - Only the text to send can be an argument (send --message). Arguments stay in the shell history, and other processes may see them.\n")
 	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', and only to the host it belongs to.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
@@ -961,7 +949,7 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString(fmt.Sprintf("  %d  Success\n", ExitOK))
 	b.WriteString(fmt.Sprintf("  %d  Usage, argument, input format, URL/origin, or payload size limit error\n", ExitUsage))
 	b.WriteString(fmt.Sprintf("  %d  Network, curl execution, TLS/certificate, redirect, or timeout error\n", ExitNetwork))
-	b.WriteString(fmt.Sprintf("  %d  Server business/state error (not found, expired, already claimed, API token rejected, rate limit, capacity)\n", ExitServer))
+	b.WriteString(fmt.Sprintf("  %d  Server business/state error (not found, expired, already claimed, API token or preset key rejected, rate limit, capacity)\n", ExitServer))
 	b.WriteString(fmt.Sprintf("  %d  Cryptographic authentication/decryption or bundle integrity failure\n", ExitCrypto))
 	b.WriteString(fmt.Sprintf("  %d  Local file I/O, permission, output collision, or attachment path-safety error\n", ExitFile))
 	b.WriteString(fmt.Sprintf("  %d  Secret created, but its email was not sent or could not be confirmed\n", ExitEmail))
@@ -979,8 +967,8 @@ Without --message, --message-file, and --attach, you can type or paste the text 
 terminal. Press Ctrl+D twice to send it, also without Enter, or Ctrl+C to
 cancel. For a text with very long lines, use --message-file instead.
 
-API tokens and --email-to work only with the closed-source server secrex.scaletag.top, not with
-the open-source server. Everything else works with both.
+API tokens, preset keys, --oidc-rule, and --email-to work only with the closed-source server
+secrex.scaletag.top, not with the open-source server. Everything else works with both.
 
 If an API token is saved for the host (see 'secrex token --help'), it is sent with the
 request. Otherwise the secret is sent as a guest. A rejected token is an error; the
@@ -990,20 +978,26 @@ For CI, set the environment variable SECREX_TOKEN instead of saving a token. It 
 a saved one and belongs to secrex.scaletag.top. For another host, also set SECREX_TOKEN_HOST to
 that host. SECREX_TOKEN is never sent to a different host.
 
+A GitHub Actions job can do without a token: give the ID of a rule from the website with --oidc-rule
+or SECREX_OIDC_RULE, and give the job 'permissions: id-token: write'. The rule is used instead of
+a saved token and cannot be combined with SECREX_TOKEN.
+
 Text given with --message stays in the shell history, and other processes on this computer may
 see it. For sensitive text, use --message-file -, or in CI a variable filled from a CI secret.
 
-With --email-to, the attachment password is shown only to you. Give it to the recipient by
-phone or chat, never by email. If the secret is created but its email is not sent or cannot
-be confirmed, the details are still shown and the command exits with code 7.
+Every secret is encrypted with an extraction key, which the recipient must enter. By default it is a
+random password, new for every secret and shown only to you. Give it to the recipient by phone or
+chat, never by email.
 
-Instead of a random attachment password, you can use one that you agreed on with the recipient:
-set the environment variable SECREX_ATTACHMENT_PASSWORD, for example from a CI secret, or use
---attachment-password-file, which comes first. It is then not shown. It must have 16 to 256
-characters (English letters, digits, spaces, and ASCII symbols), no space at either end, and not
-only repeat 1 to 8 characters. Anyone who gets the attachment can try to guess the password, so
-use a long random one, for example from: openssl rand -base64 24
-If a password was set on the website for the API token, it must be the same one.
+To use a preset key of your account instead, set the environment variable SECREX_KEY or use --key-file,
+which comes first. The key must already be on the website. It is never shown or sent to the server.
+It must have 16 to 256 characters (English letters, digits, spaces, and ASCII symbols), no space at
+either end, and not only repeat 1 to 8 characters. The server could try to guess a weak key, so use
+a long random one, for example from: openssl rand -base64 24
+
+With --email-to, the recipient gets an email with the ID and instructions, but not the key. If the
+secret is created but its email is not sent or cannot be confirmed, the details are still shown
+and the command exits with code 7.
 
 Flags:
   --host <host>           Secrex HTTPS host (default: secrex.scaletag.top)
@@ -1013,13 +1007,12 @@ Flags:
   --attach <path>         Attach a local file (repeatable, up to 3 files, max 1 MiB each)
   --expires <ttl>         Unread link lifetime: 15m (15), 1h (60), 1d (1440), or 7d (10080, default)
   --url-out <file>        Save share URL to a new 0600 file
-  --password-out <file>   Save share password to a new 0600 file (omitted from stdout)
+  --key-file <path|->     Read a preset key from file or '-' for stdin, where it is hidden if you type it
+  --password-out <file>   Save the random password to a new 0600 file (omitted from stdout)
   --revoke-out <file>     Save private revoke JSON record to a new 0600 file (omitted from stdout)
-  --email-to <address>    Email an encrypted attachment with the URL and password to one recipient
-                          (closed-source server only, requires an API token; see above)
-  --attachment-password-file <path|->
-                          With --email-to, read the attachment password from file or '-' for stdin
-                          instead of using a random one
+  --email-to <address>    Email the ID and instructions to one recipient (closed-source server only,
+                          requires an API token or --oidc-rule; see above)
+  --oidc-rule <sxg_...>   Sign in with GitHub Actions OIDC and this rule (see above)
   --json                  Write machine-readable JSON summary to stdout
   -h, --help              Show this help
 `)
@@ -1027,34 +1020,28 @@ Flags:
 
 func (a *App) printReceiveHelp(w io.Writer) {
 	fmt.Fprintf(w, `Usage:
-  secrex receive <ID> [flags]                     Asks for the password
-  secrex receive <share link> [flags]             Asks for the password
-  secrex receive secrex-share.tar.gz.enc [flags]  Asks for the attachment password
-  secrex receive [flags]                          For scripts: --url-file or --attachment
+  secrex receive <ID> [flags]          Asks for the key
+  secrex receive <share link> [flags]  Asks for the key
+  secrex receive [flags]               For scripts: --url-file
 
 Claims a single-read Secrex session, authenticates and decrypts the bundle in memory,
 and writes the contents to the targets you choose. Nothing is printed or written if
 decryption fails.
 
-The argument is recognized by these rules, in this order:
-  1. 22 letters, digits, "-" and "_" that form a valid ID are an ID, even if the first
-     character is "-" or a file has the same name. Write ./name to open such a file.
-  2. Anything with "://" in it is a share link. Its host must be the default host or the one
-     given with --host. A link that contains the password (#...) is refused, because arguments
-     stay in the shell history; use --url-file for it.
-  3. Anything else is the path of an attachment file, which must exist.
-Only one argument is accepted, before or after the flags, and not together with --url-file or
---attachment. After "--", nothing is read as a flag.
+The argument is an ID, 22 letters, digits, "-" and "_", even if the first character is "-", or a
+share link. The host of a link must be the default host or the one given with --host. A link that
+contains the password (#...) is refused, because arguments stay in the shell history; use --url-file
+for it. Only one argument is accepted, before or after the flags, and not together with --url-file.
+After "--", nothing is read as a flag.
 
 With an argument and none of --out, --stdout, --title-out, --attachments-dir, and --session-out,
 the text is shown as with --stdout. Without an argument, at least one of them is required.
 In a terminal, control characters in the text are shown as codes such as \x1b; use --out to
 get the exact text.
 
-Passwords are never arguments. They are typed at a hidden prompt, with up to 3 tries, or read
-with --password-file or --attachment-password-file, with one try. A wrong password does not use
-up the secret. For an attachment, the environment variable SECREX_ATTACHMENT_PASSWORD is used, also
-with one try, if it is set and --attachment-password-file is not given.
+The extraction key is the password or preset key that you got from the sender. It is never an argument.
+It is read with --key-file, then from the environment variable SECREX_KEY, both with one try, and
+otherwise typed at a hidden prompt, with up to 3 tries. A wrong key does not use up the secret.
 
 Text, title, and attachments without a target of their own are saved in a new secrex-*
 folder in the current folder. Its location is shown; delete it when you are done. Use
@@ -1066,11 +1053,9 @@ saved, the rest is saved, the secret is not destroyed (even with --end), and the
 
 Flags:
   --url-file <path|->      Read share URL (https://secrex.scaletag.top/secrex/<id>) from file or stdin
-  --password-file <path|-> Read share password from file or stdin (omit if URL file contains #<password>)
-  --attachment <file>      Open an emailed secrex-share.tar.gz.enc instead of --url-file and --password-file
-  --attachment-password-file <path|->
-                           Read the attachment password from file or stdin (default:
-                           SECREX_ATTACHMENT_PASSWORD, then hidden prompt)
+  --key-file <path|->      Read the extraction key from file or stdin (default: SECREX_KEY, then hidden
+                           prompt; omit if the URL file contains #<password>)
+  --password-file <path|-> The same as --key-file
   --session-file <path|->  Reuse an existing reading session file or raw session token
   --host <host>            Expected Secrex HTTPS host (default: secrex.scaletag.top)
   --out <file>             Write decrypted text to a new 0600 file (mutually exclusive with --stdout)

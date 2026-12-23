@@ -2,7 +2,7 @@
 
 [English](TROUBLESHOOTING.md) · [返回 README](../README.zh-CN.md)
 
-找到你看到的提示（或其中一部分），按右边的说明处理。API token 和邮件只有闭源 Server（`secrex.scaletag.top`）才有，自己部署的开源 Server 没有。
+找到你看到的提示（或其中一部分），按右边的说明处理。API token、预设 key、GitHub Actions OIDC 和邮件只有闭源 Server（`secrex.scaletag.top`）才有，自己部署的开源 Server 没有。
 
 ## 安装
 
@@ -32,27 +32,42 @@
 | `the saved API token is invalid or has been revoked` | 密信没有发出。运行 `secrex token set` 保存有效的 token，或运行 `secrex token delete` 改用访客身份发送。 |
 | `the API token in SECREX_TOKEN is invalid or has been revoked` | 密信没有发出。请把 `SECREX_TOKEN` 设为有效的 token。 |
 | `invalid API token format in SECREX_TOKEN` | 密信没有发出。请把完整的 token 复制到变量里，它以 `sxt_` 开头。 |
-| `SECREX_TOKEN was not used` | 这个变量里的 token 不属于你要发送到的服务器。见[在 CI 里使用](CLI_GUIDE.zh-CN.md#在-ci-里使用)。 |
+| `SECREX_TOKEN was not used` | 这个变量里的 token 不属于你要发送到的服务器。见[在 CI 里使用 Secrex](CI.zh-CN.md#使用-api-token)。 |
 | `the text given with --message is empty` | 密信没有发出。在 CI 里，请检查存放文字的变量有没有设置。 |
 | `send does not accept positional arguments` | 密信没有发出。`--message` 后面的文字要加引号。 |
 | `the token file is corrupted` | 重新运行 `secrex token set`，或运行 `secrex token delete` 改用访客身份发送。 |
 | `Too many secrets are being created. Try again shortly.` | 等一分钟再发送。 |
 | `Secrex is currently at capacity.` | 服务器暂时已满，请稍后再试。 |
 
+## 预设 key 和 GitHub Actions
+
+只有闭源 Server（`secrex.scaletag.top`）才有这些功能。下面的情况都没有创建密信。
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| `--key is not accepted` | 请用 `--key-file` 或 `SECREX_KEY`，或等 Secrex 询问时再输入。如果 `--key` 后面写的是真正的 key，它已经留在终端的历史记录里，请更换。 |
+| `is a preset key, which requires an API token` | 用 `secrex token set` 保存 token；或者取消设置 `SECREX_KEY`，改用随机密码发送。 |
+| `cannot be a preset key` | 提示里写了原因，见[要求](CLI_GUIDE.zh-CN.md#使用预设-key)。如果文件里的 key 只含允许的字符，请把文件存成不带 BOM 的 UTF-8。 |
+| `the key in SECREX_KEY is empty` | 在 CI 里，请检查存放 key 的 secret 是否存在。想用随机密码时，不要设置这个变量。 |
+| `is not one of the preset keys of your account` | 检查 key，或在网站的 **Preset keys** 页面添加它。 |
+| `your account has no preset keys` | 先在网站的 **Preset keys** 页面添加这个 key。 |
+| `this server does not support preset keys` | 你用的是开源 Server。发送时请不要使用自己的 key。 |
+| `too many attempts with a key` | 检查 key，过一会儿再发送。 |
+| `works only in a GitHub Actions job` | 在 job 里加上 `permissions: id-token: write`。来自 fork 的 pull request 的 job 通常得不到这个权限。 |
+| `cannot be used together`，并且提到 `SECREX_TOKEN` | OIDC 规则和 token 只能用一个。 |
+| `the server did not accept this job for the OIDC rule` | 把网站 **GitHub Actions** 页面上的规则和 job 对照一下：规则编号、仓库，以及分支、tag 或 environment。如果规则限制了 environment，job 里也要有 `environment:`。 |
+| `too many failed GitHub Actions sign-ins` | 改正规则或 job，过一会儿再运行。 |
+
 ## 用邮件发送
 
-只有闭源 Server（`secrex.scaletag.top`）能发邮件。前四种情况下，什么都没有发出。其他情况下，密信都已经创建；除第五种外，屏幕上会显示链接和密码。
+只有闭源 Server（`secrex.scaletag.top`）能发邮件。第一种情况下，什么都没有发出。其他情况下，密信都已经创建；除第二种外，屏幕上会显示密信的信息。
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
 | `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。在 CI 里，请检查 `SECREX_TOKEN` 有没有设置，是不是空的；如果不是发往 `secrex.scaletag.top`，还要设置 `SECREX_TOKEN_HOST`。 |
-| `the attachment password in SECREX_ATTACHMENT_PASSWORD cannot be used` 或 `the attachment password from --attachment-password-file cannot be used` | 提示里写了原因，要求见[自己指定附件密码](CLI_GUIDE.zh-CN.md#自己指定附件密码)。如果文件里的密码只含允许的字符，请把文件存成不带 BOM 的 UTF-8。 |
-| `an attachment password was set on the website for` | 必须使用为这个 token 设置的附件密码。请用 `SECREX_ATTACHMENT_PASSWORD` 或 `--attachment-password-file` 提供。 |
-| `is not the one set for`，并且有 `no secret was created` | 请使用为这个 token 设置的附件密码。如果已经找不到了，请新建一个 token，并吊销旧的。 |
-| `the JSON output could not be written` | 密信已经创建，但链接和密码都丢失了，除非已经存进文件。请腾出磁盘空间，或把输出存到别处。提示里写了邮件有没有发出。如果附件密码是随机生成的，它也丢失了，没有人能打开那封邮件的附件，请重新发送。如果密码是你指定的，收件人仍然能打开。 |
+| `the JSON output could not be written` | 密信已经创建，但输出里的值都丢失了，除非已经存进文件。请腾出磁盘空间，或把输出存到别处。提示里写了邮件有没有发出。如果密码是随机生成的，它也丢失了，没有人能打开那封密信，请重新发送。如果用的是预设 key，收件人仍然能打开。 |
 | `this server does not support sending email` | 你用的是开源 Server，它不能发邮件。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |
-| `the email was not sent`，并且提到 `attachment password` | 这个 token 刚刚设置了附件密码。请自己把链接和密码告诉收件人，下次使用为 token 设置的附件密码。 |
 | `the email limit has been reached` | 邮件没有发出。每个账户 24 小时内最多发 10 封。请自己把链接和密码告诉收件人。 |
 | `could not be confirmed whether the email was sent` | 邮件可能已经发出。先问收件人有没有收到，再决定要不要重发。 |
 
@@ -61,21 +76,16 @@
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
 | 用浏览器打开分享链接，显示错误 | 这是正常的，请用 `secrex receive` 打开。 |
-| `This secret is unavailable or the share password is incorrect.` | 检查 ID 或链接以及密码是否复制完整。如果密信在别的服务器上，要加上 `--host`。如果都没有错，说明密信已经过期、被撤回或被打开过，请发件人重新发送。如果它没有过期，你们也都没有打开或撤回过，请把内容视为已经泄露。 |
-| `Either the ID or password is wrong, or the secret is no longer available` | 同上。可以重新输入密码，输错不会用掉密信。 |
-| `the argument is not a complete secret ID or share link, and there is no file with that name` | 重新复制 ID 或链接，ID 有 22 个字符。如果是邮件附件，请先进入它所在的文件夹。密信还没有打开。 |
-| `a link with a password (the part from # on) is not accepted as an argument` | 去掉 `#` 和后面的部分，等 Secrex 询问时再输入密码。 |
-| `invalid share password format` 或 `This is not a complete password` | 密码不完整，或多了别的字符。密码长 43 个字符，请重新复制。 |
+| `This secret is unavailable or the share password is incorrect.` | 检查 ID 或链接，以及密码或 key 是否复制完整，大小写、空格和横线都要一致。你们两人的 Secrex 都要是新版本，可以重新运行安装命令。如果密信在别的服务器上，要加上 `--host`。如果都没有错，说明密信已经过期、被撤回或被打开过，请发件人重新发送。如果它没有过期，你们也都没有打开或撤回过，请把内容视为已经泄露。 |
+| `Either the ID or key is wrong, or the secret is no longer available` | 同上。可以重新输入 key，输错不会用掉密信。 |
+| `the argument is not a complete secret ID or share link` | 重新复制 ID 或链接，ID 有 22 个字符。密信还没有打开。如果你收到的是旧版本发的邮件，带有附件 `secrex-share.tar.gz.enc`，它已经不能打开了，请发件人重新发送。 |
+| `a link with a password (the part from # on) is not accepted as an argument` | 去掉 `#` 和后面的部分，等 Secrex 询问时再输入。 |
+| `The key came from SECREX_KEY` | 你的电脑上设置了这个环境变量，所以 Secrex 没有询问 key。请改正它，或运行 `unset SECREX_KEY` 后重试。 |
 | `invalid Secrex share link` | 链接不完整，或多了别的字符。请重新复制。 |
 | `share URL host does not match default host`、`--host does not match the share URL host` | 密信在别的服务器上。加上 `--host` 和那个服务器的域名，例如 `--host secrex.example.com`。 |
 | `specify at least one explicit output target` | 加上 `--stdout` 显示文字，或使用[读取选项](CLI_GUIDE.zh-CN.md#读取选项)里的其他选项。密信还没有打开。 |
 | `cannot save files in the current folder` | 密信还没有打开。换到可以写入的文件夹，例如运行 `cd ~`，再重新运行命令。如果命令里用到的文件在别的文件夹，请写完整路径。 |
 | `part of the secret could not be saved` | 请立即处理，见[有内容没能保存时](CLI_GUIDE.zh-CN.md#有内容没能保存时)。 |
-| `the attachment password is wrong or the file is damaged` | 向发件人核对附件密码，或从邮件里重新保存附件。密信没有被用掉。 |
-| `the password came from SECREX_ATTACHMENT_PASSWORD` | 你的电脑上设置了这个环境变量，所以 Secrex 没有询问密码。请改正它，或运行 `unset SECREX_ATTACHMENT_PASSWORD` 后重试。密信没有被用掉。 |
-| `This cannot be the attachment password` 或 `invalid attachment password` | 密码不完整，或多了别的字符，请重新复制。如果密码是发件人指定的，大小写、空格和横线都要一致。 |
-| `the format of this attachment is not supported` | 重新运行安装命令，更新 Secrex。还是不行，就请发件人重新发送。密信没有被用掉。 |
-| `this file is not a valid Secrex attachment` | 重新运行安装命令，更新 Secrex；旧版本不认识由发件人指定密码的附件。还是不行，就从邮件里重新保存 `secrex-share.tar.gz.enc`，不要解压。密信没有被用掉。 |
 
 ## 撤回
 
@@ -90,7 +100,8 @@
 | `network transport error` | 检查网络后重试。如果是在打开密信时出现的，密信可能已经被用掉。可以再试一次；如果提示密信不可用，请发件人重新发送。 |
 | `required curl binary was not found in PATH` | 安装 `curl`。 |
 | `Secrex is busy. Try again shortly.` | 稍等片刻，再重新运行命令。 |
-| `because stdin is not a terminal` | 当前环境（例如脚本）无法询问密码。请用 `--password-file` 或 `--attachment-password-file`。 |
-| `cannot hide typed input in this terminal` | 保存 token 时遇到，见[API token](CLI_GUIDE.zh-CN.md#api-token)。输入密码时遇到，把密码存成文件，再加上 `--password-file` 和文件名；附件密码则用 `--attachment-password-file`。 |
+| `because stdin is not a terminal` | 当前环境（例如脚本）无法询问密码。请用 `--key-file` 或 `SECREX_KEY`。 |
+| `SECREX_ATTACHMENT_PASSWORD is no longer used`，或 `was removed, because emails have no attachment anymore` | 现在的邮件里只有 ID。请去掉这个变量或选项。见[发邮件给收件人](CLI_GUIDE.zh-CN.md#发邮件给收件人)。 |
+| `cannot hide typed input in this terminal` | 保存 token 时遇到，见[API token](CLI_GUIDE.zh-CN.md#api-token)。输入密码或 key 时遇到，把它存成文件，再加上 `--key-file` 和文件名。 |
 
 脚本可以根据[退出码](CLI_GUIDE.zh-CN.md#退出码)区分错误。

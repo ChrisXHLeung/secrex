@@ -27,7 +27,6 @@ const (
 	PasswordBytes      = 32
 	DEKBytes           = 32
 	SessionBytes       = 32
-	ClaimBytes         = 32
 	RevokeSecretBytes  = 32
 	RevokeVerifierSize = 32
 	NonceBytes         = 12
@@ -51,8 +50,6 @@ const (
 	maxFilenameBytes = 255
 	fallbackFilename = "secret-file"
 
-	infoClaim = "secrex-v1-claim"
-	infoWrap  = "secrex-v1-wrap"
 	// Protocol v1 domain-separation prefix kept identical to Secrex_server for wire compatibility.
 	revokeHashPrefix = "scaletag:secrex:revoke:v1:"
 )
@@ -84,7 +81,8 @@ type EncryptedPayload struct {
 	WrapNonce string `json:"wrapNonce"`
 }
 
-// SealedSecret holds the generated secret ID, share password, wire payload, and compression stats.
+// SealedSecret holds the generated secret ID, wire payload, and compression stats. Password is the random
+// extraction key, and empty if the sender provided one.
 type SealedSecret struct {
 	ID              string
 	Password        string
@@ -216,7 +214,8 @@ func IsValidID(id string) bool {
 	return true
 }
 
-// IsValidPassword reports whether password is a canonical 32-byte base64url token.
+// IsValidPassword reports whether password has the form of a random extraction key, a canonical 32-byte
+// base64url value.
 func IsValidPassword(password string) bool {
 	b, err := DecodeBase64URLExact(password, PasswordBytes)
 	if err != nil {
@@ -238,6 +237,19 @@ func randomBytes(n int) ([]byte, error) {
 		return nil, fmt.Errorf("crypto/rand failed: %w", err)
 	}
 	return b, nil
+}
+
+// generateID returns a random secret ID that does not start with "-", so that no command takes it for a flag.
+func generateID() (string, error) {
+	for {
+		b, err := randomBytes(IDBytes)
+		if err != nil {
+			return "", err
+		}
+		if id := EncodeBase64URL(b); id[0] != '-' {
+			return id, nil
+		}
+	}
 }
 
 // GenerateSessionToken generates a random 32-byte base64url session token.
@@ -304,33 +316,6 @@ func BuildAAD(id, purpose string) []byte {
 	return aad
 }
 
-// DeriveClaim derives the 32-byte base64url claim credential from id and password via HKDF-SHA-256.
-func DeriveClaim(id, password string) (string, error) {
-	idBytes, err := DecodeBase64URLExact(id, IDBytes)
-	if err != nil {
-		return "", fmt.Errorf("%w: invalid secret id", ErrInvalidInput)
-	}
-	defer Wipe(idBytes)
-
-	passwordBytes, err := DecodeBase64URLExact(password, PasswordBytes)
-	if err != nil {
-		return "", fmt.Errorf("%w: invalid share password", ErrInvalidInput)
-	}
-	defer Wipe(passwordBytes)
-
-	claimBytes, err := HKDFSHA256(passwordBytes, idBytes, []byte(infoClaim), ClaimBytes)
-	if err != nil {
-		return "", err
-	}
-	defer Wipe(claimBytes)
-
-	return EncodeBase64URL(claimBytes), nil
-}
-
-func deriveWrapKey(passwordBytes, idBytes []byte) ([]byte, error) {
-	return HKDFSHA256(passwordBytes, idBytes, []byte(infoWrap), DEKBytes)
-}
-
 func aesGCMEncrypt(key, nonce, plaintext, aad []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -359,18 +344,23 @@ func aesGCMDecrypt(key, nonce, ciphertext, aad []byte) ([]byte, error) {
 	return plaintext, nil
 }
 
-func encryptPlaintextBytes(plaintext []byte) (SealedSecret, error) {
-	idBytes, err := randomBytes(IDBytes)
+func encryptPlaintextBytes(plaintext, key []byte) (SealedSecret, error) {
+	id, err := generateID()
 	if err != nil {
 		return SealedSecret{}, err
 	}
-	defer Wipe(idBytes)
 
-	passwordBytes, err := randomBytes(PasswordBytes)
-	if err != nil {
-		return SealedSecret{}, err
+	password := ""
+	if key == nil {
+		passwordBytes, err := randomBytes(PasswordBytes)
+		if err != nil {
+			return SealedSecret{}, err
+		}
+		defer Wipe(passwordBytes)
+		password = EncodeBase64URL(passwordBytes)
+		key = []byte(password)
+		defer Wipe(key)
 	}
-	defer Wipe(passwordBytes)
 
 	dekBytes, err := randomBytes(DEKBytes)
 	if err != nil {
@@ -390,20 +380,11 @@ func encryptPlaintextBytes(plaintext []byte) (SealedSecret, error) {
 	}
 	defer Wipe(wrapNonceBytes)
 
-	id := EncodeBase64URL(idBytes)
-	password := EncodeBase64URL(passwordBytes)
-
-	claimBytes, err := HKDFSHA256(passwordBytes, idBytes, []byte(infoClaim), ClaimBytes)
+	keys, err := DeriveSecretKeys(id, key)
 	if err != nil {
 		return SealedSecret{}, err
 	}
-	defer Wipe(claimBytes)
-
-	wrapKeyBytes, err := deriveWrapKey(passwordBytes, idBytes)
-	if err != nil {
-		return SealedSecret{}, err
-	}
-	defer Wipe(wrapKeyBytes)
+	defer keys.Wipe()
 
 	bodyCiphertext, err := aesGCMEncrypt(dekBytes, bodyNonceBytes, plaintext, BuildAAD(id, "body"))
 	if err != nil {
@@ -413,7 +394,7 @@ func encryptPlaintextBytes(plaintext []byte) (SealedSecret, error) {
 		return SealedSecret{}, fmt.Errorf("%w: encrypted payload exceeds maximum allowed size", ErrInvalidInput)
 	}
 
-	wrappedCiphertext, err := aesGCMEncrypt(wrapKeyBytes, wrapNonceBytes, dekBytes, BuildAAD(id, "wrap"))
+	wrappedCiphertext, err := aesGCMEncrypt(keys.wrapKey, wrapNonceBytes, dekBytes, BuildAAD(id, "wrap"))
 	if err != nil {
 		return SealedSecret{}, err
 	}
@@ -423,7 +404,7 @@ func encryptPlaintextBytes(plaintext []byte) (SealedSecret, error) {
 		Password: password,
 		Payload: EncryptedPayload{
 			ID:        id,
-			Claim:     EncodeBase64URL(claimBytes),
+			Claim:     keys.Claim,
 			Body:      EncodeBase64URL(bodyCiphertext),
 			BodyNonce: EncodeBase64URL(bodyNonceBytes),
 			Wrapped:   EncodeBase64URL(wrappedCiphertext),
@@ -432,19 +413,7 @@ func encryptPlaintextBytes(plaintext []byte) (SealedSecret, error) {
 	}, nil
 }
 
-func decryptPlaintextBytes(id, password string, payload EncryptedPayload) ([]byte, error) {
-	idBytes, err := DecodeBase64URLExact(id, IDBytes)
-	if err != nil {
-		return nil, ErrAuthFailed
-	}
-	defer Wipe(idBytes)
-
-	passwordBytes, err := DecodeBase64URLExact(password, PasswordBytes)
-	if err != nil {
-		return nil, ErrAuthFailed
-	}
-	defer Wipe(passwordBytes)
-
+func decryptPlaintextBytes(id string, keys SecretKeys, payload EncryptedPayload) ([]byte, error) {
 	bodyNonceBytes, err := DecodeBase64URLExact(payload.BodyNonce, NonceBytes)
 	if err != nil {
 		return nil, ErrAuthFailed
@@ -469,13 +438,7 @@ func decryptPlaintextBytes(id, password string, payload EncryptedPayload) ([]byt
 	}
 	defer Wipe(bodyBytes)
 
-	wrapKeyBytes, err := deriveWrapKey(passwordBytes, idBytes)
-	if err != nil {
-		return nil, ErrAuthFailed
-	}
-	defer Wipe(wrapKeyBytes)
-
-	dekBytes, err := aesGCMDecrypt(wrapKeyBytes, wrapNonceBytes, wrappedBytes, BuildAAD(id, "wrap"))
+	dekBytes, err := aesGCMDecrypt(keys.wrapKey, wrapNonceBytes, wrappedBytes, BuildAAD(id, "wrap"))
 	if err != nil {
 		return nil, ErrAuthFailed
 	}
@@ -673,8 +636,9 @@ func NormalizeTitle(title string) (string, error) {
 	return normalized, nil
 }
 
-// EncryptSecretBundle compresses and encrypts a v2 Secrex bundle.
-func EncryptSecretBundle(input BundleInput) (SealedSecret, error) {
+// EncryptSecretBundle compresses and encrypts a v2 Secrex bundle with key, or with a new random key if it
+// is nil.
+func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
 	normalizedTitle, err := NormalizeTitle(input.Title)
 	if err != nil {
 		return SealedSecret{}, err
@@ -744,7 +708,7 @@ func EncryptSecretBundle(input BundleInput) (SealedSecret, error) {
 	copy(plaintextBytes[0:], bundleMagicHeaderV2[:])
 	copy(plaintextBytes[len(bundleMagicHeaderV2):], compressedBytes)
 
-	sealed, err := encryptPlaintextBytes(plaintextBytes)
+	sealed, err := encryptPlaintextBytes(plaintextBytes, key)
 	if err != nil {
 		return SealedSecret{}, err
 	}
@@ -838,8 +802,8 @@ func parseFileEntryMeta(raw json.RawMessage) (name string, mimeType string, size
 }
 
 // DecryptSecretBundle decrypts and validates a legacy UTF-8, v1, or v2 Secrex secret.
-func DecryptSecretBundle(id, password string, payload EncryptedPayload) (*DecryptedBundle, error) {
-	plaintextBytes, err := decryptPlaintextBytes(id, password, payload)
+func DecryptSecretBundle(id string, keys SecretKeys, payload EncryptedPayload) (*DecryptedBundle, error) {
+	plaintextBytes, err := decryptPlaintextBytes(id, keys, payload)
 	if err != nil {
 		return nil, err
 	}

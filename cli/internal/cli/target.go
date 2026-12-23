@@ -1,11 +1,8 @@
 package cli
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"flag"
-	"os"
 	"strings"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/client"
@@ -13,18 +10,29 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
 )
 
-const receiveForms = "use one of these: secrex receive <ID>, secrex receive <share link>, or secrex receive secrex-share.tar.gz.enc"
+const notOpened = "; the secret was not opened"
+
+const receiveForms = "use secrex receive <ID> or secrex receive <share link>"
+
+// looksLikeFlag reports whether arg starts with "-" and is not a secret ID. Other clients may create IDs that
+// start with "-". A misspelled flag can also have the 22 characters of an ID, but only lowercase letters and
+// hyphens, which practically never happens in a random ID.
+func looksLikeFlag(arg string) bool {
+	if len(arg) < 2 || arg[0] != '-' {
+		return false
+	}
+	return !crypto.IsValidID(arg) || strings.Trim(arg, "-abcdefghijklmnopqrstuvwxyz") == ""
+}
 
 // splitPositional separates positional arguments from flags, so that they can come in any order.
-// Everything after "--" is positional. So is an argument in the form of a secret ID, even if it starts
-// with "-": an ID has 22 characters, and no flag of receive has that length.
+// Everything after "--" is positional.
 func splitPositional(fs *flag.FlagSet, args []string) (flags, positional []string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
 			return flags, append(positional, args[i+1:]...)
 		}
-		if len(arg) < 2 || arg[0] != '-' || crypto.IsValidID(arg) {
+		if !looksLikeFlag(arg) {
 			positional = append(positional, arg)
 			continue
 		}
@@ -45,21 +53,20 @@ func splitPositional(fs *flag.FlagSet, args []string) (flags, positional []strin
 	return flags, positional
 }
 
-// receiveWithTypedPassword asks for the share password and opens the secret. A password that the server
-// refuses does not use up the secret, so it can be corrected. Any other failure, such as a timeout, may
-// mean that the secret was opened, so it is final.
-func (a *App) receiveWithTypedPassword(ctx context.Context, input client.ReceiveInput) (client.ReceiveResult, error) {
+// receiveWithTypedKey asks for the extraction key and opens the secret. A key that the server refuses does
+// not use up the secret, so it can be corrected. Any other failure, such as a timeout, may mean that the
+// secret was opened, so it is final.
+func (a *App) receiveWithTypedKey(ctx context.Context, input client.ReceiveInput) (client.ReceiveResult, error) {
 	var res client.ReceiveResult
-	err := sharePasswordPrompt.ask(a, func(raw []byte) (string, error) {
-		input.Password = string(bytes.TrimSpace(raw))
-		if !crypto.IsValidPassword(input.Password) {
-			return "This is not a complete password, which has 43 characters. Nothing was sent to the server.",
-				&Error{Code: ExitUsage, Message: "invalid share password format"}
+	err := a.askKey(notOpened, func(key []byte) (string, error) {
+		if len(key) == 0 {
+			return "No key was entered. Nothing was sent to the server.", &Error{Code: ExitUsage, Message: "no key was entered" + notOpened}
 		}
+		input.Key = key
 		var err error
 		res, err = a.client().Receive(ctx, input)
 		if client.IsUnavailable(err) {
-			return "Either the ID or password is wrong, or the secret is no longer available because it was opened or cancelled, or has expired. " +
+			return "Either the ID or key is wrong, or the secret is no longer available because it was opened or cancelled, or has expired. " +
 				"The server does not say which.", err
 		}
 		return "", err
@@ -67,17 +74,15 @@ func (a *App) receiveWithTypedPassword(ctx context.Context, input client.Receive
 	return res, err
 }
 
-// receiveTarget is what the positional argument of receive refers to: a secret on a server or an
-// emailed attachment. origin is empty if only an ID was given.
+// receiveTarget is the secret that the positional argument of receive refers to. origin is empty if only an
+// ID was given.
 type receiveTarget struct {
-	origin     string
-	id         string
-	attachment string
+	origin string
+	id     string
 }
 
-// parseReceiveTarget tells the three forms apart by these rules, in this order: an argument in the form
-// of an ID is an ID, one that contains "://" is a share link, and anything else is the path of an
-// existing file. Errors never repeat the argument, which may be a password given by mistake.
+// parseReceiveTarget accepts an ID or a share link. Errors never repeat the argument, which may be a key
+// given by mistake.
 func parseReceiveTarget(arg string) (receiveTarget, error) {
 	if crypto.IsValidID(arg) {
 		return receiveTarget{id: arg}, nil
@@ -86,7 +91,7 @@ func parseReceiveTarget(arg string) (receiveTarget, error) {
 		if strings.Contains(arg, "#") {
 			return receiveTarget{}, &Error{
 				Code:    ExitUsage,
-				Message: "a link with a password (the part from # on) is not accepted as an argument, because arguments stay in the shell history; leave out that part and type the password when asked, or save the whole link in a file and use --url-file <path>",
+				Message: "a link with a password (the part from # on) is not accepted as an argument, because arguments stay in the shell history; leave out that part and type it when asked, or save the whole link in a file and use --url-file <path>",
 			}
 		}
 		link, err := protocol.ParseShareLink(arg)
@@ -95,12 +100,8 @@ func parseReceiveTarget(arg string) (receiveTarget, error) {
 		}
 		return receiveTarget{origin: link.Origin, id: link.ID}, nil
 	}
-	// A file that exists but cannot be opened is reported when it is read.
-	if _, err := os.Stat(arg); arg == "-" || (err != nil && !errors.Is(err, os.ErrPermission)) {
-		return receiveTarget{}, &Error{
-			Code:    ExitUsage,
-			Message: "the argument is not a complete secret ID or share link, and there is no file with that name; " + receiveForms + "; the password is not an argument, you are asked for it",
-		}
+	return receiveTarget{}, &Error{
+		Code:    ExitUsage,
+		Message: "the argument is not a complete secret ID or share link; " + receiveForms + "; the key is not an argument, you are asked for it",
 	}
-	return receiveTarget{attachment: arg}, nil
 }

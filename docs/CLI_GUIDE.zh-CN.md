@@ -6,7 +6,7 @@
 
 [安装](#安装) · [发送](#发送) · [发送文件](#发送文件) · [发邮件给收件人](#发邮件给收件人) · [打开密信](#打开密信) · [撤回密信](#撤回密信) · [API token](#api-token) · [退出码](#退出码)
 
-同一个 CLI 可以连接两种 Server：本仓库里的**开源 Server**，由你[自己部署](SELF_HOSTING.zh-CN.md)；以及 `secrex.scaletag.top` 上的**闭源 Server**，这是默认的。账户、API token、网站和邮件发送只有闭源 Server 才有，其余功能两种都能用。要用自己部署的 Server，每条命令都要加上 `--host` 和它的域名。
+同一个 CLI 可以连接两种 Server：本仓库里的**开源 Server**，由你[自己部署](SELF_HOSTING.zh-CN.md)；以及 `secrex.scaletag.top` 上的**闭源 Server**，这是默认的。账户、API token、预设 key、GitHub Actions OIDC、网站和邮件发送只有闭源 Server 才有，其余功能两种都能用。要用自己部署的 Server，每条命令都要加上 `--host` 和它的域名。
 
 想看简短的选项列表，可以运行 `secrex send --help`、`secrex receive --help`、`secrex end --help`、`secrex revoke --help` 或 `secrex token --help`。
 
@@ -51,6 +51,8 @@ Secrex is ready. Run: secrex --help
 | 不注册直接发 | 两种都行 | 不用 | 不能 | 不会 |
 | 保存 [API token](#api-token) 后发送 | 只有闭源 Server | 要 | 能 | 不会 |
 | 保存 API token 后[用邮件发](#发邮件给收件人) | 只有闭源 Server | 要 | 能 | 会 |
+
+在 GitHub Actions 里，还可以[不存 token](CI.zh-CN.md#github-actions-里不用存-token) 直接发送。
 
 要直接输入文字，运行：
 
@@ -114,17 +116,56 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--attach report.pdf` | 发送一个文件。可以重复写，最多 3 个，每个不超过 1 MiB。 |
 | `--title-file title.txt` | 加上标题，标题从文件读取。最多 120 个字符，且不超过 480 字节。 |
 | `--expires 1h` | 密信等待打开的时间：`15m`（15 分钟）、`1h`（1 小时）、`1d`（1 天）或 `7d`（7 天，默认）。 |
-| `--email-to name@example.com` | 把链接和密码放进加密附件，发到一个邮箱地址。只能用闭源 Server，并且需要 API token。 |
-| `--attachment-password-file file.txt` | 与 `--email-to` 一起用：附件密码使用这个文件里的，不随机生成。见[自己指定附件密码](#自己指定附件密码)。 |
+| `--email-to name@example.com` | 把 ID 和打开方法发到一个邮箱地址，邮件里没有密码。只能用闭源 Server，并且需要 API token 或 `--oidc-rule`。 |
+| `--key-file key.txt` | 用这个文件里的[预设 key](#使用预设-key) 加密，不随机生成密码。写 `-` 则从 stdin 读取。只能用闭源 Server。 |
+| `--oidc-rule sxg_...` | 用 GitHub Actions 规则登录，代替 API token。见[在 CI 里使用 Secrex](CI.zh-CN.md)。 |
 | `--url-out link.txt` | 把分享链接存进新文件，不在屏幕上显示。 |
-| `--password-out pass.txt` | 把密码存进新文件，不在屏幕上显示。 |
+| `--password-out pass.txt` | 把随机生成的密码存进新文件，不在屏幕上显示。不能和预设 key 一起用。 |
 | `--revoke-out revoke.json` | 把撤回码存进新文件，不在屏幕上显示。这个文件可以直接用于 `secrex revoke --revoke-file`。 |
 | `--json` | 用 JSON 格式输出结果，供脚本使用。 |
 | `--host secrex.example.com` | 使用其他服务器，不用默认的 `secrex.scaletag.top`。 |
 
 `--url-out`、`--password-out` 和 `--revoke-out` 指定的文件不能已经存在。如果其中一个文件写入失败，命令会报错停止，但密信已经创建。没有用 `--email-to` 时，还没存下来的信息就找不回来了，请重新发送。
 
-使用 `--json` 时，输出包含 `url`、`id`、`expiresAt`（从 1970 年起的毫秒数）、`revocable`、`password` 和 `revokeCode`。已经存进文件的密码或撤回码不会出现在输出里。同时使用 `--email-to` 时，还有 `email`（`sent`、`failed` 或 `unconfirmed`）；只要邮件不是发送失败，还会有 `attachmentPassword`。如果附件密码是[你自己指定的](#自己指定附件密码)，输出里不会有这个密码，而是有 `attachmentPasswordProvided: true`。
+使用 `--json` 时，输出包含 `url`、`id`、`expiresAt`（从 1970 年起的毫秒数）、`revocable`、`password` 和 `revokeCode`。已经存进文件的密码或撤回码不会出现在输出里。使用[预设 key](#使用预设-key) 时，没有 `password`，而是有 `keyProvided: true`。使用 `--email-to` 时，还有 `email`（`sent`、`failed` 或 `unconfirmed`）。
+
+### 使用预设 key
+
+**只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 开源 Server 没有预设 key。
+
+一般情况下，Secrex 为每封密信随机生成一个新密码。使用**预设 key** 时，你和收件人约定一次，之后可以重复使用。收件人输入它的方式和输入密码一样。
+
+1. 登录 <https://secrex.scaletag.top>，打开 **Preset keys** 页面（英文），添加一个 key。网站可以替你生成。它只显示一次。每个账户最多 5 个，随时可以删除。
+2. 打电话或用聊天软件把 key 告诉收件人，不要用邮件。
+3. 如果这台电脑上还没有保存 [API token](#api-token)，先保存。
+4. 把 key 存进文件，然后发送：
+
+   ```sh
+   secrex send --key-file key.txt
+   ```
+
+也可以不用文件，改用环境变量 `SECREX_KEY`，例如[在 CI 里](CI.zh-CN.md)。`--key-file` 优先于它。写 `--key-file -` 时，从 stdin 读取 key；如果是在终端里，Secrex 会询问，并且不显示你输入的内容。这时文字不能也从 stdin 读取。
+
+key 不能直接写在命令里，使用 `--key` 会报错。文件末尾的一个换行会被去掉，其余部分原样使用，大小写和空格都算。Secrex 始终不会显示这个 key，只会显示：
+
+```text
+Key: the one you provided
+```
+
+预设 key 必须符合下面的要求：
+
+- 长度为 16 到 256 个字符；
+- 只含英文字母、数字、空格和美式键盘上的符号；
+- 开头和结尾都不是空格；
+- 不能只是同样的 1 到 8 个字符反复出现。
+
+不用说明用的是哪一个 key，服务器会自己找到。如果它不是你的任何一个预设 key，或者你没有用 token 登录，就什么都不会发出，Secrex 也不会改用随机密码。
+
+**密信有多安全，取决于这个 key 有多强。** key 本身不会离开你的电脑，但拿到服务器数据的人可以在自己的电脑上不限次数地猜，所以：
+
+- 要用长的随机 key，例如网站生成的，或用 `openssl rand -base64 24` 生成的。
+- 不同的收件人用不同的 key。知道 key 又拿到 ID 的人，就能打开用它发送的密信。
+- 如果可能泄露，请在网站上删除它，再添加新的。删除 key 不影响已经发出的密信，其中还没人打开的要[撤回](#撤回密信)。
 
 ### 把文字写在命令里
 
@@ -142,27 +183,11 @@ some-command | secrex send --message-file -
 
 文字在到达 Secrex 之前，还可能被终端改掉。Git Bash 会把以 `/` 开头的参数改写成 Windows 路径，Windows PowerShell 5.1 会去掉参数里的双引号。用 `--message-file -` 可以避免参数被改写。
 
-密码、token 和撤回码始终不能写在命令里。
+密码、key、token 和撤回码始终不能写在命令里。
 
 ## 在 CI 里使用
 
-[README 里的例子](../README.zh-CN.md#在-ci-里使用)在 GitHub Actions 里安装 Secrex，并用邮件发送一封密信。下面说明其中的做法，其他 CI 系统也适用：
-
-- **文字**：从 CI 系统的 secret 经环境变量传入，写成 `"$MESSAGE"`，引号不能省。不要在 `run` 里直接写 `${{ secrets.MESSAGE }}`：GitHub 会把文字原样放进脚本，其中的一部分可能被 shell 当成命令执行。
-- **Token**：`secrex send` 优先使用环境变量 `SECREX_TOKEN`，其次才用[已保存的 token](#api-token)。空的变量当作没有设置，token 前后的空格和换行会被忽略。格式不对会报错，不会改用已保存的 token，也不会以访客身份发送。其他命令不使用这个变量，`secrex token status` 也只显示已保存的 token。
-- **服务器**：`SECREX_TOKEN` 默认属于 `secrex.scaletag.top`。如果你的 token 属于其他服务器，请把 `SECREX_TOKEN_HOST` 设为那台服务器，写法和 `--host` 相同。发送到别的服务器时，不会使用这个 token，Secrex 会显示一句提示，然后使用为目标服务器保存的 token，没有就以访客身份发送。
-- **附件密码**：`SECREX_ATTACHMENT_PASSWORD` 里放事先与收件人约定的密码，见[自己指定附件密码](#自己指定附件密码)。空的变量当作没有设置，这时密码随机生成。没有用 `--email-to` 时，`secrex send` 会忽略这个变量。
-- **找到命令**：GitHub 的 Ubuntu runner 已经把 `~/.local/bin` 放在 `PATH` 里，所以安装后马上就能用 `secrex`，在同一个 step 里也可以。如果其他 runner 找不到它，在安装的 step 里加上这一行，从下一个 step 开始生效：
-
-  ```sh
-  echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-  ```
-
-**日志里会有什么。** 如果不用 `--json` 并存进文件，密码、撤回码和随机生成的附件密码都会出现在日志里。你自己指定的附件密码始终不会显示。例子把它们存进文件，因为有 `umask 077`，只有 runner 的用户能读。报错仍会出现在日志里，但不含这些值。如果文件写不进去（例如磁盘已满），密信已经创建，但这些值会丢失。使用 `--email-to` 时，报错会说明这一点、邮件有没有发出，以及要不要重新发送。如果附件密码是你指定的，收件人仍然能打开那次的邮件附件；如果是随机生成的，就没有人能打开。
-
-**邮件发送失败时**，这个 step 会以退出码 `7` 失败，但密信已经创建，文件里有链接、密码和撤回码。如果文件里的 `email` 是 `unconfirmed`，请先问收件人有没有收到，再决定是否重发。
-
-**这个文件**里有密信的链接和密码，不要把它打印出来，也不要作为 artifact 上传。在例子里，它不含附件密码，因为收件人已经知道了。如果没有设置 `SECREX_ATTACHMENT_PASSWORD`，附件密码会随机生成，而且只存在这个文件里，名称是 `attachmentPassword`。这在 CI 里很不方便：在 GitHub 提供的 runner 上，job 结束后这个文件就没有了，而没有密码，收件人打不开附件。
+见[在 CI 里使用 Secrex](CI.zh-CN.md)，里面有 GitHub Actions 存 token 和不存 token 的两种用法，也适用于其他 CI 系统。
 
 ## 发送文件
 
@@ -202,41 +227,10 @@ secrex send --email-to sam@example.com --attach report.pdf
 ```
 
 - 要先[注册](../README.zh-CN.md#注册)：需要闭源 Server 的账户和 API token。
-- 收件人会收到主题为 `You received an encrypted Secrex share` 的邮件，附件是 `secrex-share.tar.gz.enc`。邮件里会显示你的账户邮箱。
-- 随机生成的附件密码只显示一次。请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。
-- 邮件里没有撤回码，请自己留好。
+- 收件人会收到主题为 `You received a Secrex secret` 的英文邮件，里面有 ID，以及安装 Secrex 和打开密信的命令。邮件没有附件，会显示你的账户邮箱。
+- **邮件里没有密码。** 请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。如果用的是[预设 key](#使用预设-key)，收件人已经知道要输入什么。
+- 邮件里也没有撤回码，请自己留好。
 - 每个账户 24 小时内最多发 10 封邮件，邮件服务拒收或没有确认的也算在内。
-
-### 自己指定附件密码
-
-不指定时，每封邮件都会随机生成一个新的附件密码。你也可以改用事先打电话或用聊天软件与收件人约定的密码，例如在 CI 里。把密码放在下面其中一处：
-
-- 环境变量 `SECREX_ATTACHMENT_PASSWORD`。
-- 文件：`--attachment-password-file file.txt`，写 `-` 则从 stdin 读取。它优先于环境变量。只能有一个选项读取 stdin，这时也不能直接输入文字。
-
-密码不能直接写在命令里。末尾的一个换行会被去掉，其余部分原样使用，大小写、空格和横线都算。Secrex 不会显示这个密码，只会显示：
-
-```text
-Attachment password: the one you provided
-If the recipient does not have it yet, pass it on by phone or chat. Do not send it by email.
-```
-
-密码必须符合下面的要求，否则 Secrex 会拒绝，什么都不会发出：
-
-- 长度为 16 到 256 个字符；
-- 只含英文字母、数字、空格和美式键盘上的符号；
-- 开头和结尾都不是空格；
-- 不能只是同样的 1 到 8 个字符反复出现。
-
-**附件有多安全，取决于这个密码有多强。** 拿到附件的人可以在自己的电脑上不限次数地猜密码，所以：
-
-- 要用长的随机密码，例如网站生成的，或用 `openssl rand -base64 24` 生成的。
-- 不同的收件人用不同的密码。
-- 如果可能泄露，请更换。
-
-**为 API token 设置附件密码。** 在 <https://secrex.scaletag.top> 创建 token 时，可以一并设置附件密码。设置后，用这个 token 发的每封邮件都必须用这个密码，否则什么都不会发出。它不能修改，要更换就新建一个 token，并吊销旧的。这只能防止用错密码，不能作为证明：服务器只核对 CLI 报告的值，无法检查附件真正用的是哪个密码。开源 Server 没有这些功能。
-
-收件人的 Secrex 也要是支持这种附件的版本。如果提示 `this file is not a valid Secrex attachment`，请收件人重新运行安装命令。
 
 ## 打开密信
 
@@ -244,15 +238,16 @@ If the recipient does not have it yet, pass it on by phone or chat. Do not send 
 
 | 你拿到的是 | 命令 |
 | --- | --- |
-| 邮件附件（只有闭源 Server 才有） | `secrex receive secrex-share.tar.gz.enc` |
-| ID | `secrex receive EXAMPLE-ID-NOT-REAL-0A` |
+| ID，例如邮件里的 | `secrex receive EXAMPLE-ID-NOT-REAL-0A` |
 | 分享链接 | `secrex receive https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A` |
 
-Secrex 会询问密码，输入或粘贴时屏幕上不会显示。然后它会显示文字，并保存标题和文件。打开附件时，要先进入保存附件的文件夹，例如运行 `cd ~/Downloads`。在 WSL 里，Windows 的文件夹在 `/mnt/c/Users/` 下面。
+Secrex 会询问提取 key（`Extraction key`），也就是发件人告诉你的密码，或者你们约定的预设 key。输入或粘贴时屏幕上不会显示。
+
+然后 Secrex 在终端里显示文字。标题和文件会存进当前文件夹里新建的 `secrex-` 开头的文件夹，并显示位置。两者都没有时，不会新建文件夹。
 
 **密信只能打开一次。** 请在网络稳定时打开，并在关闭终端之前把文字复制出来，Secrex 不会保存它。如果打开时网络断了，密信可能已经算作打开过。这时如果 Secrex 提示密信不可用，请发件人重新发送。
 
-**密码输错了**可以重新输入，一共 3 次。输错不会用掉密信。用 ID 或链接打开时，不管是密码错还是密信已经不可用，服务器的回答都一样，所以 Secrex 无法告诉你是哪一种。
+**key 输错了**可以重新输入，一共 3 次。输错不会用掉密信。不管是 key 错还是密信已经不可用，服务器的回答都一样，所以 Secrex 无法告诉你是哪一种。
 
 **密信在别的服务器上**时，要加上 `--host` 和服务器的域名。从 ID 看不出它属于哪个服务器，不写 `--host` 就一律向闭源 Server `secrex.scaletag.top` 查询：
 
@@ -260,7 +255,7 @@ Secrex 会询问密码，输入或粘贴时屏幕上不会显示。然后它会�
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-**三种写法怎样区分：** 22 个字符并且符合 ID 格式的，就当作 ID，以 `-` 开头或者有同名文件时也一样；要打开这样的文件，请在文件名前加上 `./`。含有 `://` 的当作链接。其他的都当作文件，文件必须存在。如果链接里带有密码（`#` 和后面的部分），请去掉再用，因为命令会留在终端的历史记录里。
+如果链接里带有密码（`#` 和后面的部分），请去掉再用，因为命令会留在终端的历史记录里。
 
 ### 读取选项
 
@@ -269,13 +264,11 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 | 选项 | 作用 |
 | --- | --- |
 | `--url-file url.txt` | 从这个文件读取分享链接。 |
-| `--password-file pass.txt` | 从这个文件读取密码，不再询问。也可以和 ID 或链接一起用。 |
-| `--attachment secrex-share.tar.gz.enc` | 打开邮件附件，和直接写文件名一样。 |
-| `--attachment-password-file file.txt` | 从文件读取附件密码，不再询问。没有用这个选项时，如果设置了环境变量 `SECREX_ATTACHMENT_PASSWORD`，就使用它。这两种方式都只试一次。 |
+| `--key-file key.txt` | 从这个文件读取密码或预设 key，不再询问，只试一次。没有用这个选项时，如果设置了环境变量 `SECREX_KEY`，就使用它。`--password-file` 的作用相同。 |
 | `--session-file session.json` | 继续使用还没结束的阅读会话，见[下文](#5-分钟内再次读取)。 |
 | `--host secrex.example.com` | 密信不在 `secrex.scaletag.top` 上时必须写。 |
 
-**内容放在哪里。** 像第一个表那样直接写 ID、链接或文件名时，文字会显示出来，下面的选项都可以不写。使用 `--url-file` 或 `--attachment` 时至少要写一个，否则命令会在打开密信之前停止。
+**内容放在哪里。** 像第一个表那样直接写 ID 或链接时，文字会显示出来，下面的选项都可以不写。使用 `--url-file` 时至少要写一个，否则命令会在打开密信之前停止。
 
 | 选项 | 作用 |
 | --- | --- |
@@ -331,7 +324,7 @@ secrex end --session-file session.json
 
 ```text
 File "report.pdf": NOT SAVED: failed to write private output file
-error: part of the secret could not be saved, as listed above. It was not destroyed on the server. Until 2030-01-01T09:20:00Z you can receive it again: use the same link or attachment and password, add --session-file with the path /home/sam/secrex-1234567890/secrex-session.json, and choose output paths that do not exist yet
+error: part of the secret could not be saved, as listed above. It was not destroyed on the server. Until 2030-01-01T09:20:00Z you can receive it again: use the same ID or link and key, add --session-file with the path /home/sam/secrex-1234567890/secrex-session.json, and choose output paths that do not exist yet
 ```
 
 提示中的时间最晚是打开后 5 分钟，所以收件人要马上处理：
@@ -342,8 +335,6 @@ error: part of the secret could not be saved, as listed above. It was not destro
    ```sh
    secrex receive EXAMPLE-ID-NOT-REAL-0A --session-file "/home/sam/secrex-1234567890/secrex-session.json"
    ```
-
-   如果打开的是邮件附件，把 ID 换成附件的文件名。换过文件夹的话，请写完整路径。
 
 如果提示说阅读会话也没能保存，就无法重新接收了。请留好已保存的内容，并请发件人重新发送其余部分。
 
@@ -380,7 +371,7 @@ secrex token delete   # 删除 token，恢复访客发送
 ```
 
 - token 只会发往保存时对应的服务器，而且只在发送时使用。
-- 在 CI 里请改用环境变量 `SECREX_TOKEN`，见[在 CI 里使用](#在-ci-里使用)。
+- 在 CI 里请改用环境变量 `SECREX_TOKEN` 或 GitHub Actions OIDC，见[在 CI 里使用 Secrex](CI.zh-CN.md)。
 - token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。
 - 在终端里使用 Secrex 不需要你的账户密码，请不要在终端里输入。
 
@@ -452,8 +443,8 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 | `0` | 成功 |
 | `2` | 选项、输入格式、链接或服务器名有误，或内容太大 |
 | `3` | 网络或 `curl` 出错 |
-| `4` | 服务器拒绝了请求，例如密信不可用、API token 不被接受、附件密码与 token 设置的不一致，或请求太多 |
-| `5` | 内容或邮件附件无法解密 |
+| `4` | 服务器拒绝了请求，例如密信不可用、API token 或预设 key 不被接受，或请求太多 |
+| `5` | 内容无法解密 |
 | `6` | 文件无法读取或写入，或收到的内容没能全部保存 |
 | `7` | 使用 `--email-to` 时：密信已创建，但邮件没有发出或无法确认，或本机的后续步骤失败 |
 

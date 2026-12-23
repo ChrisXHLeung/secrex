@@ -18,6 +18,8 @@ const maxServerErrorLen = 200
 type ServerError struct {
 	StatusCode int
 	Message    string
+	// Code is the machine-readable reason, such as "not_found". It is empty if the server sent a sentence.
+	Code string
 }
 
 func (e *ServerError) Error() string {
@@ -39,14 +41,17 @@ func IsUnavailable(err error) bool {
 	return errors.As(err, &serverErr) && serverErr.StatusCode == 404 && serverErr.Message == unavailableMessage
 }
 
-// passwordMismatchCode is the answer to a create or email request if the API token has an attachment
-// password and the request reports a different one or none.
-const passwordMismatchCode = "attachment_password_mismatch"
-
-// IsPasswordMismatch reports whether the server refused to create a secret because of the attachment password.
-func IsPasswordMismatch(err error) bool {
+// IsPresetKeyMismatch reports whether the server refused to create a secret because its key is not one of
+// the account's preset keys.
+func IsPresetKeyMismatch(err error) bool {
 	var serverErr *ServerError
-	return errors.As(err, &serverErr) && serverErr.StatusCode == 403 && serverErr.Message == passwordMismatchCode
+	return errors.As(err, &serverErr) && serverErr.StatusCode == 403 && serverErr.Code == "preset_key_mismatch"
+}
+
+// IsPresetKeyLimit reports whether the server refused to create a secret after too many wrong preset keys.
+func IsPresetKeyLimit(err error) bool {
+	var serverErr *ServerError
+	return errors.As(err, &serverErr) && serverErr.StatusCode == 429 && serverErr.Code == "preset_key_limit"
 }
 
 // Client implements the Secrex v1 client lifecycle over an injected Transport.
@@ -78,11 +83,14 @@ type SendInput struct {
 	ExpiresInMinutes int
 	// APIToken authenticates the sender. Empty means sending as a guest.
 	APIToken string
-	// AttachmentCheck is set if the secret will be emailed. See transport.Request.
-	AttachmentCheck string
+	// Key is the preset key to encrypt with. Nil means a new random key.
+	Key []byte
+	// KeyCheck is set together with Key. See transport.Request.
+	KeyCheck string
 }
 
-// SendResult holds the share link, password, and optional private revoke code returned by Send.
+// SendResult holds the share link and optional private revoke code returned by Send. Password is the random
+// key, and empty if SendInput has a Key.
 type SendResult struct {
 	Origin     string
 	ID         string
@@ -95,10 +103,10 @@ type SendResult struct {
 
 // ReceiveInput holds inputs for claiming and decrypting a Secrex secret.
 type ReceiveInput struct {
-	Origin   string
-	ID       string
-	Password string
-	Session  string
+	Origin  string
+	ID      string
+	Key     []byte
+	Session string
 }
 
 // ReceiveResult holds the active session metadata and decrypted bundle returned by Receive.
@@ -130,7 +138,7 @@ func sanitizeServerMessage(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
-		if (r >= 0x00 && r <= 0x1f) || r == 0x7f {
+		if r <= 0x1f || (r >= 0x7f && r <= 0x9f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
 			continue
 		}
 		if b.Len() >= maxServerErrorLen {
@@ -148,7 +156,7 @@ func defaultStatusMessage(statusCode int) string {
 	case 401:
 		return "API token is missing, invalid, or revoked"
 	case 403:
-		return "invalid request origin"
+		return "the server refused the request"
 	case 404:
 		return "secret is unavailable, expired, already claimed, or credential is incorrect"
 	case 409:
@@ -164,22 +172,44 @@ func defaultStatusMessage(statusCode int) string {
 	}
 }
 
-func parseServerError(resp transport.Response) error {
-	msg := ""
-	// A 401 body carries only the machine code "invalid_token", so the readable default is used instead.
-	if len(resp.Body) > 0 && resp.StatusCode != 401 {
-		var errResp protocol.ErrorResponse
-		if err := json.Unmarshal(resp.Body, &errResp); err == nil {
-			msg = sanitizeServerMessage(errResp.Error)
+// codeMessages explains the error codes of the closed-source server that need more than the status code.
+var codeMessages = map[string]string{
+	"preset_key_limit": "too many attempts with a key that is not one of your preset keys; check the key, wait a while, and try again",
+	"oidc_limit":       "too many failed GitHub Actions sign-ins; check the rule ID and the rule, wait a while, and run the job again",
+}
+
+// isErrorCode reports whether an error text is a machine-readable code, such as "not_found".
+func isErrorCode(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if c := text[i]; !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '_' {
+			return false
 		}
 	}
-	if msg == "" {
-		msg = defaultStatusMessage(resp.StatusCode)
+	return text != ""
+}
+
+func parseServerError(resp transport.Response) *ServerError {
+	result := &ServerError{StatusCode: resp.StatusCode, Message: defaultStatusMessage(resp.StatusCode)}
+	var errResp protocol.ErrorResponse
+	if json.Unmarshal(resp.Body, &errResp) != nil {
+		return result
 	}
-	return &ServerError{
-		StatusCode: resp.StatusCode,
-		Message:    msg,
+	text := sanitizeServerMessage(errResp.Error)
+	switch {
+	case isErrorCode(text):
+		result.Code = text
+		if message, ok := codeMessages[text]; ok {
+			result.Message = message
+			return result
+		}
+		// A 401 needs no code: the readable message says it all.
+		if resp.StatusCode != 401 {
+			result.Message += " (" + text + ")"
+		}
+	case text != "" && resp.StatusCode != 401:
+		result.Message = text
 	}
+	return result
 }
 
 // Send encrypts the secret bundle locally, derives independent revoke credentials,
@@ -201,7 +231,7 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 		Title: in.Title,
 		Text:  in.Text,
 		Files: in.Files,
-	})
+	}, in.Key)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -226,12 +256,12 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 	defer crypto.Wipe(reqBody)
 
 	resp, err := c.transport().Do(ctx, transport.Request{
-		Origin:          origin,
-		Path:            "/api/secrex/",
-		Body:            reqBody,
-		RevokeVerifier:  revokeCreds.Verifier,
-		APIToken:        in.APIToken,
-		AttachmentCheck: in.AttachmentCheck,
+		Origin:         origin,
+		Path:           protocol.CreatePath,
+		Body:           reqBody,
+		RevokeVerifier: revokeCreds.Verifier,
+		APIToken:       in.APIToken,
+		KeyCheck:       in.KeyCheck,
 	})
 	if err != nil {
 		return SendResult{}, err
@@ -272,9 +302,6 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 	if !crypto.IsValidID(in.ID) {
 		return ReceiveResult{}, fmt.Errorf("%w: invalid secret id", crypto.ErrInvalidInput)
 	}
-	if !crypto.IsValidPassword(in.Password) {
-		return ReceiveResult{}, fmt.Errorf("%w: invalid share password", crypto.ErrInvalidInput)
-	}
 
 	session := in.Session
 	if session == "" {
@@ -286,13 +313,14 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 		return ReceiveResult{}, fmt.Errorf("%w: invalid session token", protocol.ErrInvalidSessionRecord)
 	}
 
-	claim, err := crypto.DeriveClaim(in.ID, in.Password)
+	keys, err := crypto.DeriveSecretKeys(in.ID, in.Key)
 	if err != nil {
 		return ReceiveResult{}, err
 	}
+	defer keys.Wipe()
 
 	reqBody, err := json.Marshal(protocol.ClaimRequest{
-		Claim:   claim,
+		Claim:   keys.Claim,
 		Session: session,
 	})
 	if err != nil {
@@ -320,7 +348,7 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 		return ReceiveResult{}, &ServerError{StatusCode: 404, Message: "reading session has expired"}
 	}
 
-	bundle, err := crypto.DecryptSecretBundle(in.ID, in.Password, crypto.EncryptedPayload{
+	bundle, err := crypto.DecryptSecretBundle(in.ID, keys, crypto.EncryptedPayload{
 		ID:        in.ID,
 		Body:      claimResp.Body,
 		BodyNonce: claimResp.BodyNonce,

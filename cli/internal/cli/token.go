@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
@@ -44,15 +45,7 @@ const (
 	tokenHostEnv = "SECREX_TOKEN_HOST"
 )
 
-// takeEnv returns the value of an environment variable and removes it from the environment, so that no
-// child process inherits it.
-func takeEnv(name string) string {
-	value := os.Getenv(name)
-	_ = os.Unsetenv(name)
-	return value
-}
-
-// sendToken is the API token that a send command uses. value is empty for a guest.
+// sendToken is the API token or short-lived token that a send command uses. value is empty for a guest.
 type sendToken struct {
 	value string
 	name  string // what messages call the token
@@ -94,6 +87,32 @@ func (a *App) resolveToken(origin, envToken string) (sendToken, error) {
 		name:  "the saved API token",
 		fix:   fmt.Sprintf("save a valid token with 'secrex token set%s', or send as a guest after 'secrex token delete%s'", hostArg(origin), hostArg(origin)),
 	}, nil
+}
+
+// needsAccountError explains how to provide the credential that a send command lacks.
+func needsAccountError(problem, origin string) error {
+	variables := tokenEnv
+	if origin != protocol.DefaultOrigin {
+		variables = fmt.Sprintf("%s together with %s=%s", tokenEnv, tokenHostEnv, hostOf(origin))
+	}
+	return &Error{
+		Code: ExitUsage,
+		Message: fmt.Sprintf("%s, but none is saved for %s%s; run 'secrex token set%s' first, set %s, or use %s in GitHub Actions",
+			problem, hostOf(origin), nothingCreated, hostArg(origin), variables, oidcRuleFlag),
+	}
+}
+
+func isRejectedToken(err error) bool {
+	var serverErr *client.ServerError
+	return errors.As(err, &serverErr) && serverErr.StatusCode == 401
+}
+
+func rejectedTokenError(token sendToken, err error) error {
+	return &Error{
+		Code:    ExitServer,
+		Message: fmt.Sprintf("server error (HTTP 401): %s is invalid or has been revoked, so no secret was created; %s", token.name, token.fix),
+		Err:     err,
+	}
 }
 
 func (a *App) runToken(args []string) error {
@@ -211,11 +230,12 @@ Manages the optional API token that 'secrex send' uses to identify you. One toke
 saved per host, and it is sent only to that host. Without a token, secrets are sent as a
 guest. receive, end, and revoke never use a token.
 
-API tokens and 'secrex send --email-to' work only with the closed-source server
-secrex.scaletag.top, not with the open-source server. Everything else works with both.
+API tokens work only with the closed-source server secrex.scaletag.top, not with the
+open-source server.
 
-For CI, 'secrex send' can take the token from the environment variable SECREX_TOKEN instead
-(see 'secrex send --help'). The commands below are only about saved tokens.
+For CI, 'secrex send' can take the token from the environment variable SECREX_TOKEN instead,
+or do without one with --oidc-rule (see 'secrex send --help'). The commands below are only
+about saved tokens.
 
 Commands:
   set     Save a token, replacing any previous one. Type it at the hidden prompt or pass it

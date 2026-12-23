@@ -26,15 +26,14 @@ secrex/
 │   ├── README.md
 │   ├── cmd/secrex/main.go
 │   └── internal/
-│       ├── attachment/           # Encrypted email attachment (create and open, in memory)
 │       ├── cli/                  # Subcommands (send, receive, end, revoke, token, help) & exit codes
 │       ├── client/               # Secrex v1 API client
-│       ├── crypto/               # HKDF-SHA-256, AES-256-GCM, gzip v2 bundle framing & wipe
+│       ├── crypto/               # Argon2id key derivation, AES-256-GCM, preset key checks, gzip v2 bundle framing & wipe
 │       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses
 │       ├── protocol/             # HTTPS origin/host/endpoint/share-link validation & types
 │       ├── tokenstore/           # Per-host API token storage in the user config directory
 │       ├── transport/            # Hardened curl HTTPS transport (TLS >= 1.2, no redirects)
-│       └── ttyinput/             # Terminal input: hidden passwords and typed text (Unix, Windows console, Git Bash)
+│       └── ttyinput/             # Terminal input: hidden keys and typed text (Unix, Windows console, Git Bash)
 ├── docs/                         # User, self-hosting, and developer documentation
 ├── tests/                        # Tests, run only in GitHub Actions
 ├── Dockerfile                    # Server image
@@ -44,8 +43,8 @@ secrex/
 
 ## Encryption and security boundary
 
-- **Encryption happens only in the client.** Encryption, key derivation, compression, and decryption run in `Secrex_cli` (`secrex-v1` protocol: HKDF-SHA-256 and AES-256-GCM with length-prefixed AAD that binds protocol version, secret ID, and purpose).
-- **What the server never receives**: plaintext text, titles, or attached files, share passwords, data encryption keys (DEKs), and URL `#fragment` values.
+- **Encryption happens only in the client.** Encryption, key derivation, compression, and decryption run in `Secrex_cli` (`secrex-v1` wire protocol; keys come from the secret ID and the extraction key through Argon2id and HMAC-SHA-256, and content is encrypted with AES-256-GCM with length-prefixed AAD that binds protocol version, secret ID, and purpose).
+- **What the server never receives**: plaintext text, titles, or attached files, extraction keys, data encryption keys (DEKs), and URL `#fragment` values.
 - **What the server stores**: encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers. The `secrex_history` table keeps each ID, creation time, state, and finish time after the payload is deleted.
 - **Database encryption at rest**: the SQLite database is encrypted with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY`, which is read only from the process environment. A missing or malformed key stops the server at startup, and the key is never logged.
 - **Atomic single read**: claiming uses SQLite `IMMEDIATE` write transactions, so concurrent attempts produce at most one winning session. Claims with any other session get `404`. The winning session can claim again until it expires.
@@ -117,9 +116,9 @@ Other request bodies are limited to 24 KB. Errors are JSON, `{ "error": "..." }`
 `Secrex_cli` needs Go 1.22 or later to build and `curl` to run. Besides the Go standard library, it uses only `golang.org/x/crypto` (Argon2id and PBKDF2) and `golang.org/x/sys`, which that needs. The build downloads both modules and checks them against `go.sum`. The CLI calls `curl` directly over HTTPS on port `443`: TLS 1.2 or later, certificate verification on, redirects refused, `-q` as the first argument, and `CURL_HOME` removed. Request bodies go through stdin, or through a private temporary file when stdin carries an API token.
 
 - **Default server**: `https://secrex.scaletag.top` (closed source). Use `--host <your-https-domain>` for a self-hosted server.
-- **Sensitive input**: messages, titles, passwords, share URLs, session tokens, and revoke codes are read from local files or stdin (`-`). In a terminal, `send` also asks for the text, and `receive` asks for passwords at a hidden prompt. API tokens come from a hidden prompt or stdin, and `send` also reads `SECREX_TOKEN` and removes it from the environment of child processes. An attachment password comes from a hidden prompt (`receive`), a random generator (`send`), `--attachment-password-file`, or `SECREX_ATTACHMENT_PASSWORD`, which is removed in the same way. None of these are accepted as arguments, except that `send --message` accepts the text and `receive` accepts a secret ID or a share link without its `#fragment`.
+- **Sensitive input**: messages, titles, extraction keys, share URLs, session tokens, and revoke codes are read from local files or stdin (`-`). In a terminal, `send` also asks for the text, and `receive` asks for the extraction key at a hidden prompt. API tokens come from a hidden prompt or stdin, and `send` also reads `SECREX_TOKEN` and removes it from the environment of child processes. The extraction key comes from `--key-file`, `SECREX_KEY` (removed in the same way), the hidden prompt (`receive`), or a random generator (`send`). `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is also removed. None of these are accepted as arguments, except that `send --message` accepts the text and `receive` accepts a secret ID or a share link without its `#fragment`.
 - **Output files** are created with `O_CREATE|O_EXCL|O_WRONLY` and mode `0600`. Existing files are never overwritten and symlinks are never followed.
-- **API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. `SECREX_TOKEN` comes first, but only for the default host or the one in `SECREX_TOKEN_HOST`. Tokens and `--email-to` are features of the closed-source server. With `--email-to`, both requests also have the header `X-Secrex-Attachment-Check`, which lets the closed-source server compare the attachment password with the one set for the token. The server in this repository ignores tokens and this header, and cannot send email. All other commands work with both.
+- **API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. `SECREX_TOKEN` comes first, but only for the default host or the one in `SECREX_TOKEN_HOST`. `send --oidc-rule` exchanges a GitHub Actions identity token for a short-lived token instead, which is kept only in memory. Tokens, OIDC, preset keys (header `X-Secrex-Key-Check`), and `--email-to` are features of the closed-source server. The server in this repository ignores tokens and has none of the endpoints for the others; the CLI then reports an error. Everything else works with both.
 
 Build it from the repository root:
 
