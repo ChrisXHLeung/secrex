@@ -113,7 +113,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | --- | --- |
 | `--message 'text'` | Sends this text instead of asking for it. See [Text as an argument](#text-as-an-argument). |
 | `--message-file note.txt` | Sends the text in this file instead of asking for it. The text must be UTF-8 and at most 12,000 bytes. |
-| `--attach report.pdf` | Sends a file. Repeat it for up to 3 files, each 1 MiB or smaller. |
+| `--attach report.pdf` | Sends one file or one folder. Can be used only once. See [Send files](#send-files) for the limits. |
 | `--title-file title.txt` | Adds a title, read from a file. At most 120 characters and 480 bytes. |
 | `--expires 1h` | How long the secret can wait to be opened: `15m`, `1h`, `1d`, or `7d` (the default). |
 | `--email-to name@example.com` | Emails the ID and instructions to one address, but not the password. Works only with the closed-source server and needs an API token or `--oidc-rule`. |
@@ -191,7 +191,7 @@ See [Use Secrex in CI](CI.md) for GitHub Actions with and without a stored token
 
 ## Send files
 
-The sender adds `--attach` once for each file: up to 3 files of 1 MiB each. First go to the folder that contains them, for example:
+The sender adds `--attach` with one file or one folder. To send several files, put them in a folder. First go to the place that contains it, for example:
 
 ```sh
 cd ~/Documents
@@ -203,18 +203,35 @@ Send only a file:
 secrex send --attach report.pdf --expires 1h
 ```
 
-Or send text and two files. With files, Secrex does not ask for text, so put it in a file:
+Or send text and a folder with everything in it. With `--attach`, Secrex does not ask for text, so put it in a file:
 
 ```sh
-secrex send --message-file note.txt --attach report.pdf --attach photo.png --expires 1h
+secrex send --message-file note.txt --attach photos --expires 1h
 ```
 
-The recipient opens the secret [as usual](#open-a-secret). Secrex saves the files, and the title if there is one, in a new folder inside the folder the recipient is in, and shows where:
+The limits for an attachment are:
+
+- 5 MiB (5,242,880 bytes) after compression. Secrex compresses it for you. Photos, videos, and PDF files hardly get smaller.
+- 50 MiB (52,428,800 bytes) before compression, all files together.
+- 1,000 files and folders, including the attached folder itself.
+
+Secrex sends the names, the content, and empty folders. It does not send:
+
+- **Permissions and times.** Every file arrives as readable and writable only by the recipient. A program or script must be made executable again, for example with `chmod +x`.
+- **Symbolic links and special files.** Secrex leaves them out of a folder and says how many there were.
+
+Some names are refused before anything is sent, because not every computer can store them: names with `\ : < > " | ? *` or control characters, names that end with a dot or space, names reserved by Windows such as `CON` or `nul.txt`, and names in one folder that differ only in upper and lower case. The message says which file it is.
+
+**The recipient needs an up-to-date version of Secrex** for a secret with an attachment. An older version cannot open it. On the current servers it says `Update the Secrex CLI to open this secret.`, and the secret stays unopened.
+
+The recipient opens the secret [as usual](#open-a-secret). Secrex unpacks the file or folder, and saves the title if there is one, in a new folder inside the folder the recipient is in, and shows where:
 
 ```text
-File "report.pdf": saved to /home/sam/secrex-1234567890/report.pdf
-Secrex created the folder /home/sam/secrex-1234567890 for you. Delete it when you no longer need it.
+File "report.pdf": saved to /home/sam/secrex-20300101-091500/report.pdf
+Secrex created the folder /home/sam/secrex-20300101-091500 for you. Delete it when you no longer need it.
 ```
+
+As soon as everything is saved, the server deletes the secret with its attachment. The recipient does not need `--end` for this. With `--session-out`, the secret is kept until the reading session ends.
 
 ## Send by email
 
@@ -227,7 +244,7 @@ secrex send --email-to sam@example.com --attach report.pdf
 ```
 
 - [Register](../README.md#register) first. This needs an account on the closed-source server and an API token.
-- The recipient gets an email in English with the subject `You received a Secrex secret`. It has the ID and the commands to install Secrex and open the secret. It has no attachment. The email shows your account's email address.
+- The recipient gets an email in English with the subject `You received a Secrex secret`. It has the ID and the commands to install Secrex and open the secret. If the secret has an attachment, the email says so, but it shows no file or folder names and does not contain the attachment. The email shows your account's email address.
 - **The password is not in the email.** Give it to the recipient by phone or chat, **never by email**. With a [preset key](#use-a-preset-key), the recipient already knows what to enter.
 - The revoke code is not in the email either. Keep it yourself.
 - An account can send 10 emails in 24 hours. Emails that the mail service refuses or does not confirm also count.
@@ -243,7 +260,7 @@ The recipient runs one of these commands:
 
 Secrex asks for the extraction key. That is the password that the sender gave you, or the preset key that you agreed on. It stays invisible while you type or paste it.
 
-Then Secrex shows the text in the terminal. A title and files are saved in a new `secrex-` folder inside the folder you are in, and Secrex shows where. If there is neither, no folder is created.
+Then Secrex shows the text in the terminal. A title and an attachment are saved in a new folder inside the folder you are in, and Secrex shows where. It is named after your local date and time, such as `secrex-20300101-091500`. If there is neither, no folder is created.
 
 **A secret can be opened only once**, so use a stable connection and copy the text before you close the terminal. Secrex does not save it. If the connection breaks while you open it, the secret may already count as opened. If Secrex then says that it is unavailable, ask the sender for a new one.
 
@@ -275,18 +292,18 @@ Leave out the password (`#` and what follows) from a link, because commands stay
 | `--stdout` | Shows the text in the terminal and does not save it. Control characters are shown as codes such as `\x1b`; use `--out` if you need the exact text. |
 | `--out message.txt` | Saves the text in a new file. Cannot be combined with `--stdout`. |
 | `--title-out title.txt` | Saves the title in a new file. |
-| `--attachments-dir folder` | Saves the files in this folder, which must already exist. |
-| `--session-out session.json` | Saves the reading session in a new file. Cannot be combined with `--end`. |
+| `--attachments-dir folder` | Saves the attachment in this folder. If the folder does not exist, Secrex creates it. |
+| `--session-out session.json` | Saves the reading session in a new file, and keeps a secret with an attachment on the server until the session ends. Cannot be combined with `--end`. |
 
-Anything without a place of its own is saved in a new `secrex-` folder inside the current folder. If you use one of the last three options without `--stdout` or `--out`, that includes the text; it is then saved as `secrex-text.txt`. The title is saved as `secrex-title.txt`.
+Anything without a place of its own is saved in a new folder inside the current folder, such as `secrex-20300101-091500`. If that name is taken, `-2`, `-3`, and so on is added. If you use one of the last three options without `--stdout` or `--out`, that includes the text; it is then saved as `secrex-text.txt`. The title is saved as `secrex-title.txt`.
 
-**File names.** Existing files are never overwritten. If a name is taken, the file is saved as, for example, `report (2).pdf`. Names that are not allowed are changed to safe ones. Secrex shows the name it used.
+**File names.** Existing files are never overwritten. An attachment keeps its name. If that name is already in the folder from `--attachments-dir`, nothing is unpacked; see [below](#if-something-could-not-be-saved). Files that were sent with an older version of Secrex, and the text and title, get another name instead, such as `report (2).pdf`.
 
 **Checks before opening.** Secrex first tests whether it can write to the places you chose. If it cannot, it stops with an error and the secret stays unopened.
 
 ## Delete the secret from the server at once
 
-After a secret is opened, the server deletes it by itself, as described in [Security and privacy](SECURITY_MODEL.md#how-long-content-is-kept). To delete it as soon as everything has been shown or saved, the recipient adds `--end`:
+After a secret is opened, the server deletes it by itself, as described in [Security and privacy](SECURITY_MODEL.md#how-long-content-is-kept). A secret with an attachment is deleted as soon as everything has been saved, unless `--session-out` is used. If this fails, Secrex only shows a note. To delete any other secret as soon as everything has been shown or saved, the recipient adds `--end`:
 
 ```sh
 secrex receive EXAMPLE-ID-NOT-REAL-0A --end
@@ -323,8 +340,8 @@ Secrex prints `Secret reading session ended and destroyed.`
 This can happen when the disk is full, for example. Secrex saves the rest, lists what was and was not saved, and does not delete the secret from the server, even with `--end`. The message looks like this:
 
 ```text
-File "report.pdf": NOT SAVED: failed to write private output file
-error: part of the secret could not be saved, as listed above. It was not destroyed on the server. Until 2030-01-01T09:20:00Z you can receive it again: use the same ID or link and key, add --session-file with the path /home/sam/secrex-1234567890/secrex-session.json, and choose output paths that do not exist yet
+File "report.pdf": NOT SAVED: cannot create "report.pdf": no space left on device
+error: part of the secret could not be saved, as listed above. It was not destroyed on the server. Until 2030-01-01T09:20:00Z you can receive it again: use the same ID or link and key, add --session-file with the path /home/sam/secrex-20300101-091500/secrex-session.json, and choose output paths that do not exist yet
 ```
 
 The recipient should act right away, because the time shown is at most 5 minutes after opening:
@@ -333,8 +350,12 @@ The recipient should act right away, because the time shown is at most 5 minutes
 2. Run the same command again and add `--session-file` with the path from the message, in quotes. If you used `--out` or `--title-out`, choose new file names.
 
    ```sh
-   secrex receive EXAMPLE-ID-NOT-REAL-0A --session-file "/home/sam/secrex-1234567890/secrex-session.json"
+   secrex receive EXAMPLE-ID-NOT-REAL-0A --session-file "/home/sam/secrex-20300101-091500/secrex-session.json"
    ```
+
+If an attachment cannot be unpacked completely, Secrex removes the part it has unpacked, so that it is not in the way the next time. The text and title are then saved in the new folder, even with `--out` or `--title-out`.
+
+If the message says that the attachment itself is the problem, trying again will not help. Ask the sender to send it again.
 
 If the message says that the reading session could not be saved either, the secret cannot be received again. Keep what was saved, and ask the sender to send the rest again.
 

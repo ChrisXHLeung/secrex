@@ -23,11 +23,13 @@ sequenceDiagram
 
 **Encryption happens on your computer.** `secrex send` creates a random password, or uses a [preset key](CLI_GUIDE.md#use-a-preset-key) that you provide, and encrypts the text, title, file names, and files before uploading them. `secrex receive` decrypts them on the recipient's computer.
 
+**An attachment is encrypted separately.** The attached file or folder is packed into one archive, with the names inside it, and encrypted with a key of its own. The encrypted text contains a fingerprint of the archive, so `secrex receive` notices if the server returns a different or incomplete attachment. The server stores the encrypted attachment as a file under a random name, not in its database.
+
 **The server cannot read the content.** On this page, "password" also means a preset key, unless it says otherwise. The server stores the encrypted content and a check value that lets it recognize the right password. It never receives the password itself. It does know the secret's ID, its size, when it was created, and whether it was opened, cancelled, or expired. If you use an API token or a GitHub Actions rule (closed-source server only), it also knows which account sent it.
 
 **The link and the password do different jobs.** The link says which encrypted content to fetch. The password proves to the server that you may fetch it, and it decrypts the content. The link does not contain the password, so neither is enough alone. Anyone who has both can open the secret, so send them separately.
 
-**Why it opens only once.** The first person to ask with the right link and password starts a **reading session**, and the server refuses everyone else. For at most 5 minutes, that same session can fetch the content again, for example if a file could not be saved. Normally Secrex discards the session after showing the content, so you cannot open the secret again. The encrypted content is deleted soon after the session ends. Secrets that nobody opens are deleted after they expire. The limit applies to the server only: the recipient can still copy what they have read.
+**Why it opens only once.** The first person to ask with the right link and password starts a **reading session**, and the server refuses everyone else. For at most 5 minutes, that same session can fetch the content again, for example if a file could not be saved. Normally Secrex discards the session after showing the content, so you cannot open the secret again. The encrypted content is deleted soon after the session ends. For a secret with an attachment, Secrex ends the session by itself as soon as everything is saved, unless the recipient uses `--session-out`. Secrets that nobody opens are deleted after they expire. The limit applies to the server only: the recipient can still copy what they have read.
 
 ## Who can read a secret
 
@@ -35,7 +37,7 @@ sequenceDiagram
 - **Not the server.** Text, title, file names, and files are encrypted on the sender's computer and decrypted on the recipient's. The server never receives the password. A random password is too long to guess; for a preset key, see below.
 - **Not someone who has only the link (or the ID in it) or only the password.** A wrong password does not open the secret or use it up.
 
-With [email sending](CLI_GUIDE.md#send-by-email) (closed-source server only), the email contains only the ID, not the password. Someone who can read the email cannot open the secret without the password.
+With [email sending](CLI_GUIDE.md#send-by-email) (closed-source server only), the email contains only the ID, not the password. If the secret has an attachment, the email says so, but gives no file name, folder name, or path. Someone who can read the email cannot open the secret without the password.
 
 **With a [preset key](CLI_GUIDE.md#use-a-preset-key), a secret is only as safe as that key is strong.** For every secret, the CLI derives new, unrelated values from the ID and the key, and makes guessing slow on purpose. Still, someone who has the server's data, including the operator, can guess on their own computer without a limit. A short or common key can be found in this way; a long random one cannot. Use a different key for each recipient, because everyone who knows the key and gets an ID can open that secret. If a key may have leaked, replace it, and cancel unopened secrets that were sent with it.
 
@@ -44,7 +46,7 @@ With [email sending](CLI_GUIDE.md#send-by-email) (closed-source server only), th
 Both servers know:
 
 - The ID of each secret, when it was created, whether it was opened, cancelled, or expired, and when that happened. The server keeps this entry after it deletes the content.
-- The size of the encrypted content.
+- The size of the encrypted content, and whether it has an attachment and how large that is. The server does not know any names or how many files there are.
 
 The closed-source server also knows:
 
@@ -63,16 +65,17 @@ Once. The first `secrex receive` with the right link and password starts a **rea
 | --- | --- |
 | Not opened | When `--expires` runs out: after 15 minutes, 1 hour, 1 day, or 7 days (the default) |
 | Opened | 5 minutes after opening, or when `--expires` runs out, if that is sooner |
+| Opened and completely saved, with an attachment and without `--session-out` | At once |
 | Opened with `--end`, or ended with `secrex end` | At once |
 | Cancelled with `secrex revoke` | At once |
 
-The server looks for expired content every 30 seconds and deletes the encrypted content from its database. On a self-hosted server, the operator can change the 5 minutes, the 30 seconds, and the longest waiting time. Copies in a server's backups are not deleted by this.
+The server looks for expired content every 30 seconds and deletes the encrypted content from its database, and the files of encrypted attachments. A file is deleted at the same time as the secret it belongs to. On a self-hosted server, the operator can change the 5 minutes, the 30 seconds, and the longest waiting time. Copies in a server's backups are not deleted by this.
 
 ## When a secret can be lost
 
 In these cases, the recipient needs a new secret from the sender:
 
-- **The connection breaks, or `secrex receive` is stopped, while the secret is being opened.** The server may already have started the reading session, but the recipient's computer did not get the content and did not save the session.
+- **The connection breaks, or `secrex receive` is stopped, while the secret is being opened.** The server may already have started the reading session, but the recipient's computer did not get the content and did not save the session. If only a part of the content arrived, Secrex saves the session and says how to try again.
 - **The terminal is closed before the text is copied.** Text that is shown in the terminal is not saved anywhere. If Secrex says that the shown text is not exactly the original, the original is not saved either.
 - **Part of the content could not be saved and the 5 minutes ran out.** See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved).
 - **The secret expired before anyone opened it.**

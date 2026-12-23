@@ -69,7 +69,7 @@ sudo systemctl reload caddy
 curl https://secrex.example.com/readyz
 ```
 
-If you use nginx instead, set `client_max_body_size 5m;`. Its default limit of 1 MB blocks larger attachments. Do not redirect or rewrite requests, because the CLI refuses redirects.
+If you use nginx instead, set `client_max_body_size 10m;`. Its default limit of 1 MB blocks larger attachments. Do not redirect or rewrite requests, because the CLI refuses redirects.
 
 ## 5. Use your server
 
@@ -97,7 +97,9 @@ Anyone who can reach your server can create secrets on it. There are no user acc
 
 ## Back up
 
-Stop the server while copying, so the database is consistent:
+The data folder has the database, `secrex.sqlite`, and the folder `attachments` with one encrypted file for each attachment. Both must be on storage that survives a restart, which the `secrex-data` volume from step 3 does. Always back them up and restore them together.
+
+Stop the server while copying, so that both match:
 
 ```sh
 docker stop secrex
@@ -105,7 +107,9 @@ docker cp secrex:/var/lib/secrex/data "./secrex-backup-$(date +%F)"
 docker start secrex
 ```
 
-A backup can be read only with the `DB_ENCRYPTION_KEY` from `.env`. Store the two separately. A restored backup can also bring back secrets that were read or revoked after it was made.
+A backup can be read only with the `DB_ENCRYPTION_KEY` from `.env`. Store the two separately. The files in `attachments` are encrypted by the sender, not with this key.
+
+If you back up only the database, the attachments are missing from the backup. After restoring it, secrets with an attachment cannot be opened: the server answers `410` and `The attachment is no longer available.` The same happens for a secret whose attachment was deleted after the backup was made. Secrets with only text are not affected. A restored backup can also bring back secrets that were read or revoked after it was made.
 
 ## Update
 
@@ -119,6 +123,13 @@ docker rm -f secrex
 
 Start it again with the `docker run` command from step 3. Your data stays in the `secrex-data` volume.
 
+**Attachments need both a current server and a current CLI.** Before anyone sends an attachment, update the server, set the size limit in your reverse proxy ([step 4](#4-add-https)), and update the CLI of senders and recipients:
+
+- An older server refuses attachments from the current CLI with `400` or `413`. Text works.
+- The current server refuses attachments of more than about 64 KB from an older CLI with `413`. Text works.
+- An older CLI cannot open a secret with an attachment from the current CLI. The server answers `426` and keeps the secret unopened.
+- Secrets that were already stored before the update can still be opened.
+
 ## Other settings
 
 Add any of these to `.env`, then remove and start the container again:
@@ -126,7 +137,8 @@ Add any of these to `.env`, then remove and start the container again:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `MAX_RECORDS` | `2000` | Most secrets stored at once |
-| `MAX_TOTAL_BYTES` | `268435456` | Most encrypted data stored, in bytes (256 MiB) |
+| `MAX_TOTAL_BYTES` | `268435456` | Most encrypted text stored in the database, in bytes (256 MiB) |
+| `MAX_ATTACHMENT_TOTAL_BYTES` | `536870912` | Most encrypted attachments stored as files, in bytes (512 MiB). Make sure that the disk has this much space |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | Most new secrets per minute, for the whole server |
 
 The full list is in [Development](DEVELOPMENT.md#environment-variables).
@@ -138,7 +150,10 @@ The full list is in [Development](DEVELOPMENT.md#environment-variables).
 | `Production requires an HTTPS PUBLIC_ORIGIN` in the logs | Use `https://` in `PUBLIC_ORIGIN`. |
 | `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect` | Restore the original key from your backup of `.env`. |
 | `403` or `Invalid request origin.` | `PUBLIC_ORIGIN` does not match the domain you pass to `--host`. |
-| `413` when sending attachments | Raise the request size limit in your reverse proxy to 5 MB. |
+| `413` when sending attachments | Raise the request size limit in your reverse proxy to 10 MB, and update the server and the CLI. |
+| `400` when sending attachments | The server is an older version. [Update](#update) it. |
+| `410` or `The attachment is no longer available.` | The file is missing from `attachments`, for example after restoring only the database. The sender must send the secret again. |
+| `503` or `Secrex is currently at capacity.` | A storage limit is reached or the disk is full. Free some space, or raise the limits under [Other settings](#other-settings). |
 | `share URL host does not match default host`, or a secret that should exist is reported as unavailable | Add `--host secrex.example.com`. |
 
 The release workflow is for the maintainers to publish the CLI packages and the Docker image. You do not need it to run your own server.

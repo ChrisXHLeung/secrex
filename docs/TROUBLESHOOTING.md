@@ -26,9 +26,14 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | `secret text exceeds maximum allowed size (12,000 bytes)` | Shorten the text, or send it as a file with `--attach`. |
 | `cannot set up the terminal for typing` | Save the text in a file and send it with `--message-file`. Nothing was sent. |
 | `one of the lines is too long to type or paste` | Save the text in a file and send it with `--message-file`. Nothing was sent. |
-| `provide --message-file <path\|-> and/or at least one --attach <path>` | Secrex can ask for the text only in a terminal, and not together with `--title-file -`. In a script, use `--message` or `--message-file`. |
-| `each attached file must be 1 MiB or smaller` | Send a smaller file. Secrex cannot split files. |
-| `failed to read message file` or `failed to read attachment file` | Check the file name, and that you are in the folder that contains the file. |
+| `provide --message-file <path\|-> and/or --attach <path>` | Secrex can ask for the text only in a terminal, and not together with `--title-file -`. In a script, use `--message` or `--message-file`. |
+| `--attach can be given only once` | Put the files in a folder and attach the folder. |
+| `the attachment is larger than 5 MiB`, `the files are larger than 50 MiB`, or `the folder has more than 1000 files and folders` | Send less, or send it in several secrets. See [Send files](CLI_GUIDE.md#send-files). Nothing was sent. |
+| `failed to attach:` with `cannot be sent` | The message names a file or folder that not every computer can store. Rename it. Nothing was sent. |
+| `is a symbolic link; attach the file or folder it leads to` | Give the path of the real file or folder. |
+| `failed to read message file`, or `failed to attach: cannot open` | Check the name, and that you are in the folder that contains the file. |
+| `server error (HTTP 400)` or `(HTTP 413)` when sending an attachment | The server may be an older version, or a proxy in front of it has a lower limit. The operator should see [Self-host Secrex](SELF_HOSTING.md#update). Text without an attachment still works. |
+| `Secrex is currently at capacity.` | The server has no space at the moment. Try again later, or send a smaller attachment. |
 | `the saved API token is invalid or has been revoked` | Nothing was sent. Run `secrex token set` with a valid token, or `secrex token delete` to send as a guest. |
 | `the API token in SECREX_TOKEN is invalid or has been revoked` | Nothing was sent. Set `SECREX_TOKEN` to a valid token. |
 | `invalid API token format in SECREX_TOKEN` | Nothing was sent. Copy the whole token into the variable; it starts with `sxt_`. |
@@ -84,6 +89,9 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In the fir
 | `invalid Secrex share link` | The link is incomplete or has extra characters. Copy it again. |
 | `specify at least one explicit output target` | Add `--stdout` to show the text, or another option from [Reading options](CLI_GUIDE.md#reading-options). The secret has not been opened. |
 | `cannot save files in the current folder` | The secret has not been opened. Go to a folder you can write to, such as `cd ~`, and run the command again. If files that you name in the command are elsewhere, write their full paths. |
+| `Update the Secrex CLI to open this secret.` | Your version of Secrex is too old for a secret with an attachment. Run the install command again, then open the secret. It has not been opened. |
+| `The attachment is no longer available.` | The server has lost the attachment. The secret has not been opened, but trying again will not help. Ask the sender to send it again. |
+| `The attachment itself is the problem` | The attachment is damaged or not allowed. Keep the text that was saved, and ask the sender to send the attachment again. |
 | `part of the secret could not be saved` | Act right away. See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved). |
 | `share URL host does not match default host`, `--host does not match the share URL host` | The secret is on another server. Add `--host` with that server's name, for example `--host secrex.example.com`. |
 

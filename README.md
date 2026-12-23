@@ -2,7 +2,7 @@
 
 **[中文](README.zh-CN.md)**
 
-Send a password, a note, or a few small files that can be opened only once. Everything is encrypted on your computer before it is uploaded, so the server cannot read it.
+Send a password, a note, or a small file or folder that can be opened only once. Everything is encrypted on your computer before it is uploaded, so the server cannot read it.
 
 This repository is open source ([MIT](LICENSE)) and has two parts:
 
@@ -75,7 +75,7 @@ Guest Wi-Fi password: example-only-1234
 Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
-**This works only once**, so copy the text before closing the terminal. A mistyped password does not use it up. Files and a title are saved in a new `secrex-` folder.
+**This works only once**, so copy the text before closing the terminal. A mistyped password does not use it up. A title and an attached file or folder are saved in a new folder named after the date and time, such as `secrex-20300101-091500`.
 
 ## Run the open-source server yourself
 
@@ -118,7 +118,7 @@ Email:       sent to sam@example.com
 Give the password to the recipient by phone or chat. Do not send it by email.
 ```
 
-Sam gets an email with the ID and the two commands to install Secrex and open the secret. The email has no attachment and does not contain the password. **Give Sam the password by phone or chat**, never by email.
+Sam gets an email with the ID and the two commands to install Secrex and open the secret. The email does not contain the password or any content. It only says so if the secret has an attachment. **Give Sam the password by phone or chat**, never by email.
 
 ### Use your own key
 

@@ -113,7 +113,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | --- | --- |
 | `--message '文字'` | 发送这段文字，不再询问。见[把文字写在命令里](#把文字写在命令里)。 |
 | `--message-file note.txt` | 发送这个文件里的文字，不再询问。编码必须是 UTF-8，最多 12,000 字节。 |
-| `--attach report.pdf` | 发送一个文件。可以重复写，最多 3 个，每个不超过 1 MiB。 |
+| `--attach report.pdf` | 发送一个文件或一个文件夹，只能写一次。大小限制见[发送文件](#发送文件)。 |
 | `--title-file title.txt` | 加上标题，标题从文件读取。最多 120 个字符，且不超过 480 字节。 |
 | `--expires 1h` | 密信等待打开的时间：`15m`（15 分钟）、`1h`（1 小时）、`1d`（1 天）或 `7d`（7 天，默认）。 |
 | `--email-to name@example.com` | 把 ID 和打开方法发到一个邮箱地址，邮件里没有密码。只能用闭源 Server，并且需要 API token 或 `--oidc-rule`。 |
@@ -191,7 +191,7 @@ some-command | secrex send --message-file -
 
 ## 发送文件
 
-发件人给每个文件加一个 `--attach`，最多 3 个，每个不超过 1 MiB。先进入文件所在的文件夹，例如：
+发件人用 `--attach` 指定一个文件或一个文件夹。要发多个文件，就把它们放进同一个文件夹。先进入它所在的位置，例如：
 
 ```sh
 cd ~/Documents
@@ -203,18 +203,35 @@ cd ~/Documents
 secrex send --attach report.pdf --expires 1h
 ```
 
-或者发文字和两个文件。带文件时不会再询问文字，所以文字也要先存成文件：
+或者发文字和整个文件夹。带附件时不会再询问文字，所以文字也要先存成文件：
 
 ```sh
-secrex send --message-file note.txt --attach report.pdf --attach photo.png --expires 1h
+secrex send --message-file note.txt --attach photos --expires 1h
 ```
 
-收件人[照常打开](#打开密信)。Secrex 会在收件人当前的文件夹里新建一个文件夹，把文件和标题（如果有）存进去，并显示位置：
+附件的限制：
+
+- 压缩后不超过 5 MiB（5,242,880 字节）。Secrex 会自动压缩，但照片、视频和 PDF 基本压不小。
+- 压缩前，所有文件加起来不超过 50 MiB（52,428,800 字节）。
+- 文件和文件夹总共不超过 1,000 个，附带的文件夹本身也算一个。
+
+Secrex 会发送名称、内容和空文件夹，下面这些不会发送：
+
+- **权限和时间。** 收到的文件一律只有收件人自己能读写。程序和脚本不再有可执行权限，需要重新加上，例如 `chmod +x`。
+- **符号链接和特殊文件。** 文件夹里有这类文件时会跳过，并告诉你跳过了几个。
+
+有些名字不是每台电脑都能保存，发送前就会被拒绝：含有 `\ : < > " | ? *` 或控制字符的，以点或空格结尾的，Windows 保留的（例如 `CON`、`nul.txt`），以及同一个文件夹里只有大小写不同的。提示里会写明是哪个文件。
+
+**打开带附件的密信，收件人要用新版 Secrex**，旧版打不开。在新版服务器上，旧版会显示 `Update the Secrex CLI to open this secret.`，密信仍是未打开的状态。
+
+收件人[照常打开](#打开密信)。Secrex 会在收件人当前的文件夹里新建一个文件夹，把附件解压进去，标题（如果有）也存在那里，并显示位置：
 
 ```text
-File "report.pdf": saved to /home/sam/secrex-1234567890/report.pdf
-Secrex created the folder /home/sam/secrex-1234567890 for you. Delete it when you no longer need it.
+File "report.pdf": saved to /home/sam/secrex-20300101-091500/report.pdf
+Secrex created the folder /home/sam/secrex-20300101-091500 for you. Delete it when you no longer need it.
 ```
+
+全部保存好之后，服务器会立即删除密信和附件，收件人不用加 `--end`。如果用了 `--session-out`，则保留到阅读会话结束。
 
 ## 发邮件给收件人
 
@@ -227,7 +244,7 @@ secrex send --email-to sam@example.com --attach report.pdf
 ```
 
 - 要先[注册](../README.zh-CN.md#注册)：需要闭源 Server 的账户和 API token。
-- 收件人会收到主题为 `You received a Secrex secret` 的英文邮件，里面有 ID，以及安装 Secrex 和打开密信的命令。邮件没有附件，会显示你的账户邮箱。
+- 收件人会收到主题为 `You received a Secrex secret` 的英文邮件，里面有 ID，以及安装 Secrex 和打开密信的命令。密信带附件时，邮件会提示有附件，但不会写出文件名或文件夹名，附件也不在邮件里。邮件会显示你的账户邮箱。
 - **邮件里没有密码。** 请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。如果用的是[预设 key](#使用预设-key)，收件人已经知道要输入什么。
 - 邮件里也没有撤回码，请自己留好。
 - 每个账户 24 小时内最多发 10 封邮件，邮件服务拒收或没有确认的也算在内。
@@ -243,7 +260,7 @@ secrex send --email-to sam@example.com --attach report.pdf
 
 Secrex 会询问提取 key（`Extraction key`），也就是发件人告诉你的密码，或者你们约定的预设 key。输入或粘贴时屏幕上不会显示。
 
-然后 Secrex 在终端里显示文字。标题和文件会存进当前文件夹里新建的 `secrex-` 开头的文件夹，并显示位置。两者都没有时，不会新建文件夹。
+然后 Secrex 在终端里显示文字。标题和附件会存进当前文件夹里新建的文件夹，并显示位置。文件夹以你电脑上的日期和时间命名，例如 `secrex-20300101-091500`。两者都没有时，不会新建文件夹。
 
 **密信只能打开一次。** 请在网络稳定时打开，并在关闭终端之前把文字复制出来，Secrex 不会保存它。如果打开时网络断了，密信可能已经算作打开过。这时如果 Secrex 提示密信不可用，请发件人重新发送。
 
@@ -275,18 +292,18 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 | `--stdout` | 在终端里显示文字，不保存。控制字符会显示成 `\x1b` 这样的代码；需要一字不差的原文，请用 `--out`。 |
 | `--out message.txt` | 把文字存进新文件，不能和 `--stdout` 一起用。 |
 | `--title-out title.txt` | 把标题存进新文件。 |
-| `--attachments-dir 文件夹` | 把文件存进这个文件夹，文件夹必须已经存在。 |
-| `--session-out session.json` | 把阅读会话存进新文件，不能和 `--end` 一起用。 |
+| `--attachments-dir 文件夹` | 把附件存进这个文件夹。文件夹不存在时会自动创建。 |
+| `--session-out session.json` | 把阅读会话存进新文件。带附件的密信也会在服务器上保留到会话结束。不能和 `--end` 一起用。 |
 
-没有指定位置的内容，会存进当前文件夹里新建的 `secrex-` 开头的文件夹。如果用了后三个选项，却没写 `--stdout` 或 `--out`，文字也会存在那里，文件名是 `secrex-text.txt`。标题的文件名是 `secrex-title.txt`。
+没有指定位置的内容，会存进当前文件夹里新建的文件夹，例如 `secrex-20300101-091500`。遇到同名时会在后面加 `-2`、`-3`，依此类推。如果用了后三个选项，却没写 `--stdout` 或 `--out`，文字也会存在那里，文件名是 `secrex-text.txt`。标题的文件名是 `secrex-title.txt`。
 
-**文件名。** 不会覆盖已有的文件。遇到同名时会换个名字，例如 `report (2).pdf`。不允许使用的文件名会改成安全的名字。屏幕上会显示实际使用的名字。
+**文件名。** 不会覆盖已有的文件。附件保持原来的名字；如果 `--attachments-dir` 指定的文件夹里已经有同名的，就不会解压，见[下文](#有内容没能保存时)。文字、标题，以及用旧版 Secrex 发来的文件，遇到同名时会换个名字，例如 `report (2).pdf`。
 
 **打开前的检查。** Secrex 会先测试能不能写入你指定的位置。如果不能，就报错停止，密信仍是未打开的状态。
 
 ## 读完立即从服务器删除
 
-密信打开后，服务器会自动删除它，时间见[安全与隐私](SECURITY_MODEL.zh-CN.md#内容保留多久)。如果想在内容全部显示或保存之后立即删除，收件人加上 `--end`：
+密信打开后，服务器会自动删除它，时间见[安全与隐私](SECURITY_MODEL.zh-CN.md#内容保留多久)。带附件的密信在全部保存好之后就会立即删除，除非用了 `--session-out`；如果这步没有成功，只会显示一条提示。其他密信如果想在内容全部显示或保存之后立即删除，收件人加上 `--end`：
 
 ```sh
 secrex receive EXAMPLE-ID-NOT-REAL-0A --end
@@ -323,8 +340,8 @@ secrex end --session-file session.json
 磁盘已满等原因会导致这种情况。Secrex 会保存其余内容，列出哪些已保存、哪些没有，并且不会从服务器删除密信，加了 `--end` 也一样。提示类似这样：
 
 ```text
-File "report.pdf": NOT SAVED: failed to write private output file
-error: part of the secret could not be saved, as listed above. It was not destroyed on the server. Until 2030-01-01T09:20:00Z you can receive it again: use the same ID or link and key, add --session-file with the path /home/sam/secrex-1234567890/secrex-session.json, and choose output paths that do not exist yet
+File "report.pdf": NOT SAVED: cannot create "report.pdf": no space left on device
+error: part of the secret could not be saved, as listed above. It was not destroyed on the server. Until 2030-01-01T09:20:00Z you can receive it again: use the same ID or link and key, add --session-file with the path /home/sam/secrex-20300101-091500/secrex-session.json, and choose output paths that do not exist yet
 ```
 
 提示中的时间最晚是打开后 5 分钟，所以收件人要马上处理：
@@ -333,8 +350,12 @@ error: part of the secret could not be saved, as listed above. It was not destro
 2. 重新运行刚才的命令，加上 `--session-file` 和提示中的路径，路径要加引号。如果用了 `--out` 或 `--title-out`，请换新的文件名。
 
    ```sh
-   secrex receive EXAMPLE-ID-NOT-REAL-0A --session-file "/home/sam/secrex-1234567890/secrex-session.json"
+   secrex receive EXAMPLE-ID-NOT-REAL-0A --session-file "/home/sam/secrex-20300101-091500/secrex-session.json"
    ```
+
+附件没能完整解压时，Secrex 会清掉已经解压出来的部分，免得妨碍下次接收。这时文字和标题会存进新建的文件夹，用了 `--out` 或 `--title-out` 也一样。
+
+如果提示说问题出在附件本身，再试也没有用，请发件人重新发送。
 
 如果提示说阅读会话也没能保存，就无法重新接收了。请留好已保存的内容，并请发件人重新发送其余部分。
 

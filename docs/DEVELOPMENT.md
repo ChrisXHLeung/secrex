@@ -17,6 +17,7 @@ secrex/
 │       ├── install.sh            # CLI installer served at GET /cli/install.sh
 │       ├── secrex.js             # /api/secrex routes, strict input validation, rate limiting
 │       ├── secrex-store.js       # SQLite schema, atomic single-claim, capacity & TTL cleanup
+│       ├── attachment-store.js   # Encrypted attachments as files, their capacity & cleanup
 │       ├── database.js           # SQLCipher database opener backed by DB_ENCRYPTION_KEY
 │       ├── encryption.js         # DB_ENCRYPTION_KEY format validation
 │       └── errors.js             # AppError structured HTTP error type
@@ -26,9 +27,10 @@ secrex/
 │   ├── README.md
 │   ├── cmd/secrex/main.go
 │   └── internal/
+│       ├── archive/              # Packs and safely unpacks the tar.gz of an attachment
 │       ├── cli/                  # Subcommands (send, receive, end, revoke, token, help) & exit codes
 │       ├── client/               # Secrex v1 API client
-│       ├── crypto/               # Argon2id key derivation, AES-256-GCM, preset key checks, gzip v2 bundle framing & wipe
+│       ├── crypto/               # Argon2id key derivation, AES-256-GCM, preset key checks, v2 and v3 bundle framing & wipe
 │       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses
 │       ├── protocol/             # HTTPS origin/host/endpoint/share-link validation & types
 │       ├── tokenstore/           # Per-host API token storage in the user config directory
@@ -45,8 +47,9 @@ secrex/
 
 - **Encryption happens only in the client.** Encryption, key derivation, compression, and decryption run in `Secrex_cli` (`secrex-v1` wire protocol; keys come from the secret ID and the extraction key through Argon2id and HMAC-SHA-256, and content is encrypted with AES-256-GCM with length-prefixed AAD that binds protocol version, secret ID, and purpose).
 - **What the server never receives**: plaintext text, titles, or attached files, extraction keys, data encryption keys (DEKs), and URL `#fragment` values.
-- **What the server stores**: encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers. The `secrex_history` table keeps each ID, creation time, state, and finish time after the payload is deleted.
+- **What the server stores**: encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers. The encrypted attachment is a file with a random name (`0600`) in the `attachments` directory (`0700`). The database holds only its name, nonce, and size. The `secrex_history` table keeps each ID, creation time, state, and finish time after the payload is deleted.
 - **Database encryption at rest**: the SQLite database is encrypted with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY`, which is read only from the process environment. A missing or malformed key stops the server at startup, and the key is never logged.
+- **Attachment files**: a file is written and synced before the transaction that creates the secret, and deleted after the transaction that ends it (end, revoke, or expiry). Files without a record are removed once they are 10 minutes old. The files are not covered by `DB_ENCRYPTION_KEY`; the sender's encryption protects them.
 - **Atomic single read**: claiming uses SQLite `IMMEDIATE` write transactions, so concurrent attempts produce at most one winning session. Claims with any other session get `404`. The winning session can claim again until it expires.
 - **Logs**: startup, cleanup, and error logs never contain plaintext, passwords, share URLs, claim, session, or revoke credentials, encrypted payloads, or `DB_ENCRYPTION_KEY`.
 - **API only**: the server has no web pages, HTML, SPA fallback, or static assets. Its only plain-text endpoint is the CLI installer at `GET /cli/install.sh`. Unknown routes and errors return JSON.
@@ -65,10 +68,11 @@ Supply secrets through environment variables at runtime. Never commit `.env` fil
 | `PORT` | `9999` | No | Listening TCP port (`1`–`65535`). |
 | `PUBLIC_ORIGIN` | `http://127.0.0.1:9999` | In production | Exact `Origin` header expected on `POST /api/*` requests, without a trailing slash. The default follows `HOST` and `PORT`. With `NODE_ENV=production`, which the Docker image sets, it must start with `https://`, for example `https://secrex.example.com`. |
 | `DB_ENCRYPTION_KEY` | *(none)* | **Yes** | 64 hexadecimal characters (256-bit SQLCipher key), for example from `openssl rand -hex 32`. The server does not start if it is missing, invalid, or does not match an existing database. |
-| `DATA_DIR` | `./data` | No | Directory for `secrex.sqlite`. Ignored if `DB_PATH` is set. The Docker image sets `/var/lib/secrex/data`. |
+| `DATA_DIR` | `./data` | No | Directory for `secrex.sqlite` and `attachments/`. If `DB_PATH` is set, only the attachments use it; if only `DB_PATH` is set, `attachments/` is next to the database. The Docker image sets `/var/lib/secrex/data`. |
 | `DB_PATH` | `${DATA_DIR}/secrex.sqlite` | No | Database file path. A missing parent directory is created with mode `0700`; the file is set to `0600`. |
 | `MAX_RECORDS` | `2000` | No | Most encrypted payloads stored at once. When the limit is reached and removing expired ones does not help, creation returns `503`. |
-| `MAX_TOTAL_BYTES` | `268435456` (256 MiB) | No | Most encrypted data stored at once, in bytes. Handled like `MAX_RECORDS`. |
+| `MAX_TOTAL_BYTES` | `268435456` (256 MiB) | No | Most encrypted data stored in the database at once, in bytes, without attachments. Handled like `MAX_RECORDS`. |
+| `MAX_ATTACHMENT_TOTAL_BYTES` | `536870912` (512 MiB) | No | Most encrypted attachments stored as files at once, in bytes, including uploads in progress. Handled like `MAX_RECORDS`. |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | No | Most create requests per 60-second window for the whole server (`429` with `Retry-After: 60`). |
 | `MAX_PENDING_TTL_MS` | `604800000` (7 days) | No | Longest time a secret can wait to be opened, in milliseconds. |
 | `SESSION_TTL_MS` | `300000` (5 minutes) | No | Longest reading session after the first claim. The session also ends when the secret's own lifetime runs out. |
@@ -89,9 +93,9 @@ All `POST /api/*` requests require `Origin: <PUBLIC_ORIGIN>` and `Content-Type: 
 
 | Method and path | Request | Success | Notes |
 | --- | --- | --- | --- |
-| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, expiresInMinutes? }` and optional header `X-Secrex-Revoke-Verifier` (32 B) | `201 Created` `{ id, revocable?, expiresAt? }` | `id`: 16 B, `claim`: 32 B, `body`: 17 to 3,300,000 B, nonces: 12 B, `wrapped`: 48 B. `expiresInMinutes` is `15`, `60`, `1440`, or `10080`. JSON body limit: 4,600,000 bytes. |
-| `POST /api/secrex/:id/claim` | JSON `{ claim, session }` (32 B each) | `200 OK` `{ body, bodyNonce, wrapped, wrapNonce, expiresAt, remainingMs }` | The first valid claim binds the secret to `session` and deletes the revocation verifier. Other sessions get `404`. The same session can claim again until it expires. |
-| `POST /api/secrex/:id/end` | JSON `{ session }` (32 B) | `204 No Content` | Deletes the payload immediately (`PRAGMA secure_delete=ON`) and marks the history entry `destroyed`. Also returns `204` if the secret is already finished. |
+| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, attachment?, attachmentNonce?, expiresInMinutes? }` and optional header `X-Secrex-Revoke-Verifier` (32 B) | `201 Created` `{ id, revocable?, expiresAt? }` | `id`: 16 B, `claim`: 32 B, `body`: 17 to 65,536 B, `attachment`: 17 to 5,500,000 B, nonces: 12 B, `wrapped`: 48 B. `attachment` and `attachmentNonce` must be given together. A larger `body` or `attachment` gets `413`. `expiresInMinutes` is `15`, `60`, `1440`, or `10080`. JSON body limit: 8,000,000 bytes. |
+| `POST /api/secrex/:id/claim` | JSON `{ claim, session }` (32 B each) and header `X-Secrex-Attachment: 1` if the client can receive attachments | `200 OK` `{ body, bodyNonce, wrapped, wrapNonce, attachment?, attachmentNonce?, expiresAt, remainingMs }` | The first valid claim binds the secret to `session` and deletes the revocation verifier. Other sessions get `404`. The same session can claim again until it expires. For a secret with an attachment, a valid claim without the header gets `426`, and one whose attachment file is missing gets `410`. Neither starts a session. |
+| `POST /api/secrex/:id/end` | JSON `{ session }` (32 B) | `204 No Content` | Deletes the payload (`PRAGMA secure_delete=ON`) and the attachment file immediately and marks the history entry `destroyed`. Also returns `204` if the secret is already finished. |
 | `POST /api/secrex/:id/revoke` | JSON `{ revoke }` (32 B) | `204 No Content` | Deletes a secret that has not been claimed, using the sender's revoke secret. Returns `404` once it is claimed or expired. |
 | `GET /healthz` | — | `200 OK` `{ status: "ok", version: "1.0.0" }` | Liveness probe. |
 | `GET /readyz` | — | `200 OK` `{ status: "ok", instance, revision }` or `503` | Readiness probe: the database is open and the server is not shutting down. |
@@ -106,7 +110,9 @@ Other request bodies are limited to 24 KB. Errors are JSON, `{ "error": "..." }`
 | `403` | Wrong `Origin` or `Content-Type` |
 | `404` | Not found, expired, already claimed, or wrong credential |
 | `409` | Duplicate ID |
-| `413` | Request too large |
+| `410` | The attachment file is missing or damaged |
+| `413` | Request, `body`, or `attachment` too large |
+| `426` | The client does not support attachments |
 | `429` | Create limit reached, or too many Argon2 operations at once |
 | `500` | Unexpected server error |
 | `503` | Storage limit reached; for `GET /readyz`, not ready |

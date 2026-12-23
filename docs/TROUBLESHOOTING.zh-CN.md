@@ -26,9 +26,14 @@
 | `secret text exceeds maximum allowed size (12,000 bytes)` | 缩短文字，或用 `--attach` 把它作为文件发送。 |
 | `cannot set up the terminal for typing` | 把文字存成文件，再用 `--message-file` 发送。密信没有发出。 |
 | `one of the lines is too long to type or paste` | 把文字存成文件，再用 `--message-file` 发送。密信没有发出。 |
-| `provide --message-file <path\|-> and/or at least one --attach <path>` | 只有在终端里，并且没有用 `--title-file -` 时，Secrex 才能询问文字。在脚本里请用 `--message` 或 `--message-file`。 |
-| `each attached file must be 1 MiB or smaller` | 换一个小一些的文件。Secrex 不能拆分文件。 |
-| `failed to read message file` 或 `failed to read attachment file` | 检查文件名是否正确，以及当前是否在文件所在的文件夹里。 |
+| `provide --message-file <path\|-> and/or --attach <path>` | 只有在终端里，并且没有用 `--title-file -` 时，Secrex 才能询问文字。在脚本里请用 `--message` 或 `--message-file`。 |
+| `--attach can be given only once` | 把文件放进同一个文件夹，再发送这个文件夹。 |
+| `the attachment is larger than 5 MiB`、`the files are larger than 50 MiB` 或 `the folder has more than 1000 files and folders` | 减少内容，或分成几封密信发送，见[发送文件](CLI_GUIDE.zh-CN.md#发送文件)。密信没有发出。 |
+| `failed to attach:` 后面有 `cannot be sent` | 提示中的文件或文件夹名不是每台电脑都能保存，请改名。密信没有发出。 |
+| `is a symbolic link; attach the file or folder it leads to` | 改写成实际文件或文件夹的路径。 |
+| `failed to read message file` 或 `failed to attach: cannot open` | 检查名字是否正确，以及当前是否在文件所在的文件夹里。 |
+| 发送附件时出现 `server error (HTTP 400)` 或 `(HTTP 413)` | 可能是服务器版本较旧，也可能是它前面的代理限制了大小。请管理员看[自己部署 Secrex](SELF_HOSTING.zh-CN.md#更新)。不带附件的文字仍然可以发送。 |
+| `Secrex is currently at capacity.` | 服务器暂时没有空间。请稍后再试，或换个小一些的附件。 |
 | `the saved API token is invalid or has been revoked` | 密信没有发出。运行 `secrex token set` 保存有效的 token，或运行 `secrex token delete` 改用访客身份发送。 |
 | `the API token in SECREX_TOKEN is invalid or has been revoked` | 密信没有发出。请把 `SECREX_TOKEN` 设为有效的 token。 |
 | `invalid API token format in SECREX_TOKEN` | 密信没有发出。请把完整的 token 复制到变量里，它以 `sxt_` 开头。 |
@@ -85,6 +90,9 @@
 | `share URL host does not match default host`、`--host does not match the share URL host` | 密信在别的服务器上。加上 `--host` 和那个服务器的域名，例如 `--host secrex.example.com`。 |
 | `specify at least one explicit output target` | 加上 `--stdout` 显示文字，或使用[读取选项](CLI_GUIDE.zh-CN.md#读取选项)里的其他选项。密信还没有打开。 |
 | `cannot save files in the current folder` | 密信还没有打开。换到可以写入的文件夹，例如运行 `cd ~`，再重新运行命令。如果命令里用到的文件在别的文件夹，请写完整路径。 |
+| `Update the Secrex CLI to open this secret.` | 你的 Secrex 版本太旧，打不开带附件的密信。重新运行安装命令，再打开密信。密信还没有打开。 |
+| `The attachment is no longer available.` | 服务器上的附件已经丢失。密信还没有打开，但再试也没有用，请发件人重新发送。 |
+| `The attachment itself is the problem` | 附件已损坏，或含有不允许的内容。请留好已保存的文字，并请发件人重新发送附件。 |
 | `part of the secret could not be saved` | 请立即处理，见[有内容没能保存时](CLI_GUIDE.zh-CN.md#有内容没能保存时)。 |
 
 ## 撤回

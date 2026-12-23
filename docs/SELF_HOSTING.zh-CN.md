@@ -69,7 +69,7 @@ sudo systemctl reload caddy
 curl https://secrex.example.com/readyz
 ```
 
-如果用 nginx，请设置 `client_max_body_size 5m;`，默认的 1 MB 会拦住较大的附件。不要对请求做跳转或改写，CLI 会拒绝跳转。
+如果用 nginx，请设置 `client_max_body_size 10m;`，默认的 1 MB 会拦住较大的附件。不要对请求做跳转或改写，CLI 会拒绝跳转。
 
 ## 5. 使用自己的服务器
 
@@ -97,7 +97,9 @@ secrex revoke --host secrex.example.com --revoke-file revoke.txt
 
 ## 备份
 
-复制时先停止服务，保证数据库完整：
+数据目录里有数据库 `secrex.sqlite`，还有 `attachments` 文件夹，每个加密附件在里面存成一个文件。两者都要放在重启后不会丢失的存储上，第 3 步的 `secrex-data` 卷就满足要求。备份和恢复时，两者一定要一起处理。
+
+复制时先停止服务，保证两者一致：
 
 ```sh
 docker stop secrex
@@ -105,7 +107,9 @@ docker cp secrex:/var/lib/secrex/data "./secrex-backup-$(date +%F)"
 docker start secrex
 ```
 
-备份必须配合 `.env` 里的 `DB_ENCRYPTION_KEY` 才能读取，两者请分开存放。另外，恢复旧备份可能会让备份之后已读取或已撤回的内容重新出现。
+备份必须配合 `.env` 里的 `DB_ENCRYPTION_KEY` 才能读取，两者请分开存放。`attachments` 里的文件由发件人加密，不使用这个密钥。
+
+如果只备份数据库，附件就不在备份里。恢复之后，带附件的密信打不开，服务器会返回 `410` 和 `The attachment is no longer available.`。备份之后附件已被删除的密信也是这样。只有文字的密信不受影响。另外，恢复旧备份可能会让备份之后已读取或已撤回的内容重新出现。
 
 ## 更新
 
@@ -119,6 +123,13 @@ docker rm -f secrex
 
 然后用第 3 步的 `docker run` 命令重新启动。数据保存在 `secrex-data` 卷里，不会丢失。
 
+**附件需要新版服务器和新版 CLI。** 发送附件之前，请先更新服务器，调整反向代理的大小上限（见[第 4 步](#4-配置-https)），并让发件人和收件人都更新 CLI：
+
+- 旧服务器会用 `400` 或 `413` 拒绝新版 CLI 发来的附件，文字可以正常发送。
+- 新服务器会用 `413` 拒绝旧版 CLI 发来的约 64 KB 以上的附件，文字可以正常发送。
+- 旧版 CLI 打不开新版 CLI 发的带附件的密信。服务器会返回 `426`，密信仍是未打开的状态。
+- 更新之前已经存在服务器上的密信仍然可以打开。
+
 ## 其他设置
 
 把需要的设置加到 `.env`，然后删除容器并重新启动：
@@ -126,7 +137,8 @@ docker rm -f secrex
 | 设置 | 默认值 | 含义 |
 | --- | --- | --- |
 | `MAX_RECORDS` | `2000` | 同时最多保存多少条 |
-| `MAX_TOTAL_BYTES` | `268435456` | 加密数据的总容量，单位为字节（256 MiB） |
+| `MAX_TOTAL_BYTES` | `268435456` | 数据库里加密文字的总容量，单位为字节（256 MiB） |
+| `MAX_ATTACHMENT_TOTAL_BYTES` | `536870912` | 加密附件文件的总容量，单位为字节（512 MiB）。请确保磁盘有这么多空间 |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | 整个服务器每分钟最多创建多少条 |
 
 完整列表见[开发文档](DEVELOPMENT.zh-CN.md#环境变量)。
@@ -138,7 +150,10 @@ docker rm -f secrex
 | 日志显示 `Production requires an HTTPS PUBLIC_ORIGIN` | `PUBLIC_ORIGIN` 要以 `https://` 开头。 |
 | `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect` | 从 `.env` 的备份中恢复原来的密钥。 |
 | `403` 或 `Invalid request origin.` | `PUBLIC_ORIGIN` 与 `--host` 使用的域名不一致。 |
-| 发送附件时出现 `413` | 把反向代理的请求大小上限调到 5 MB。 |
+| 发送附件时出现 `413` | 把反向代理的请求大小上限调到 10 MB，并更新服务器和 CLI。 |
+| 发送附件时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
+| `410` 或 `The attachment is no longer available.` | `attachments` 里缺少对应的文件，例如只恢复了数据库。请发件人重新发送。 |
+| `503` 或 `Secrex is currently at capacity.` | 达到了容量上限，或磁盘已满。请腾出空间，或调高[其他设置](#其他设置)里的上限。 |
 | CLI 提示与默认服务器不一致（`share URL host does not match default host`），或者提示本该存在的密信不可用 | 加上 `--host secrex.example.com`。 |
 
 发布 workflow 供维护者发布 CLI 安装包和 Docker 镜像，自己部署时不需要。
