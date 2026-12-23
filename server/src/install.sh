@@ -52,6 +52,154 @@
     return 1
   }
 
+  # Succeeds if directory $1 is an entry of PATH. An existing directory also matches
+  # under another spelling, for example through a symlinked home directory.
+  on_path() {
+    local rest="${PATH:-}:" entry
+    while [[ -n "$rest" ]]; do
+      entry=${rest%%:*}
+      rest=${rest#*:}
+      [[ "$entry" == /* ]] || continue
+      [[ "${entry%/}" == "$1" || "$entry" -ef "$1" ]] && return 0
+    done
+    return 1
+  }
+
+  # Succeeds if directory $1 is writable, or can be created.
+  can_use() {
+    local dir=$1
+    while [[ ! -e "$dir" && ! -L "$dir" && -n "$dir" ]]; do dir=${dir%/*}; done
+    dir=${dir:-/}
+    [[ -d "$dir" && -w "$dir" && -x "$dir" ]]
+  }
+
+  # A regular file, not a symlink.
+  is_plain_file() {
+    [[ -f "$1" && ! -L "$1" ]]
+  }
+
+  # Sets install_dir to one of the two personal program directories.
+  choose_install_dir() {
+    local found dir rest entry
+    # Update the copy that the user runs now, even if it is reached through a symlink.
+    found=$(type -P secrex)
+    if [[ -n "$found" ]]; then
+      for dir in "$local_bin" "$home_bin"; do
+        if is_plain_file "$dir/$binary" && [[ "$found" -ef "$dir/$binary" ]]; then
+          install_dir=$dir
+          return
+        fi
+      done
+    fi
+    # Otherwise use the first one on PATH, so that the current terminal finds the command.
+    rest="${PATH:-}:"
+    while [[ -n "$rest" ]]; do
+      entry=${rest%%:*}
+      rest=${rest#*:}
+      [[ "$entry" == /* ]] || continue
+      for dir in "$local_bin" "$home_bin"; do
+        [[ "${entry%/}" == "$dir" || "$entry" -ef "$dir" ]] || continue
+        can_use "$dir" || continue
+        # Never replace a symlink or a directory called secrex.
+        [[ -e "$dir/$binary" || -L "$dir/$binary" ]] && ! is_plain_file "$dir/$binary" && continue
+        install_dir=$dir
+        return
+      done
+    done
+    install_dir=$local_bin
+  }
+
+  # Looks for line $2 in file $1. Sets needs_newline if the file does not end with a newline.
+  has_line() {
+    local line='' result=1 cr=$'\r'
+    needs_newline=
+    while IFS= read -r line; do
+      [[ "${line%$cr}" == "$2" ]] && result=0
+    done < "$1"
+    if [[ -n "$line" ]]; then
+      needs_newline=yes
+      [[ "${line%$cr}" == "$2" ]] && result=0
+    fi
+    return "$result"
+  }
+
+  # add_line FILE LINE [FIRST_LINES]: append LINE unless FILE already has it. Appending keeps the
+  # existing content, permissions and symlinks. FIRST_LINES go before it if FILE is new.
+  # Only builtins are used, so nothing else has to be installed.
+  add_line() {
+    local file=$1 line=$2 text=''
+    if [[ -e "$file" ]]; then
+      if [[ ! -f "$file" || ! -r "$file" ]]; then
+        not_updated="$not_updated  $file"$'\n'
+        return
+      fi
+      has_line "$file" "$line" && return
+      [[ -n "$needs_newline" ]] && text=$'\n'
+    else
+      text=${3:-}
+    fi
+    text="$text# Added by the Secrex installer"$'\n'"$line"$'\n'
+    # Read the line back, because a full disk can cut the write short.
+    if { printf '%s' "$text"; } 2>/dev/null >> "$file" && has_line "$file" "$line"; then
+      printf 'Added ~/.local/bin to PATH in %s\n' "$file"
+    else
+      not_updated="$not_updated  $file"$'\n'
+    fi
+  }
+
+  # Makes new terminals find ~/.local/bin. Files that cannot be changed go into not_updated.
+  configure_shell() {
+    local shell_name=${SHELL:-} line='export PATH="$HOME/.local/bin:$PATH"' file login='' dir
+    shell_name=${shell_name##*/}
+    shell_name=${shell_name%.exe}
+    case "$shell_name" in
+      bash|zsh|fish) ;;
+      *)
+        # Not set or not supported: use the usual shell of the system.
+        [[ -z "$shell_name" ]] ||
+          printf 'Your shell (%s) is not bash, zsh or fish, so PATH is set for the usual shell of this system.\n' "$shell_name"
+        shell_name=bash
+        [[ "$platform" == macos ]] && shell_name=zsh
+        ;;
+    esac
+    case "$shell_name" in
+      zsh)
+        dir=${ZDOTDIR:-}
+        [[ "$dir" == /* ]] || dir=$user_home
+        add_line "$dir/.zshrc" "$line"
+        ;;
+      fish)
+        dir=${XDG_CONFIG_HOME:-}
+        [[ "$dir" == /* ]] || dir="$user_home/.config"
+        dir="$dir/fish/conf.d"
+        mkdir -p -- "$dir" 2>/dev/null
+        # fish_add_path would need fish 3.2.
+        add_line "$dir/secrex.fish" 'contains -- $HOME/.local/bin $PATH; or set -gx PATH $HOME/.local/bin $PATH'
+        ;;
+      bash)
+        add_line "$user_home/.bashrc" "$line"
+        # A login shell reads only the first of these files. Create one only if there is none,
+        # because a new .bash_profile would hide the others.
+        for file in .bash_profile .bash_login .profile; do
+          if [[ -f "$user_home/$file" && -r "$user_home/$file" ]]; then
+            login="$user_home/$file"
+            break
+          fi
+        done
+        if [[ -n "$login" ]]; then
+          add_line "$login" "$line"
+        elif [[ "$platform" == windows ]]; then
+          # Git Bash opens login shells and creates this file itself only if it does not exist,
+          # so load the same files as its version does.
+          add_line "$user_home/.bash_profile" "$line" \
+            $'test -f ~/.profile && . ~/.profile\ntest -f ~/.bashrc && . ~/.bashrc\n'
+        else
+          add_line "$user_home/.bash_profile" "$line"
+        fi
+        ;;
+    esac
+  }
+
   release=secrex-0acf65625de7
   os=$(uname -s) || fail 'could not detect the operating system.'
   arch=$(uname -m) || fail 'could not detect the machine architecture.'
@@ -89,7 +237,10 @@
   esac
 
   [[ "${HOME:-}" == /* ]] || fail 'HOME must be an absolute path.'
-  install_dir="$HOME/.local/bin"
+  user_home=${HOME%/}
+  local_bin="$user_home/.local/bin"
+  home_bin="$user_home/bin"
+  choose_install_dir
   target="$install_dir/$binary"
   command -v curl >/dev/null || fail 'curl must be installed and on PATH.'
   command -v "${checksum[0]}" >/dev/null || fail "${checksum[0]} is required to verify the download."
@@ -99,6 +250,7 @@
 
   # Work next to the target so that the final rename stays on one filesystem.
   mkdir -p -- "$install_dir" || fail "could not create $install_dir."
+  [[ -w "$install_dir" ]] || fail "cannot write to $install_dir. The installed version was not changed."
   work=$(mktemp -d "$install_dir/.secrex-install.XXXXXXXX") || fail 'could not create a temporary directory.'
   archive="$work/$archive_name"
   staged="$work/$binary"
@@ -137,30 +289,46 @@
     mv -f -- "$staged" "$target" || fail "could not replace $target."
   fi
 
+  is_plain_file "$target" && [[ -s "$target" && -x "$target" ]] || fail "the installed file $target is not usable."
   printf 'Installed Secrex CLI at %s\n' "$target"
-  case ":${PATH:-}:" in
-    *":$install_dir:"*)
-      printf 'Run: secrex --help\n'
-      ;;
-    *)
-      # Bash is the usual shell on Linux and in Git Bash, zsh on macOS.
-      user_shell=${SHELL:-}
-      user_shell=${user_shell##*/}
-      profile='~/.bashrc'
-      if [[ "$platform" == macos ]]; then
-        profile='~/.zshrc'
-        [[ "$user_shell" == bash ]] && profile='~/.bash_profile'
-      elif [[ "$user_shell" == zsh ]]; then
-        profile='~/.zshrc'
-      fi
-      printf '\n%s is not on your PATH. To add it, copy and run:\n\n' "$install_dir"
-      if [[ "$user_shell" == fish ]]; then
-        printf '  fish_add_path ~/.local/bin\n'
-      else
-        path_line='export PATH="$HOME/.local/bin:$PATH"'
-        printf "  echo '%s' >> %s && %s\n" "$path_line" "$profile" "$path_line"
-      fi
-      printf '\nThen run: secrex --help\n'
-      ;;
-  esac
+
+  # The new version is in place, so remove the copy that an earlier install left in the other directory.
+  other="$home_bin/$binary"
+  [[ "$install_dir" == "$home_bin" ]] && other="$local_bin/$binary"
+  if is_plain_file "$other" && ! [[ "$other" -ef "$target" ]]; then
+    if rm -f -- "$other" 2>/dev/null && [[ ! -e "$other" ]]; then
+      printf 'Removed the old copy at %s\n' "$other"
+    else
+      printf 'Secrex install: could not remove the old copy at %s. Delete it yourself.\n' "$other" >&2
+    fi
+  fi
+
+  # What the current terminal runs when the user types secrex.
+  hash -r
+  found=$(type -P secrex)
+  if [[ -n "$found" && "$found" -ef "$target" ]]; then
+    printf '\nSecrex is ready. Run: secrex --help\n'
+    exit 0
+  fi
+
+  if on_path "$install_dir"; then
+    printf '\nSecrex install: another secrex comes first on your PATH: %s\n' "$found" >&2
+    printf 'Typing secrex runs that one, not the version just installed. This installer does not change it.\n' >&2
+    printf 'After you remove or rename it, open a new terminal and run: secrex --help\n' >&2
+    exit 0
+  fi
+
+  not_updated=
+  configure_shell
+  if [[ -n "$found" ]]; then
+    printf 'This terminal still finds another secrex: %s\n' "$found"
+  fi
+  if [[ -n "$not_updated" ]]; then
+    printf '\nSecrex install: Secrex is installed, but these files could not be updated:\n' >&2
+    printf '%s' "$not_updated" >&2
+    printf 'New terminals may not find the secrex command. Make the files writable and run the install command again.\n' >&2
+    printf 'Until then, start Secrex by its full path: %s\n' "$target" >&2
+    exit 1
+  fi
+  printf '\nOpen a new terminal, then run: secrex --help\n'
 )
