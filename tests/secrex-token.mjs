@@ -1544,7 +1544,8 @@ async function typedText() {
     { redirect: { stderr: path } });
   check('stderr redirected to a file', {
     ...created(A, 'none'), ...terminalClean, text: '正文 text', lines_shown: ['正文 text'],
-    file: `${textPrompt}\n`, // the line break after the text goes only to the terminal
+    // The line break after the text goes only to the terminal, except in a Windows console.
+    file: `${textPrompt}\n${windows ? '\n' : ''}`,
   }, { ...outcome, text: text ?? 'not sent', lines_shown: shownOn(result, ['正文 text']), file: read(path, 'utf8') }, result);
 }
 
