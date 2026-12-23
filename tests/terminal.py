@@ -1,15 +1,17 @@
 """Run a command in a real terminal (Unix pty or Windows ConPTY) and type into it.
 
-Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, after, send}], redirect}.
+Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, after, send|close}], redirect}.
 Each step waits for text on the screen (below the text `after`, if given) or for a file to exist, then types
-`send`. `redirect` maps stdout or stderr to a file, like > and 2> in a shell.
-The result file receives {exit_code, echo_before, echo_after, screen}. Nothing is printed,
-because the screen may contain a leaked token; the caller checks it.
+`send`, or closes the terminal (Unix only). `redirect` maps stdout or stderr to a file, like > and 2> in a shell.
+The result file receives {exit_code, echo_before, echo_after, settings_restored, left_over, screen}. left_over is
+the input that the command did not take, which a shell would run. Nothing is printed, because the screen may
+contain a leaked token; the caller checks it.
 """
 import codecs
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -20,7 +22,8 @@ WINDOWS = sys.platform == 'win32'
 CONTROL = 'echo-control'
 
 
-def echo_on():
+def settings():
+    """Returns all settings of the terminal in a form that can be compared, and whether echo is on."""
     if WINDOWS:
         import ctypes
         from ctypes import wintypes
@@ -30,9 +33,33 @@ def echo_on():
         mode = wintypes.DWORD()
         if not kernel32.GetConsoleMode(kernel32.GetStdHandle(-10), ctypes.byref(mode)):
             raise ctypes.WinError(ctypes.get_last_error())
-        return bool(mode.value & 4)
+        return mode.value, bool(mode.value & 4)
     import termios
-    return bool(termios.tcgetattr(0)[3] & termios.ECHO)
+    state = termios.tcgetattr(0)
+    state[3] &= ~getattr(termios, 'PENDIN', 0)  # set by the system itself while it reads waiting input again
+    return state, bool(state[3] & termios.ECHO)
+
+
+def left_over():
+    """Takes the input that is still waiting, also without a line break."""
+    if WINDOWS:
+        import msvcrt
+        text = ''
+        while msvcrt.kbhit():
+            text += msvcrt.getwch()
+        return text
+    import termios
+    # A shell that ran the command may have left the terminal to its own process group.
+    signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    os.tcsetpgrp(0, os.getpgrp())
+    saved = termios.tcgetattr(0)
+    raw = termios.tcgetattr(0)
+    raw[3] &= ~(termios.ICANON | termios.ECHO)
+    raw[6][termios.VMIN] = raw[6][termios.VTIME] = 0
+    termios.tcsetattr(0, termios.TCSANOW, raw)
+    data = os.read(0, 4096)
+    termios.tcsetattr(0, termios.TCSANOW, saved)
+    return data.decode(errors='replace')
 
 
 def save(path, value):
@@ -48,22 +75,30 @@ def inner(spec):
     if WINDOWS:
         import ctypes
         ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
-    before = echo_on()
+    else:
+        signal.signal(signal.SIGHUP, lambda *_: None)  # to report what the command did when the terminal closed
+        # As terminal windows do, so that Backspace deletes a whole character.
+        subprocess.run(['stty', 'iutf8'], check=True)
+    before, echo_before = settings()
     print('control>', end=' ', flush=True)
     sys.stdin.readline()
     redirect = {name: open(path, 'wb') for name, path in spec.get('redirect', {}).items()}
     code = subprocess.run(spec['argv'], env=spec['env'], cwd=spec['cwd'], **redirect).returncode
-    after = echo_on()
-    time.sleep(1)  # let the terminal deliver the last output
-    save(spec['result'] + '.inner', {'exit_code': code, 'echo_before': before, 'echo_after': after})
+    result = {'exit_code': code, 'echo_before': echo_before}
+    if not any('close' in step for step in spec['steps']):
+        after, result['echo_after'] = settings()
+        result['settings_restored'] = after == before
+        time.sleep(1)  # let the terminal deliver the last output and input
+        result['left_over'] = left_over()
+    save(spec['result'] + '.inner', result)
 
 
 def open_terminal(argv):
-    """Returns (read, write, kill)."""
+    """Returns (read, write, close, kill)."""
     if WINDOWS:
         from winpty import PtyProcess
         proc = PtyProcess.spawn(argv, dimensions=(50, 250))
-        return lambda: proc.read(4096), proc.write, lambda: proc.terminate(force=True)
+        return lambda: proc.read(4096), proc.write, None, lambda: proc.terminate(force=True)
     import pty
     pid, fd = pty.fork()
     if pid == 0:
@@ -81,11 +116,20 @@ def open_terminal(argv):
         while data:  # a long paste is accepted only in parts
             data = data[os.write(fd, data):]
     decoder = codecs.getincrementaldecoder('utf-8')('replace')  # a read can end inside a character
-    return lambda: decoder.decode(os.read(fd, 4096)), write, kill
+    closing = threading.Event()
+
+    def read():
+        # A read that is waiting would keep the terminal open.
+        while not select.select([fd], [], [], 0.1)[0]:
+            if closing.is_set():
+                os.close(fd)
+                raise EOFError
+        return decoder.decode(os.read(fd, 4096))
+    return read, write, closing.set, kill
 
 
 def outer(spec, spec_path):
-    read, write, kill = open_terminal([sys.executable, os.path.abspath(__file__), '--inner', spec_path])
+    read, write, close, kill = open_terminal([sys.executable, os.path.abspath(__file__), '--inner', spec_path])
     chunks = []
 
     def pump():
@@ -128,7 +172,10 @@ def outer(spec, spec_path):
         if problem:
             break
         time.sleep(0.3)
-        write(step['send'])
+        if 'close' in step:
+            close()
+        else:
+            write(step['send'])
     while not os.path.exists(done) and time.monotonic() < deadline:
         time.sleep(0.05)
     result = {'exit_code': None, 'echo_before': None, 'echo_after': None}

@@ -1,4 +1,4 @@
-// CI checks for the CLI API token, --email-to, typed input and receive, run against a mock server
+// CI checks for the CLI API token, --message, --email-to, typed input and receive, run against a mock server
 // on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
@@ -7,7 +7,7 @@ import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync as read, rmSync, statSync,
-  symlinkSync, writeFileSync,
+  closeSync, openSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -19,6 +19,7 @@ import { decrypt, encrypt, entry, fileName, newPassword, passwordBytes, readTarG
 if (process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
 const windows = process.platform === 'win32';
 const mac = process.platform === 'darwin';
+const linux = process.platform === 'linux';
 const caseInsensitive = windows || mac; // file names
 const exe = windows ? '.exe' : '';
 const root = mkdtempSync(join(process.env.RUNNER_TEMP, 'secrex-token-'));
@@ -139,7 +140,14 @@ function answer(action, id, auth, body) {
   return [201, { id: payload.id, revocable: true, expiresAt }];
 }
 
+// Served in place of the real installer, which installs the last release.
+const mockInstaller = () => `mkdir -p "$HOME/.local/bin" && cp '${bin}' "$HOME/.local/bin/secrex"\n`;
+
 function handle(req, res) {
+  if (req.method === 'GET' && req.url === '/cli/install.sh') {
+    res.end(mockInstaller());
+    return;
+  }
   const chunks = [];
   req.on('data', chunk => chunks.push(chunk));
   req.on('end', () => {
@@ -190,13 +198,15 @@ function makeHome(name) {
   return { env, tmp, tokens: join(config, 'secrex', 'tokens') };
 }
 
-async function run(home, args, { input = '', env = {}, cwd = work, closeStdout = false, stdin = 'pipe' } = {}) {
+async function run(home, args, { input = '', env = {}, cwd = work, closeStdout = false, stdin = 'pipe', stdout, command = bin } = {}) {
   requests.length = 0;
   watchedTmp = home.tmp;
-  const child = spawn(bin, args, { cwd, env: { ...home.env, ...env }, timeout: 90_000,
-    stdio: [stdin === 'null device' ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+  const target = stdout && openSync(stdout, 'w');
+  const child = spawn(command, args, { cwd, env: { ...home.env, ...env }, timeout: 90_000,
+    stdio: [stdin === 'null device' ? 'ignore' : 'pipe', target ?? 'pipe', 'pipe'] });
+  if (stdout) closeSync(target);
   const out = { stdout: [], stderr: [] };
-  for (const name of ['stdout', 'stderr']) child[name].on('data', chunk => out[name].push(chunk));
+  for (const name of ['stdout', 'stderr']) child[name]?.on('data', chunk => out[name].push(chunk));
   if (closeStdout) child.stdout.destroy();
   child.stdin?.on('error', () => {}); // the CLI may exit before reading its input
   if (stdin !== 'open pipe') child.stdin?.end(input); // a command that waits for an open pipe runs into the timeout
@@ -750,10 +760,13 @@ async function emailRefused() {
   const other = await homeWith('email-other', tokenB, B);
   const home = await homeWith('email-refused', tokenA);
   const missing = `error: --email-to requires an API token, but none is saved for ${A}; `
-    + `run 'secrex token set --host ${A}' first\n`;
+    + `run 'secrex token set --host ${A}' first, or set SECREX_TOKEN together with SECREX_TOKEN_HOST=${A}\n`;
+  const missingDefault = `error: --email-to requires an API token, but none is saved for ${defaultHost}; `
+    + "run 'secrex token set' first, or set SECREX_TOKEN\n";
   const invalid = 'error: --email-to requires one plain email address, such as name@example.com\n';
-  for (const [name, from, args, stderr] of [
+  for (const [name, from, args, stderr, host = A] of [
     ['no token', none, emailTo, missing],
+    ['no token, default host', none, emailTo, missingDefault, null],
     ['token of another host', other, emailTo, missing],
     ['two recipients', home, [...emailTo, ...emailTo], 'error: --email-to accepts only one recipient\n'],
     ['empty address', home, ['--email-to', ''], invalid],
@@ -763,7 +776,7 @@ async function emailRefused() {
     ['line break', home, ['--email-to', `${recipient}\r\nBcc: second@example.com`], invalid],
   ]) {
     const file = `refused-${name.replaceAll(' ', '-')}`;
-    const result = await send(from, A, [...outputs(file), ...args]);
+    const result = await send(from, host, [...outputs(file), ...args]);
     check(name, { exit_code: 2, requests: [], stdout: '', stderr, output_files: false }, {
       ...sent(result), stdout: result.stdout, stderr: result.stderr, output_files: existsSync(join(work, `${file}.url`)),
     }, result);
@@ -1027,6 +1040,38 @@ async function unsavedOutput() {
     exit_code: 7, requests: [['create', A, 'token A', 201]],
     stdout: ['Share URL:   saved to mail.url (0600)', ...shareLines.slice(1), 'Email:       not sent', ''],
   }, { ...sent(result), stdout: lines(result.stdout) }, result);
+}
+
+// /dev/full stands in for a full disk.
+async function lostJson() {
+  const home = await homeWith('lost-json', tokenA);
+  const cannotOpen = 'its attachment cannot be opened without the lost attachment password';
+  for (const [name, reply, email] of [
+    ['email sent', [200, { status: 'sent' }], `the email was sent, but ${cannotOpen}`],
+    ['email unconfirmed', [202, { status: 'unconfirmed' }], 'it could not be confirmed whether the email was sent: '
+      + `the mail service did not confirm the message; if it arrives, ${cannotOpen}`],
+    ['email not sent', [503, { error: 'email_failed' }],
+      'the email was not sent: server error (HTTP 503): the mail service did not accept the message'],
+  ]) {
+    emailReply = reply;
+    const result = await send(home, A, [...emailTo, '--json'], { stdout: '/dev/full' });
+    // The exact text also proves that no secret value is in it.
+    check(`${name}, stderr is a pipe`, {
+      exit_code: 7, requests: createdAndEmailed(reply[0]),
+      stderr: 'error: the secret was created, but the JSON output could not be written, so the link, password, revoke code, and '
+        + 'attachment password are lost, except for values saved with --url-out, --password-out, or --revoke-out; '
+        + `${email}; send the secret again\n`,
+    }, { ...sent(result), stderr: result.stderr }, result);
+  }
+
+  emailReply = [200, { status: 'sent' }];
+  const result = await terminal(home, ['send', ...at(A), '--message-file', 'message', ...emailTo, '--json'], [], {},
+    { redirect: { stdout: '/dev/full' } });
+  const expected = ['"url": "<url>"', '"password": "<secret>"', '"revokeCode": "<id>.<secret>"',
+    '"attachmentPassword": "<attachment password>"',
+    'error: failed to write JSON output to stdout; it was written to stderr instead'];
+  check('stderr is a terminal', { exit_code: 7, requests: createdAndEmailed(200), shown: expected },
+    { ...sent(result), shown: shownOn(result, expected) }, result);
 }
 
 // ---- Where receive saves things ----
@@ -1369,18 +1414,25 @@ async function partlySaved() {
 // ---- Typed text, one-argument receive and typed passwords. Everything typed goes through a real terminal. ----
 const squash = text => text.replace(/\s+/g, ''); // a terminal may wrap lines and redraw spaces
 const shownOn = (result, texts) => texts.filter(text => squash(normalize(result.screen)).includes(squash(text)));
-const typing = 'To cancel, press Ctrl+C.';
-const reminder = 'Nothing has been sent yet.';
+const typing = 'Ctrl+C to cancel.';
+const reminder = 'Press Ctrl+D again to send.';
+const sendKeys = '\x04\x04'; // Ctrl+D twice
 const type = (...sends) => sends.map(send => ({ text: typing, send }));
+// Goes on after the first or second reminder, when the line has been shown again.
+const afterReminder = (send, count = 1) => ({ ...(count === 2 && { after: reminder }), text: reminder, send });
 const describeText = text => (text.length < 200 ? text
   : `${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex').slice(0, 16)}`);
 let typedCount = 0;
 
+// What the command leaves to the shell.
+const terminalAfter = ({ echo_after, settings_restored, left_over }) => ({ echo_after, settings_restored, left_over });
+const terminalClean = { echo_after: true, settings_restored: true, left_over: '' };
+
 // Types a text into send, then receives the secret to see what was really sent.
-async function sendTyped(home, steps, options) {
+async function sendTyped(home, steps, options, env = {}) {
   const name = `typed-${++typedCount}`;
-  const result = await terminal(home, ['send', ...at(A), ...outputs(name)], steps, {}, options);
-  const outcome = { ...sent(result), echo_after: result.echo_after };
+  const result = await terminal(home, ['send', ...at(A), ...outputs(name)], steps, env, options);
+  const outcome = { ...sent(result), ...terminalAfter(result) };
   if (result.exit_code !== 0) return { result, outcome, name };
   const received = await run(home, receive(name, []));
   return { result, name, outcome, text: received.exit_code === 0 ? read(join(work, `${name}.out`), 'utf8') : 'not received' };
@@ -1391,26 +1443,37 @@ async function typedText() {
   const full12000 = `${'x'.repeat(999)}\r`.repeat(12);
   // Stopped with Ctrl+Z, a shell with job control continues the command with fg.
   const shell = ['/bin/bash', '--noprofile', '--norc', '-ic', '"$0" "$@"; echo "stopped-$?"; fg'];
-  for (const [name, steps, expected, options] of [
-    ['typed line by line', type('第一行 first\r', '\r', '  spaces around  \r', '...\r', '.x\r', '最后 last\r', '.\r'),
-      '第一行 first\n\n  spaces around  \n...\n.x\n最后 last\n'],
-    ['pasted at once, ended with a Chinese full stop', type('粘贴 pasted\r\r第二段 second\r。\r'), '粘贴 pasted\n\n第二段 second\n'],
-    ['exactly 12,000 bytes', type(`${full12000}.\r`), full12000.replaceAll('\r', '\n')],
+  for (const [name, steps, expected, { options, lines_shown = [] } = {}] of [
+    ['typed line by line, also lines with only a dot',
+      type('第一行 first\r', '\r', '  spaces around  \r', '.\r', '。\r', '最后 last\r', sendKeys),
+      '第一行 first\n\n  spaces around  \n.\n。\n最后 last\n'],
+    ['pasted at once, the last line without Enter', type(`粘贴 pasted\r\r第二段 second${sendKeys}`), '粘贴 pasted\n\n第二段 second'],
+    ['exactly 12,000 bytes', type(`${full12000}${sendKeys}`), full12000.replaceAll('\r', '\n')],
+    // If the second Ctrl+D sent the text, the rest would be missing.
+    ['typing between two Ctrl+D starts the count again',
+      [...type('一 one', '\x04'), afterReminder(' 二 two'), afterReminder('\x04'), afterReminder(' three', 2), afterReminder(sendKeys, 2)],
+      '一 one 二 two three', { lines_shown: [`${reminder}一 one`, `${reminder}一 one 二 two`] }],
+    ['Enter between two Ctrl+D starts the count again',
+      [...type('one', '\x04'), afterReminder('\r'), afterReminder('\x04'), afterReminder(`two${sendKeys}`, 2)], 'one\ntwo'],
+    ['Backspace deletes a whole Chinese character', type('密码错', '\x7f', `对${sendKeys}`), '密码对'],
+    // Outside the command, the rest would be run by the shell.
+    ['what follows the second Ctrl+D is thrown away', type(`before${sendKeys}left over\r\x04\x04\x04more`), 'before'],
     ...(windows ? [
-      // The Enter that the console needs after Ctrl+Z is an empty line of the text.
-      ['Ctrl+Z, then more text', [...type('before\r', '\x1a\r'), { text: reminder, send: 'after\r.\r' }], 'before\n\nafter\n'],
-      // The console passes Ctrl+D on as a character. A line with nothing else is left out.
-      ['Ctrl+D, then more text', [...type('before\r', '\x04\r'), { text: reminder, send: 'after\r.\r' }], 'before\nafter\n'],
-      ['Ctrl+D four times, then inside a line', type(...Array(4).fill('\x04\r'), 'a\x04b\r', 'after\r.\r'), 'a\x04b\nafter\n'],
+      ['cursor inside the line', type('前中后 abc', '\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D', sendKeys), '前中后 abc'],
+      ['cursor at the start of the line', type('前中后 abc', '\x1b[H', sendKeys), '前中后 abc'],
+      ['cursor inside the line, then more text',
+        [...type('前中后 abc', '\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D', '\x04'), afterReminder(' 继续'), afterReminder(sendKeys)], '前中后 abc 继续'],
+      ['Backspace after the first Ctrl+D', [...type('密码错', '\x04'), afterReminder('\x7f'), afterReminder(`对${sendKeys}`)], '密码对'],
     ] : [
-      ['Ctrl+D, then more text', [...type('before\r', '\x04'), { text: reminder, send: 'after\r.\r' }], 'before\nafter\n'],
-      ['Ctrl+Z and fg, then more text', [...type('before\r', '\x1a'), { text: `stopped-${mac ? 146 : 148}`, send: 'after\r.\r' }],
-        'before\nafter\n', { wrapper: shell }],
+      // The line is shown again once the command has set the terminal up again.
+      ['Ctrl+Z and fg, then more text', [...type('before\rhalf', '\x04'), afterReminder('\x1a'),
+        { after: `stopped-${mac ? 146 : 148}`, text: 'half', send: ` more${sendKeys}` }],
+        'before\nhalf more', { options: { wrapper: shell } }],
     ]),
   ]) {
     const { result, outcome, text } = await sendTyped(home, steps, options);
-    check(name, { ...created(A, 'none'), echo_after: true, text: describeText(expected) },
-      { ...outcome, text: text === undefined ? 'not sent' : describeText(text) }, result);
+    check(name, { ...created(A, 'none'), ...terminalClean, text: describeText(expected), lines_shown },
+      { ...outcome, text: text === undefined ? 'not sent' : describeText(text), lines_shown: shownOn(result, lines_shown) }, result);
   }
 }
 
@@ -1419,17 +1482,45 @@ async function typedTextRefused() {
   const tooLong = 'error: secret text exceeds maximum allowed size (12,000 bytes); no secret was created';
   const longLine = 'error: one of the lines is too long to type or paste; save the text in a file and use --message-file <path>; '
     + 'no secret was created';
+  const empty = 'error: no text was entered; no secret was created';
+  const canceled = 'error: input canceled; no secret was created';
   for (const [name, steps, message] of [
-    ['Ctrl+C', type('half\r', 'more', '\x03'), 'error: input canceled; no secret was created'],
-    ['only the dot', type('.\r'), 'error: no text was entered; no secret was created'],
-    ['only blank lines', type('\r  \r.\r'), 'error: no text was entered; no secret was created'],
-    ['one line too long', type(`${'x'.repeat(windows ? 10_050 : mac ? 1_100 : 4_100)}\r.\r`), longLine],
-    ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(500)}\r${'x'.repeat(499)}\r.\r`), tooLong],
+    ['Ctrl+C', type('half\r', 'more', '\x03'), canceled],
+    ['Ctrl+C after the first Ctrl+D', [...type('half', '\x04'), afterReminder('\x03')], canceled],
+    ['nothing typed', type(sendKeys), empty],
+    ['only blank lines', type(`\r  \r${sendKeys}`), empty],
+    // These end with the first Ctrl+D.
+    ['one line too long', type(`${'x'.repeat(windows ? 10_050 : mac ? 1_100 : 4_100)}\r\x04`), longLine],
+    // macOS takes no Ctrl+D after 1,024 bytes.
+    ['unfinished line too long', type(`${'x'.repeat(windows ? 10_050 : mac ? 1_010 : 4_100)}\x04`), longLine],
+    ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(500)}\r${'x'.repeat(500)}\x04`), tooLong],
   ]) {
     const { result, outcome, name: files } = await sendTyped(home, steps);
-    check(name, { exit_code: 2, requests: [], echo_after: true, message: [message], output_files: false },
+    check(name, { exit_code: 2, requests: [], ...terminalClean, message: [message], output_files: false },
       { ...outcome, message: shownOn(result, [message]), output_files: existsSync(join(work, `${files}.url`)) }, result);
   }
+  if (windows) return;
+
+  const setupFailed = 'error: cannot set up the terminal for typing; save the text in a file and use --message-file <path>; '
+    + 'no secret was created';
+  const fake = join(root, 'fake-stty');
+  mkdirSync(fake);
+  const stty = execFileSync('/bin/sh', ['-c', 'command -v stty']).toString().trim();
+  writeFileSync(join(fake, 'stty'), `#!/bin/sh\ncase " $* " in *" eol "*) exit 1 ;; esac\nexec '${stty}' "$@"\n`, { mode: 0o755 });
+  for (const [name, path, message] of [
+    ['no stty', join(root, 'empty'), noContent], // made by the hidden input checks
+    ['stty cannot change the settings', fake, setupFailed],
+  ]) {
+    const { result, outcome } = await sendTyped(home, [], {}, { PATH: path });
+    check(name, { exit_code: 2, requests: [], ...terminalClean, shown: [message] },
+      { ...outcome, shown: shownOn(result, [message, typing]) }, result);
+  }
+
+  const { result, outcome, name: files } = await sendTyped(home, [...type('half\r'), { text: typing, close: true }]);
+  check('terminal closed', { command_failed: true, requests: [], output_files: false }, {
+    command_failed: Number.isInteger(outcome.exit_code) && outcome.exit_code !== 0, requests: outcome.requests,
+    output_files: existsSync(join(work, `${files}.url`)),
+  }, result);
 }
 
 const noContent = 'error: provide --message-file <path|-> and/or at least one --attach <path>\n';
@@ -1697,6 +1788,221 @@ async function handover() {
   }
 }
 
+// ---- For CI: --message and SECREX_TOKEN ----
+async function messageArgument() {
+  const home = await homeWith('message', tokenA);
+  for (const [name, text] of [
+    ['Chinese, line breaks, quotes, and \\n as two characters', '密信 第一行\r\nliteral \\n "double" \'single\' $HOME %PATH% `x`\n\n end '],
+    ['text that looks like a flag', '--json'],
+    ['exactly 12,000 bytes', '密'.repeat(4000)],
+  ]) {
+    const files = `message-${text.length}`;
+    // The pipe stays open, so reading from it would never end.
+    const result = await run(home, ['send', ...at(A), '--message', text, ...outputs(files)], { stdin: 'open pipe' });
+    const outcome = sent(result);
+    const received = await run(home, receive(files, []));
+    check(name, { ...created(A, 'token A'), stderr: '', text: describeText(text) }, {
+      ...outcome, stderr: result.stderr,
+      text: received.exit_code === 0 ? describeText(read(join(work, `${files}.out`), 'utf8')) : 'not received',
+    }, result);
+  }
+
+  const all = await run(home, ['send', ...at(A), '--message', '正文 text', '--title-file', '-', '--attach', 'message', ...emailTo, '--json'],
+    { input: '标题 title' });
+  const outcome = sent(all);
+  const values = all.exit_code === 0 ? JSON.parse(all.stdout) : {};
+  writeFileSync(join(work, 'message-all.url'), values.url ?? '');
+  writeFileSync(join(work, 'message-all.pw'), values.password ?? '');
+  mkdirSync(join(work, 'message-files'));
+  await run(home, receive('message-all', ['--title-out', 'message-all.title', '--attachments-dir', 'message-files']));
+  const saved = name => (existsSync(join(work, name)) ? read(join(work, name), 'utf8') : 'missing');
+  check('with a title from stdin, a file, --email-to and --json', {
+    exit_code: 0, requests: createdAndEmailed(200), stderr: '', email: 'sent', has_attachment_password: true,
+    text: '正文 text', title: '标题 title', file: '密信 message\r\n',
+  }, {
+    ...outcome, stderr: all.stderr, email: values.email, has_attachment_password: Boolean(values.attachmentPassword),
+    text: saved('message-all.out'), title: saved('message-all.title'), file: saved('message-files/message'),
+  }, all);
+}
+
+async function messageRefused() {
+  const home = makeHome('message-refused');
+  const marker = 'confidential-words';
+  const empty = 'error: the text given with --message is empty; no secret was created\n';
+  const notUtf8 = 'error: invalid secrex input: secret text must be valid UTF-8\n';
+  for (const [name, args, stderr, command] of [
+    ['empty', ['--message', ''], empty],
+    ['empty with a file', ['--message', '', '--attach', 'message'], empty],
+    ['only spaces', ['--message', ' \n '], 'error: invalid secrex input: enter text or attach a file to share\n'],
+    ['given twice', ['--message', marker, '--message', marker], 'error: --message can be given only once\n'],
+    ['with --message-file', ['--message', marker, '--message-file', 'message'],
+      'error: --message and --message-file cannot be used together\n'],
+    ['12,001 bytes', ['--message', `${marker}${'x'.repeat(12_001 - marker.length)}`],
+      'error: secret text exceeds maximum allowed size (12,000 bytes)\n'],
+    ['without quotes', ['--message', 'the', marker],
+      'error: send does not accept positional arguments; put the text for --message in quotes\n'],
+    ['without quotes, a word like a flag', ['--message', 'the', `--${marker}`],
+      "error: invalid flags for send (run 'secrex send --help' for usage)\n"],
+    // Node.js cannot pass such an argument itself.
+    ...(windows ? [] : [['not UTF-8', ['-c', `exec "$0" send --host ${A} --message "$(printf '${marker}\\377')"`, bin], notUtf8, '/bin/sh']]),
+  ]) {
+    const result = await run(home, command ? args : ['send', ...at(A), ...args], { command });
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, text_shown: false },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr, text_shown: leaks(result, marker) }, result);
+  }
+}
+
+const envToken = (token, host) => ({ SECREX_TOKEN: token, ...(host !== undefined && { SECREX_TOKEN_HOST: host }) });
+const notUsed = (owner, target) => `note: SECREX_TOKEN was not used, because it belongs to ${owner} and not to ${target}. `
+  + `If it is a token for ${target}, set SECREX_TOKEN_HOST to that host.\n`;
+
+async function tokenFromEnvironment() {
+  const none = makeHome('env-none');
+  const saved = await homeWith('env-saved', tokenB, null);
+  await setToken(saved, tokenB, A);
+  const badFormat = 'error: invalid API token format in SECREX_TOKEN (expected sxt_ followed by 43 characters); no secret was created\n';
+  const refusedToken = { exit_code: 2, requests: [] };
+  for (const [name, home, host, env, expected, stderr = ''] of [
+    ['used before the saved token', saved, null, envToken(tokenA), created(defaultHost, 'token A')],
+    ['spaces and CRLF around it', none, null, envToken(` ${tokenA}\r\n`), created(defaultHost, 'token A')],
+    ['empty counts as not set', saved, null, envToken('', ''), created(defaultHost, 'token B')],
+    ['only spaces', saved, null, envToken(' \n'), refusedToken, badFormat],
+    ['wrong format, with a saved token', saved, null, envToken(tokenA.slice(0, -1)), refusedToken, badFormat],
+    ['another host, as a guest', none, A, envToken(tokenA), created(A, 'none'), notUsed(defaultHost, A)],
+    ['another host, with a saved token', saved, A, envToken(tokenA), created(A, 'token B'), notUsed(defaultHost, A)],
+    ['SECREX_TOKEN_HOST matches', none, A, envToken(tokenA, A), created(A, 'token A')],
+    ['SECREX_TOKEN_HOST in upper case', none, A, envToken(tokenA, A.toUpperCase()), created(A, 'token A')],
+    ['SECREX_TOKEN_HOST with https://', none, A, envToken(tokenA, `https://${A}`), created(A, 'token A')],
+    ['SECREX_TOKEN_HOST names another host than the default', none, null, envToken(tokenA, A), created(defaultHost, 'none'),
+      notUsed(A, defaultHost)],
+    ['SECREX_TOKEN_HOST is not valid', none, A, envToken(tokenA, 'bad host'), refusedToken,
+      'error: SECREX_TOKEN_HOST is not valid: invalid Secrex origin: host must be a valid HTTPS domain name\n'],
+    ['SECREX_TOKEN_HOST alone is ignored', none, A, { SECREX_TOKEN_HOST: 'bad host' }, created(A, 'none')],
+  ]) {
+    const result = await send(home, host, [], { env });
+    check(name, { ...expected, stderr, token_shown: false },
+      { ...sent(result), stderr: result.stderr, token_shown: leaks(result, tokenA.slice(0, -1)) }, result);
+  }
+
+  let result = await send(none, A, emailTo, { env: envToken(tokenA) });
+  check('--email-to on another host', {
+    ...refusedToken, stdout: '', token_shown: false,
+    stderr: `${notUsed(defaultHost, A)}error: --email-to requires an API token, but none is saved for ${A}; run 'secrex token set `
+      + `--host ${A}' first, or set SECREX_TOKEN together with SECREX_TOKEN_HOST=${A}\n`,
+  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, token_shown: leaks(result, tokenA) }, result);
+
+  result = await send(none, null, [], { env: envToken(unknownToken) });
+  check('rejected when creating', {
+    exit_code: 4, requests: [['create', defaultHost, 'unknown token', 401]], stdout: '',
+    stderr: 'error: server error (HTTP 401): the API token in SECREX_TOKEN is invalid or has been revoked, so no secret was created; '
+      + 'set SECREX_TOKEN to a valid token, or unset it to use the saved token or, without one, to send as a guest\n',
+  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+
+  emailReply = [401, { error: 'invalid_token' }];
+  result = await send(none, A, emailTo, { env: envToken(tokenA, A) });
+  check('rejected when emailing', {
+    exit_code: 7, requests: createdAndEmailed(401),
+    stderr: 'error: the secret was created, but the email was not sent: server error (HTTP 401): the API token in SECREX_TOKEN is '
+      + 'invalid or has been revoked; share the URL and password yourself through two different channels\n',
+  }, { ...sent(result), stderr: result.stderr }, result);
+
+  result = await run(none, ['token', 'status', ...at(A)], { env: envToken(tokenA, A) });
+  check('token status shows only the saved token',
+    { exit_code: 0, stdout: `Host:      ${A}\nAPI token: not saved (secrets are sent as a guest)\n`, stderr: '' }, result);
+}
+
+async function environmentOfChildren() {
+  const home = makeHome('env-children');
+  const { env } = recording(home);
+  const options = { env: { ...env, ...envToken(tokenA, A) } };
+  for (const name of ['env-read', 'env-revoke']) {
+    const share = await send(home, A, outputs(name));
+    if (share.exit_code !== 0) throw Error(`setup: send exited with ${share.exit_code}: ${share.stderr}`);
+  }
+  for (const [name, args, expected] of [
+    ['send', ['send', ...at(A), '--message', 'text'], [['create', A, 'token A', 201]]],
+    ['send --email-to', ['send', ...at(A), '--message', 'text', ...emailTo], createdAndEmailed(200)],
+    ['receive', receive('env-read', ['--session-out', 'env.session']), [['claim', A, 'none', 200]]],
+    ['end', ['end', ...at(A), '--session-file', 'env.session'], [['end', A, 'none', 204]]],
+    ['revoke', ['revoke', ...at(A), '--revoke-file', 'env-revoke.rev'], [['revoke', A, 'none', 204]]],
+  ]) {
+    rmSync(recordFile, { force: true });
+    const result = await run(home, args, options);
+    const record = JSON.parse(read(recordFile));
+    // SECREX_TOKEN_HOST is no secret, and shows that the environment was really recorded.
+    check(name, { exit_code: 0, requests: expected, in_arguments: false, in_environment: false, host_in_environment: true, shown: false }, {
+      ...sent(result), in_arguments: record.args.some(arg => arg.includes(tokenA)),
+      in_environment: record.env.some(kv => kv.includes(tokenA) || /^SECREX_TOKEN=/i.test(kv)),
+      host_in_environment: record.env.includes(`SECREX_TOKEN_HOST=${A}`), shown: leaks(result, tokenA),
+    }, result);
+  }
+  if (windows) return; // a Windows console needs no stty
+
+  const wrapper = join(root, 'recording-stty');
+  const log = join(root, 'stty-environment');
+  mkdirSync(wrapper);
+  const stty = execFileSync('/bin/sh', ['-c', 'command -v stty']).toString().trim();
+  writeFileSync(join(wrapper, 'stty'), `#!/bin/sh\n/usr/bin/env >>'${log}'\nexec '${stty}' "$@"\n`, { mode: 0o755 });
+  const { result, outcome } = await sendTyped(home, type(`typed${sendKeys}`), {},
+    { ...envToken(tokenA, A), PATH: wrapper + delimiter + home.env.PATH });
+  const recorded = existsSync(log) ? read(log, 'utf8') : '';
+  check('stty', { ...created(A, 'token A'), in_environment: false, host_in_environment: true }, {
+    exit_code: outcome.exit_code, requests: outcome.requests, in_environment: recorded.includes(tokenA),
+    host_in_environment: recorded.includes(`SECREX_TOKEN_HOST=${A}`),
+  }, result);
+}
+
+// Runs the two steps from the README unchanged, the way GitHub does on Ubuntu. The mock server stands in for
+// secrex.scaletag.top and hands out the CLI built from this commit.
+async function githubActionsExample() {
+  const example = /```yaml\n([\s\S]*?)```/.exec(read('README.md', 'utf8'))?.[1] ?? '';
+  check('both READMEs have the same example', true,
+    example !== '' && read('README.zh-CN.md', 'utf8').includes(`\`\`\`yaml\n${example}\`\`\``));
+  const steps = example.split(/^- /m).slice(1).map(step => {
+    const [, block, inline] = /^  run: (?:\|\n((?: {4}.*\n)+)|(.*)\n)/m.exec(step) ?? [];
+    return {
+      script: block?.replace(/^ {4}/gm, '') ?? `${inline}\n`,
+      env: [...step.matchAll(/^    (\w+): \$\{\{ secrets\.(\w+) \}\}$/gm)].map(([, name, secret]) => [name, secret]),
+    };
+  });
+  const text = '密信 第一行\n"quoted" $HOME `date` $(date) \'single\' \\n end';
+  const secretValues = { SECREX_TOKEN: tokenA, MESSAGE: text };
+  const home = makeHome('actions');
+  const temp = join(home.tmp, 'runner');
+  mkdirSync(temp);
+  const localBin = join(process.env.HOME, '.local', 'bin');
+  const path = process.env.PATH.split(delimiter);
+  check('the runner has ~/.local/bin on its PATH', true, path.includes(localBin));
+  const env = { RUNNER_TEMP: temp, PATH: path.map(dir => (dir === localBin ? join(home.env.HOME, '.local', 'bin') : dir)).join(delimiter) };
+
+  const results = [];
+  for (const step of steps) {
+    const script = join(home.tmp, 'step.sh');
+    writeFileSync(script, step.script);
+    results.push(await run(home, ['-e', script], {
+      command: '/bin/bash', stdin: 'null device',
+      env: { ...env, ...Object.fromEntries(step.env.map(([name, secret]) => [name, secretValues[secret]])) },
+    }));
+    rmSync(script);
+  }
+  const requested = requests.map(({ action, host, auth, status: code }) => [action, host, auth, code]);
+  const email = requests.find(({ action }) => action === 'email');
+  check('the steps run and nothing reaches the log', {
+    logs: Array(2).fill({ exit_code: 0, stdout: '', stderr: '' }),
+    requests: [['create', defaultHost, 'token A', 201], ['email', defaultHost, 'token A', 200]], to: 'sam@example.com',
+  }, { logs: results, requests: requested, to: email && JSON.parse(email.body).to }, results.at(-1));
+
+  const file = join(temp, 'secrex.json');
+  const values = JSON.parse(read(file));
+  check('secrex.json', { mode: '600', email: 'sent' }, { mode: (statSync(file).mode & 0o777).toString(8), email: values.email });
+  writeFileSync(join(work, 'actions.enc'), Buffer.from(JSON.parse(email.body).attachment, 'base64'));
+  writeFileSync(join(work, 'actions.pw'), values.attachmentPassword);
+  const opened = await run(makeHome('actions-recipient'),
+    ['receive', 'actions.enc', '--attachment-password-file', 'actions.pw', '--stdout']);
+  check('the recipient opens the attachment with the password from secrex.json', { exit_code: 0, stdout: text },
+    { exit_code: opened.exit_code, stdout: opened.stdout }, opened);
+}
+
 // ---- Control characters in received text ----
 const controls = 'start \x1b[31mred \0 nul \b back \x07 bell \x7f del \u009b csi \r return \u202e override \u2066 isolate end\n';
 const controlsShown = String.raw`start \x1b[31mred \x00 nul \x08 back \x07 bell \x7f del \u009b csi \x0d return \u202e override \u2066 isolate end`;
@@ -1818,6 +2124,7 @@ if (ready) {
   await group('E4 receive --attachment', receiveAttachment);
   await group('E5 unsafe attachment contents', unsafeAttachments);
   if (!windows) await group('E6 output file cannot be saved', unsavedOutput);
+  if (linux) await group('E7 --json output cannot be written', lostJson);
   await group('R1 automatic folder', automaticFolder);
   await group('R2 taken names', takenNames);
   await group('R3 dangerous names', dangerousNames);
@@ -1835,9 +2142,15 @@ if (ready) {
   await group('T10 password prompt stopped or impossible', stoppedPrompt);
   await group('T11 what to give to the recipient', handover);
   await group('T12 control characters', controlCharacters);
+  await group('M1 --message', messageArgument);
+  await group('M2 --message is refused', messageRefused);
+  await group('V1 SECREX_TOKEN', tokenFromEnvironment);
+  await group('V2 SECREX_TOKEN stays in the process', environmentOfChildren);
+  if (linux) await group('V3 GitHub Actions example', githubActionsExample);
   if (!windows) await group('C4 user guides', docs);
 }
-console.log('\nNOT VERIFIED here: a real Git Bash (mintty) window; a real email service'
+console.log('\nNOT VERIFIED here: a real Git Bash (mintty) window; the older console of Windows 10; '
+  + 'a real email service; installing this version with the real install.sh'
   + (windows ? '; refusing input when a Windows console cannot hide it; a real Windows account with a Chinese name '
     + '(only its paths are simulated); the curl.exe shipped in System32; suspending a command, which Windows does not have' : '.'));
 console.log(JSON.stringify({ total: passed + failed, passed, failed }));
