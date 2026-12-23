@@ -179,7 +179,7 @@ check_email_features() {
   output=$(printf 'text' | HOME="$home" "$target" send --email-to name@example.com --message-file - 2>&1)
   code=$?
   report 'send --email-to without a saved token' \
-    "exit=2 output=error: --email-to requires an API token, but none is saved for secrex.scaletag.top; run 'secrex token set' first" \
+    "exit=2 output=error: --email-to requires an API token, but none is saved for secrex.scaletag.top; run 'secrex token set' first, or set SECREX_TOKEN" \
     "exit=$code output=$output"
   printf 'not an attachment' >"$root/not-an-attachment"
   output=$(printf 'unused' | HOME="$home" "$target" receive --attachment "$root/not-an-attachment" \
