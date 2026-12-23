@@ -8,7 +8,11 @@ Find the message you see, or part of it, and follow the advice next to it.
 
 | What you see | What to do |
 | --- | --- |
-| `secrex: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"` to use Secrex in this terminal. To fix it for good, run the install command again and follow what it says about `PATH`. |
+| `secrex: command not found` | Open a new terminal. If that does not help, run the install command again and read its last lines. |
+| `Secrex is installed, but these files could not be updated` | The installer could not change the listed terminal settings files. Make them writable and run the install command again. Until then, use the full path that the installer shows. |
+| `another secrex comes first on your PATH` | A different program or copy called `secrex` is found first, at the path shown. The installer does not touch it. If you do not need it, delete or rename it, then open a new terminal. |
+| `could not remove the old copy at` | The new version is installed. Close other terminals that are running Secrex, then delete the file shown. |
+| `refusing to replace a symlink or non-regular file` | Something else is at the path shown, and nothing was changed. If you do not need it, delete or rename it, then run the install command again. |
 | `unsupported platform` | Secrex supports Windows x64 (in Git Bash or WSL), Linux x64, and Macs with Apple silicon. |
 | The install command fails in PowerShell or Command Prompt | Run it in Git Bash or WSL. |
 | `Close every running secrex.exe and try again` | Close other terminals that are running Secrex, then run the install command again. |

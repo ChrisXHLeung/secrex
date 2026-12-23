@@ -127,6 +127,24 @@ secrex token set < token.txt
 rm token.txt
 ```
 
+## What the installer does
+
+The install command needs no `sudo`. It checks the SHA-256 of the download before installing it.
+
+**Where Secrex goes.** Only `~/.local/bin` or `~/bin` is used. If you already run Secrex from one of them, that copy is updated. Otherwise the installer uses the one that your terminal already searches for commands (your `PATH`), or `~/.local/bin` if neither is on it. An older copy left in the other folder is removed after the new one is in place.
+
+**What it changes in your settings.** If the folder is not on your `PATH`, the installer adds one line for `~/.local/bin` to the end of these files, unless the line is already there:
+
+| Shell | File |
+| --- | --- |
+| bash | `~/.bashrc`, and the first of `~/.bash_profile`, `~/.bash_login`, and `~/.profile` that exists. If none exists, it creates `~/.bash_profile`. |
+| zsh | `~/.zshrc`, or `$ZDOTDIR/.zshrc` if that variable is set |
+| fish | `~/.config/fish/conf.d/secrex.fish`, or the same file under `$XDG_CONFIG_HOME` if that variable is set |
+
+With any other shell, it uses the zsh file on macOS and the bash files elsewhere.
+
+The change works in terminals you open afterwards, not in the one that is already open.
+
 ## Update and uninstall
 
 To update, run the install command again:
@@ -135,16 +153,29 @@ To update, run the install command again:
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
-The installer does not need `sudo`. It checks the SHA-256 of the download before installing it to `~/.local/bin`.
+To uninstall:
 
-To uninstall, first delete the saved API token if there is one, then the program:
+1. Delete the saved API token, if there is one:
 
-```sh
-secrex token delete
-rm ~/.local/bin/secrex
-```
+   ```sh
+   secrex token delete
+   ```
 
-In Git Bash on Windows, the program is `~/.local/bin/secrex.exe`.
+2. Show where Secrex is installed:
+
+   ```sh
+   command -v secrex
+   ```
+
+3. Delete that file. For example, if the last command printed `/home/alex/.local/bin/secrex`:
+
+   ```sh
+   rm ~/.local/bin/secrex
+   ```
+
+   In Git Bash, add `.exe` to the name, for example `rm ~/bin/secrex.exe`.
+
+If the installer changed one of the files above, you can also delete the line `# Added by the Secrex installer` and the line after it. Keep them if other programs in `~/.local/bin` need them.
 
 ## Exit codes
 

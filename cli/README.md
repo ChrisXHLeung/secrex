@@ -13,7 +13,7 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 
 Supported platforms: Linux x64 (including WSL), macOS arm64, and Windows x64. **On Windows, run the command in Git Bash or WSL**, not in PowerShell or Command Prompt.
 
-The script downloads a pinned GitHub Release over HTTPS, verifies its SHA-256 before extracting it, and installs to `~/.local/bin` without `sudo`. If that directory is not on your `PATH`, the script prints the command to add it. Run the install command again to update.
+The script downloads a pinned GitHub Release over HTTPS, verifies its SHA-256 before extracting it, and installs to `~/.local/bin` or `~/bin` without `sudo`, preferring the one that is already on your `PATH`. If neither is, it adds `~/.local/bin` to your bash, zsh, or fish configuration; open a new terminal afterwards. See [What the installer does](../docs/CLI_GUIDE.md#what-the-installer-does). Run the install command again to update.
 
 The installed command is `secrex`; the examples below use `./secrex` for a local build.
 
@@ -129,7 +129,7 @@ The attachment password is read from a hidden prompt, or from a file or stdin (`
 ./secrex token delete
 ```
 
-- **Getting a token**: see [Send with an API token](../README.md#send-with-an-api-token).
+- **Getting a token**: see [Register](../README.md#register).
 - **Guest by default**: without a saved token, `send` creates secrets as a guest.
 - **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send` (including `--email-to`) targets exactly that host. `receive`, `end`, and `revoke` never send a token.
 - **No fallback**: a rejected token (HTTP `401`) exits with `4`, and an unreadable or corrupted token file exits with `6`. Neither is retried as a guest.

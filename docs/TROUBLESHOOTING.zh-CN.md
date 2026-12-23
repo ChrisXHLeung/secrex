@@ -8,7 +8,11 @@
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
-| `secrex: command not found` | 运行 `export PATH="$HOME/.local/bin:$PATH"`，就能在当前终端里使用 Secrex。要彻底解决，请重新运行安装命令，按它给出的 `PATH` 提示操作。 |
+| `secrex: command not found` | 重新打开终端。还是不行，就再运行一次安装命令，看最后几行的提示。 |
+| `Secrex is installed, but these files could not be updated` | 安装程序没能修改列出的终端设置文件。把它们改成可写，再运行一次安装命令。在此之前，可以用安装程序显示的完整路径运行 Secrex。 |
+| `another secrex comes first on your PATH` | 终端会先找到另一个叫 `secrex` 的程序，位置就是提示中的路径。安装程序不会动它。如果不需要它，把它删除或改名，再重新打开终端。 |
+| `could not remove the old copy at` | 新版已经装好。关闭其他正在运行 Secrex 的终端，再删除提示中的文件。 |
+| `refusing to replace a symlink or non-regular file` | 提示中的位置已经有别的东西，安装程序没有做任何改动。如果不需要它，把它删除或改名，再运行一次安装命令。 |
 | `unsupported platform` | Secrex 支持 Windows x64（在 Git Bash 或 WSL 里）、Linux x64 和 Apple 芯片的 Mac。 |
 | 在 PowerShell 或命令提示符里安装失败 | 改在 Git Bash 或 WSL 里运行。 |
 | `Close every running secrex.exe and try again` | 关闭其他正在运行 Secrex 的终端，再重新运行安装命令。 |

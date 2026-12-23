@@ -127,6 +127,24 @@ secrex token set < token.txt
 rm token.txt
 ```
 
+## 安装程序做了什么
+
+安装命令不需要 `sudo`。安装前会先核对下载文件的 SHA-256。
+
+**装在哪里。** 只会装到 `~/.local/bin` 或 `~/bin`。如果你正在使用其中一个文件夹里的 Secrex，就更新那一份。否则，优先选终端已经会去查找命令的那个文件夹（也就是在 `PATH` 里的）；两个都不在时，用 `~/.local/bin`。如果另一个文件夹里留有旧版，会在新版装好之后删除。
+
+**改了哪些设置。** 如果所用的文件夹不在 `PATH` 里，安装程序会在下面的文件末尾为 `~/.local/bin` 加一行设置。已经有这一行时不会重复添加：
+
+| Shell | 文件 |
+| --- | --- |
+| bash | `~/.bashrc`，以及 `~/.bash_profile`、`~/.bash_login`、`~/.profile` 中第一个存在的文件。三个都没有时，新建 `~/.bash_profile`。 |
+| zsh | `~/.zshrc`；如果设置了 `$ZDOTDIR`，则是 `$ZDOTDIR/.zshrc` |
+| fish | `~/.config/fish/conf.d/secrex.fish`；如果设置了 `$XDG_CONFIG_HOME`，则是该文件夹下的同名文件 |
+
+使用其他 shell 时，macOS 上改 zsh 的文件，其他系统上改 bash 的文件。
+
+改动对之后打开的终端有效，对已经打开的终端无效。
+
 ## 更新和卸载
 
 更新时，重新运行安装命令：
@@ -135,16 +153,29 @@ rm token.txt
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
-安装不需要 `sudo`。安装程序会先核对下载文件的 SHA-256，再装到 `~/.local/bin`。
+卸载：
 
-卸载时，如果保存过 API token，先删除 token，再删除程序：
+1. 如果保存过 API token，先删除：
 
-```sh
-secrex token delete
-rm ~/.local/bin/secrex
-```
+   ```sh
+   secrex token delete
+   ```
 
-在 Windows 的 Git Bash 里，程序文件是 `~/.local/bin/secrex.exe`。
+2. 查看 Secrex 装在哪里：
+
+   ```sh
+   command -v secrex
+   ```
+
+3. 删除这个文件。例如，上一条命令显示 `/home/alex/.local/bin/secrex` 时：
+
+   ```sh
+   rm ~/.local/bin/secrex
+   ```
+
+   在 Git Bash 里，文件名后面要加 `.exe`，例如 `rm ~/bin/secrex.exe`。
+
+如果安装程序改过上面的某个文件，还可以删除 `# Added by the Secrex installer` 这一行和它的下一行。如果 `~/.local/bin` 里还有别的程序要用，请保留。
 
 ## 退出码
 

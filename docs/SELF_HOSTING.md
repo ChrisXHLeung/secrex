@@ -71,7 +71,7 @@ If you use nginx instead, set `client_max_body_size 5m;`. Its default limit of 1
 
 ## 5. Use your server
 
-Install the CLI as described in the [README](../README.md#step-1-alex-and-sam-install-secrex), then add `--host` to **every** command. Without it, the CLI uses `secrex.scaletag.top`.
+Install the CLI as described in the [README](../README.md#install), then add `--host` to **every** command. Without it, the CLI uses `secrex.scaletag.top`.
 
 ```sh
 secrex send --host secrex.example.com --message-file note.txt --expires 1h
@@ -81,7 +81,7 @@ secrex send --host secrex.example.com --message-file note.txt --expires 1h
 secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout
 ```
 
-The title and attached files are saved automatically: see [Where the content is saved](../README.md#where-the-content-is-saved).
+The title and attached files are saved automatically: see [Send files](../README.md#send-files).
 
 ```sh
 secrex revoke --host secrex.example.com --revoke-file revoke.txt

@@ -71,7 +71,7 @@ curl https://secrex.example.com/readyz
 
 ## 5. 使用自己的服务器
 
-按 [README](../README.zh-CN.md#第-1-步两人各自安装-secrex)安装 CLI，然后在**每条**命令里加上 `--host`。不加的话，CLI 会使用 `secrex.scaletag.top`。
+按 [README](../README.zh-CN.md#安装)安装 CLI，然后在**每条**命令里加上 `--host`。不加的话，CLI 会使用 `secrex.scaletag.top`。
 
 ```sh
 secrex send --host secrex.example.com --message-file note.txt --expires 1h
@@ -81,7 +81,7 @@ secrex send --host secrex.example.com --message-file note.txt --expires 1h
 secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout
 ```
 
-标题和附带的文件会自动保存，见 README 的[内容保存在哪里](../README.zh-CN.md#内容保存在哪里)。
+标题和附带的文件会自动保存，见 README 的[发送文件](../README.zh-CN.md#发送文件)。
 
 ```sh
 secrex revoke --host secrex.example.com --revoke-file revoke.txt
