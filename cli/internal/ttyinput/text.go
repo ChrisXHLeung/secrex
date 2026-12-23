@@ -28,9 +28,10 @@ var (
 // dot. Lines are returned with LF endings and without the dot.
 //
 // Only the dot finishes the text, because it is ordinary input that arrives the same way in every
-// terminal. An end of input does not: Ctrl+D has no effect in a Windows console and is not reliable for
-// native programs in Git Bash, a closed terminal looks the same, and so does Ctrl+C in a Windows console
-// until the interrupt arrives. In that case reminder is printed and reading goes on.
+// terminal. An end of input does not: Ctrl+D is an ordinary character in a Windows console and is not
+// reliable for native programs in Git Bash, a closed terminal looks the same, and so does Ctrl+C in a
+// Windows console until the interrupt arrives. In that case reminder is printed and reading goes on. The
+// same happens after a line that holds only the characters of Ctrl+D or Ctrl+Z; it is left out of the text.
 func ReadText(in *os.File, out io.Writer, prompt, reminder string, maxBytes int) ([]byte, error) {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -45,11 +46,7 @@ func ReadText(in *os.File, out io.Writer, prompt, reminder string, maxBytes int)
 	}
 	done := make(chan result, 1)
 	go func() {
-		text, err := readText(in, maxBytes, func() {
-			// If Ctrl+C caused this, the interrupt ends the command first.
-			time.Sleep(interruptGrace)
-			_, _ = io.WriteString(out, reminder)
-		})
+		text, err := readText(in, maxBytes, func() { _, _ = io.WriteString(out, reminder) })
 		done <- result{text, err}
 	}()
 
@@ -69,8 +66,8 @@ func ReadText(in *os.File, out io.Writer, prompt, reminder string, maxBytes int)
 	return nil, ErrCanceled
 }
 
-// readText calls onEnd each time the input ends before the text is finished.
-func readText(r io.Reader, maxBytes int, onEnd func()) ([]byte, error) {
+// readText calls remind each time the user seems to have tried to finish the text in another way.
+func readText(r io.Reader, maxBytes int, remind func()) ([]byte, error) {
 	maxLine := maxTypedLine()
 	buf := make([]byte, textReadBytes)
 	line := make([]byte, 0, maxLine)
@@ -109,6 +106,14 @@ func readText(r io.Reader, maxBytes int, onEnd func()) ([]byte, error) {
 				}
 				return text, nil
 			}
+			if isEndKeyLine(content) {
+				// These are typed characters, so the terminal is still open and there is no interrupt to wait for.
+				if problem == nil {
+					remind()
+				}
+				line = line[:0]
+				continue
+			}
 			if len(text)+len(content)+1 > maxBytes && problem == nil {
 				problem = ErrTextTooLong
 			}
@@ -122,7 +127,9 @@ func readText(r io.Reader, maxBytes int, onEnd func()) ([]byte, error) {
 			if ends++; ends == maxInputEnds {
 				return fail(ErrInputEnded)
 			}
-			onEnd()
+			// If Ctrl+C caused this, the interrupt ends the command first.
+			time.Sleep(interruptGrace)
+			remind()
 			continue
 		}
 		if err != nil {
@@ -135,4 +142,11 @@ func readText(r io.Reader, maxBytes int, onEnd func()) ([]byte, error) {
 func isEndLine(line []byte) bool {
 	s := string(bytes.TrimRight(line, " \t"))
 	return s == "." || s == "。"
+}
+
+// isEndKeyLine reports whether line holds only Ctrl+D (U+0004) or Ctrl+Z (U+001A) characters, which some
+// terminals pass on instead of ending the input. Spaces and tabs around them do not count.
+func isEndKeyLine(line []byte) bool {
+	keys := bytes.Trim(line, " \t")
+	return len(keys) > 0 && len(bytes.Trim(keys, "\x04\x1a")) == 0
 }
