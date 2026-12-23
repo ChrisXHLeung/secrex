@@ -107,9 +107,9 @@ func ioctl(f *os.File, request uintptr, result unsafe.Pointer) error {
 // (stty counts in tenths of a second). The caller restores the settings.
 //
 // If the terminal was closed, stty fails or reads return nothing without that pause. stty alone is not enough:
-// on macOS, it can still succeed. Ctrl+Z is off, because the shell would change the settings again.
+// on macOS, it can still succeed. Ctrl+Z is already off where stty knows susp, see apply in openSttyText.
 func discardInput(in *os.File, atLeast time.Duration) bool {
-	if _, err := runStty(in, "-icanon", "-echo", "min", "0", "time", "1", "susp", "undef"); err != nil {
+	if _, err := runStty(in, "-icanon", "-echo", "min", "0", "time", "1"); err != nil {
 		return false
 	}
 	buf := make([]byte, 4096)
