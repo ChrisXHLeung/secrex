@@ -109,6 +109,26 @@ func ValidateAttachmentName(name string) (string, error) {
 	return name, nil
 }
 
+// CheckPathSegment verifies that one part of a path can be used as a file name on every platform. Unlike
+// ValidateAttachmentName, it is applied to names that must be kept exactly as they are.
+func CheckPathSegment(name string) error {
+	switch {
+	case name == "" || name == "." || name == "..":
+		return errors.New(`a part of the path is empty, ".", or ".."`)
+	case !utf8.ValidString(name):
+		return errors.New("the name is not valid UTF-8")
+	case len(name) > maxAttachmentNameBytes:
+		return fmt.Errorf("the name is longer than %d bytes", maxAttachmentNameBytes)
+	case strings.ContainsFunc(name, isUnsafeNameRune):
+		return errors.New(`the name contains a control or direction character, or one of \ : < > " | ? *`)
+	case strings.HasSuffix(name, ".") || strings.HasSuffix(name, " "):
+		return errors.New("the name ends with a dot or space")
+	case isReservedName(name):
+		return errors.New("the name is reserved by Windows")
+	}
+	return nil
+}
+
 func verifyContainedSingleComponent(baseDir, targetPath, expectedName string) error {
 	rel, err := filepath.Rel(baseDir, targetPath)
 	if err != nil {

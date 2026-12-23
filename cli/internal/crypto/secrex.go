@@ -33,8 +33,16 @@ const (
 	GCMTagBytes        = 16
 	WrappedBytes       = DEKBytes + GCMTagBytes
 
-	MinCiphertextBodyBytes     = GCMTagBytes + 1
-	MaxCiphertextBodyBytes     = 3300000
+	MinCiphertextBodyBytes = GCMTagBytes + 1
+	// MaxCiphertextBodyBytes limits the body of a new secret, which holds only title and text.
+	MaxCiphertextBodyBytes = 65536
+	// maxReceivedBodyBytes also covers secrets of older versions, which have their attachments in the body.
+	maxReceivedBodyBytes = 3300000
+	// MaxAttachmentBytes limits the tar.gz of an attachment.
+	MaxAttachmentBytes = 5242880
+	// maxAttachmentCiphertextBytes is the limit of the servers.
+	maxAttachmentCiphertextBytes = 5500000
+
 	MaxTextBytes               = 12000
 	MaxTitleChars              = 120
 	MaxTitleBytes              = 480
@@ -44,7 +52,12 @@ const (
 
 	BundleVersionV1 = 0x01
 	BundleVersionV2 = 0x02
+	BundleVersionV3 = 0x03
 	BundleFlagGzip  = 0x01
+
+	// A v3 bundle starts with the 8 bytes of its magic header, the lengths of title (2 bytes), text (4), and
+	// tar.gz (4), and the SHA-256 of the tar.gz.
+	headerBytesV3 = 8 + 2 + 4 + 4 + sha256.Size
 
 	maxFilenameChars = 180
 	maxFilenameBytes = 255
@@ -60,6 +73,12 @@ var bundleMagicHeaderV2 = [8]byte{
 	0xff, 0xfe,
 }
 
+var bundleMagicHeaderV3 = [8]byte{
+	0x00, 0x53, 0x58, 0x46,
+	BundleVersionV3, 0x00,
+	0xff, 0xfe,
+}
+
 var (
 	// ErrInvalidEncoding indicates malformed or non-canonical base64url input.
 	ErrInvalidEncoding = errors.New("invalid base64url encoding")
@@ -69,6 +88,8 @@ var (
 	ErrInvalidBundle = errors.New("invalid secrex bundle")
 	// ErrInvalidInput indicates invalid plaintext, title, or attachment input before encryption.
 	ErrInvalidInput = errors.New("invalid secrex input")
+	// ErrAttachment indicates that the server did not return the attachment that the sender encrypted.
+	ErrAttachment = errors.New("damaged attachment")
 )
 
 // EncryptedPayload is the wire envelope transmitted to and from the server APIs.
@@ -79,16 +100,17 @@ type EncryptedPayload struct {
 	BodyNonce string `json:"bodyNonce"`
 	Wrapped   string `json:"wrapped"`
 	WrapNonce string `json:"wrapNonce"`
+	// Attachment and AttachmentNonce are either both set or both empty.
+	Attachment      string `json:"attachment,omitempty"`
+	AttachmentNonce string `json:"attachmentNonce,omitempty"`
 }
 
-// SealedSecret holds the generated secret ID, wire payload, and compression stats. Password is the random
-// extraction key, and empty if the sender provided one.
+// SealedSecret holds the generated secret ID and wire payload. Password is the random extraction key, and
+// empty if the sender provided one.
 type SealedSecret struct {
-	ID              string
-	Password        string
-	Payload         EncryptedPayload
-	OriginalBytes   int
-	CompressedBytes int
+	ID       string
+	Password string
+	Payload  EncryptedPayload
 }
 
 // RevokeCredentials holds the private revoke code (<id>.<secret>) and its SHA-256 verifier.
@@ -98,21 +120,14 @@ type RevokeCredentials struct {
 	Verifier string
 }
 
-// BundleFileInput is an attachment provided for v2 bundle encryption.
-type BundleFileInput struct {
-	Name  string
-	Type  string
-	Bytes []byte
-}
-
-// BundleInput is the plaintext input for v2 bundle encryption.
+// BundleInput is the plaintext of a new secret. Archive is the tar.gz of the attachment, or nil.
 type BundleInput struct {
-	Title string
-	Text  string
-	Files []BundleFileInput
+	Title   string
+	Text    string
+	Archive []byte
 }
 
-// BundleFile represents a decrypted attachment file.
+// BundleFile represents a decrypted attachment file of an older secret.
 // RawName is the exact name from the decrypted bundle header; Name is the display-sanitized name.
 type BundleFile struct {
 	RawName string
@@ -122,12 +137,16 @@ type BundleFile struct {
 	Bytes   []byte
 }
 
-// DecryptedBundle is the result of decrypting a legacy, v1, or v2 Secrex secret.
+// DecryptedBundle is the result of decrypting a legacy, v1, v2, or v3 Secrex secret.
 type DecryptedBundle struct {
-	Title      string
-	Text       string
-	Files      []BundleFile
-	Compressed bool
+	Title string
+	Text  string
+	// Files are the attachments of a v1 or v2 bundle.
+	Files []BundleFile
+	// Archive is the tar.gz attached to a v3 bundle. It is exactly what the sender encrypted.
+	Archive []byte
+	// AttachmentErr is set, and Archive is nil, if title and text are intact but the attachment is not.
+	AttachmentErr error
 }
 
 // Wipe zeroes all decrypted attachment buffers in the bundle.
@@ -135,6 +154,8 @@ func (b *DecryptedBundle) Wipe() {
 	if b == nil {
 		return
 	}
+	Wipe(b.Archive)
+	b.Archive = nil
 	for i := range b.Files {
 		Wipe(b.Files[i].Bytes)
 		b.Files[i].Bytes = nil
@@ -344,7 +365,7 @@ func aesGCMDecrypt(key, nonce, ciphertext, aad []byte) ([]byte, error) {
 	return plaintext, nil
 }
 
-func encryptPlaintextBytes(plaintext, key []byte) (SealedSecret, error) {
+func encryptPlaintextBytes(plaintext, archive, key []byte) (SealedSecret, error) {
 	id, err := generateID()
 	if err != nil {
 		return SealedSecret{}, err
@@ -399,7 +420,7 @@ func encryptPlaintextBytes(plaintext, key []byte) (SealedSecret, error) {
 		return SealedSecret{}, err
 	}
 
-	return SealedSecret{
+	sealed := SealedSecret{
 		ID:       id,
 		Password: password,
 		Payload: EncryptedPayload{
@@ -410,49 +431,92 @@ func encryptPlaintextBytes(plaintext, key []byte) (SealedSecret, error) {
 			Wrapped:   EncodeBase64URL(wrappedCiphertext),
 			WrapNonce: EncodeBase64URL(wrapNonceBytes),
 		},
-	}, nil
+	}
+	if archive != nil {
+		nonce, err := randomBytes(NonceBytes)
+		if err != nil {
+			return SealedSecret{}, err
+		}
+		attachmentKey := deriveLabeled(dekBytes, labelAttachment)
+		defer Wipe(attachmentKey)
+		ciphertext, err := aesGCMEncrypt(attachmentKey, nonce, archive, BuildAAD(id, "attachment"))
+		if err != nil {
+			return SealedSecret{}, err
+		}
+		sealed.Payload.Attachment = EncodeBase64URL(ciphertext)
+		sealed.Payload.AttachmentNonce = EncodeBase64URL(nonce)
+	}
+	return sealed, nil
 }
 
-func decryptPlaintextBytes(id string, keys SecretKeys, payload EncryptedPayload) ([]byte, error) {
+// decryptPlaintextBytes returns the content of the body and the data encryption key.
+func decryptPlaintextBytes(id string, keys SecretKeys, payload EncryptedPayload) (plaintext, dekBytes []byte, err error) {
 	bodyNonceBytes, err := DecodeBase64URLExact(payload.BodyNonce, NonceBytes)
 	if err != nil {
-		return nil, ErrAuthFailed
+		return nil, nil, ErrAuthFailed
 	}
 	defer Wipe(bodyNonceBytes)
 
 	wrapNonceBytes, err := DecodeBase64URLExact(payload.WrapNonce, NonceBytes)
 	if err != nil {
-		return nil, ErrAuthFailed
+		return nil, nil, ErrAuthFailed
 	}
 	defer Wipe(wrapNonceBytes)
 
 	wrappedBytes, err := DecodeBase64URLExact(payload.Wrapped, WrappedBytes)
 	if err != nil {
-		return nil, ErrAuthFailed
+		return nil, nil, ErrAuthFailed
 	}
 	defer Wipe(wrappedBytes)
 
-	bodyBytes, err := DecodeBase64URLRange(payload.Body, MinCiphertextBodyBytes, MaxCiphertextBodyBytes)
+	bodyBytes, err := DecodeBase64URLRange(payload.Body, MinCiphertextBodyBytes, maxReceivedBodyBytes)
 	if err != nil {
-		return nil, ErrAuthFailed
+		return nil, nil, ErrAuthFailed
 	}
 	defer Wipe(bodyBytes)
 
-	dekBytes, err := aesGCMDecrypt(keys.wrapKey, wrapNonceBytes, wrappedBytes, BuildAAD(id, "wrap"))
+	dekBytes, err = aesGCMDecrypt(keys.wrapKey, wrapNonceBytes, wrappedBytes, BuildAAD(id, "wrap"))
 	if err != nil {
-		return nil, ErrAuthFailed
+		return nil, nil, ErrAuthFailed
 	}
-	defer Wipe(dekBytes)
-
 	if len(dekBytes) != DEKBytes {
-		return nil, ErrAuthFailed
+		Wipe(dekBytes)
+		return nil, nil, ErrAuthFailed
 	}
 
-	plaintext, err := aesGCMDecrypt(dekBytes, bodyNonceBytes, bodyBytes, BuildAAD(id, "body"))
+	plaintext, err = aesGCMDecrypt(dekBytes, bodyNonceBytes, bodyBytes, BuildAAD(id, "body"))
 	if err != nil {
-		return nil, ErrAuthFailed
+		Wipe(dekBytes)
+		return nil, nil, ErrAuthFailed
 	}
-	return plaintext, nil
+	return plaintext, dekBytes, nil
+}
+
+// decryptAttachment returns the tar.gz if it is the one with the size and SHA-256 given in the body.
+func decryptAttachment(id string, dekBytes []byte, payload EncryptedPayload, size int, sum []byte) ([]byte, error) {
+	if payload.Attachment == "" && payload.AttachmentNonce == "" {
+		return nil, fmt.Errorf("%w: the server did not return it", ErrAttachment)
+	}
+	damaged := fmt.Errorf("%w: what the server returned is not what the sender encrypted", ErrAttachment)
+	nonce, err := DecodeBase64URLExact(payload.AttachmentNonce, NonceBytes)
+	if err != nil {
+		return nil, damaged
+	}
+	ciphertext, err := DecodeBase64URLRange(payload.Attachment, GCMTagBytes+1, maxAttachmentCiphertextBytes)
+	if err != nil || len(ciphertext) != size+GCMTagBytes {
+		return nil, damaged
+	}
+	key := deriveLabeled(dekBytes, labelAttachment)
+	defer Wipe(key)
+	archive, err := aesGCMDecrypt(key, nonce, ciphertext, BuildAAD(id, "attachment"))
+	if err != nil {
+		return nil, damaged
+	}
+	if actual := sha256.Sum256(archive); !bytes.Equal(actual[:], sum) {
+		Wipe(archive)
+		return nil, damaged
+	}
+	return archive, nil
 }
 
 func trimJS(s string) string {
@@ -636,8 +700,8 @@ func NormalizeTitle(title string) (string, error) {
 	return normalized, nil
 }
 
-// EncryptSecretBundle compresses and encrypts a v2 Secrex bundle with key, or with a new random key if it
-// is nil.
+// EncryptSecretBundle encrypts a secret with key, or with a new random key if it is nil. A secret without an
+// attachment is a v2 bundle, which older versions can receive, and one with an attachment is a v3 bundle.
 func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
 	normalizedTitle, err := NormalizeTitle(input.Title)
 	if err != nil {
@@ -649,25 +713,16 @@ func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
 	if len(input.Text) > MaxTextBytes {
 		return SealedSecret{}, fmt.Errorf("%w: secret text exceeds maximum allowed size", ErrInvalidInput)
 	}
-	if len(input.Files) > MaxFiles {
-		return SealedSecret{}, fmt.Errorf("%w: at most %d files may be attached", ErrInvalidInput, MaxFiles)
-	}
-
-	filesMeta := make([]bundleFileMeta, 0, len(input.Files))
-	filesByteLen := 0
-	for _, f := range input.Files {
-		if len(f.Bytes) > MaxFileBytes {
-			return SealedSecret{}, fmt.Errorf("%w: each file must be 1 MiB or smaller", ErrInvalidInput)
+	if input.Archive != nil {
+		if len(input.Archive) == 0 || len(input.Archive) > MaxAttachmentBytes {
+			return SealedSecret{}, fmt.Errorf("%w: the attachment exceeds the maximum allowed size", ErrInvalidInput)
 		}
-		filesMeta = append(filesMeta, bundleFileMeta{
-			Name: SanitizeFileName(f.Name),
-			Type: SanitizeMimeType(f.Type),
-			Size: len(f.Bytes),
-		})
-		filesByteLen += len(f.Bytes)
+		header := encodeBundleV3(normalizedTitle, input.Text, input.Archive)
+		defer Wipe(header)
+		return encryptPlaintextBytes(header, input.Archive, key)
 	}
 
-	if trimJS(input.Text) == "" && len(filesMeta) == 0 {
+	if trimJS(input.Text) == "" {
 		return SealedSecret{}, fmt.Errorf("%w: enter text or attach a file to share", ErrInvalidInput)
 	}
 
@@ -675,23 +730,18 @@ func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
 		V:     BundleVersionV2,
 		Title: normalizedTitle,
 		Text:  input.Text,
-		Files: filesMeta,
+		Files: []bundleFileMeta{},
 	})
 	if err != nil {
 		return SealedSecret{}, fmt.Errorf("%w: failed to encode bundle header", ErrInvalidInput)
 	}
 	defer Wipe(headerBytes)
 
-	containerBytes := make([]byte, 4+len(headerBytes)+filesByteLen)
+	containerBytes := make([]byte, 4+len(headerBytes))
 	defer Wipe(containerBytes)
 
 	binary.BigEndian.PutUint32(containerBytes[0:4], uint32(len(headerBytes)))
 	copy(containerBytes[4:], headerBytes)
-	offset := 4 + len(headerBytes)
-	for _, f := range input.Files {
-		copy(containerBytes[offset:], f.Bytes)
-		offset += len(f.Bytes)
-	}
 
 	compressedBytes, err := CompressBytes(containerBytes)
 	if err != nil {
@@ -708,13 +758,45 @@ func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
 	copy(plaintextBytes[0:], bundleMagicHeaderV2[:])
 	copy(plaintextBytes[len(bundleMagicHeaderV2):], compressedBytes)
 
-	sealed, err := encryptPlaintextBytes(plaintextBytes, key)
-	if err != nil {
-		return SealedSecret{}, err
+	return encryptPlaintextBytes(plaintextBytes, nil, key)
+}
+
+func encodeBundleV3(title, text string, archive []byte) []byte {
+	out := make([]byte, 0, headerBytesV3+len(title)+len(text))
+	out = append(out, bundleMagicHeaderV3[:]...)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(title)))
+	out = binary.BigEndian.AppendUint32(out, uint32(len(text)))
+	out = binary.BigEndian.AppendUint32(out, uint32(len(archive)))
+	sum := sha256.Sum256(archive)
+	out = append(out, sum[:]...)
+	out = append(out, title...)
+	return append(out, text...)
+}
+
+// parseBundleV3 returns title and text, and the size and SHA-256 of the attachment.
+func parseBundleV3(b []byte) (bundle *DecryptedBundle, size int, sum []byte, err error) {
+	if len(b) < headerBytesV3 || !bytes.Equal(b[:len(bundleMagicHeaderV3)], bundleMagicHeaderV3[:]) {
+		return nil, 0, nil, fmt.Errorf("%w: truncated bundle or unsupported flags", ErrInvalidBundle)
 	}
-	sealed.OriginalBytes = len(containerBytes)
-	sealed.CompressedBytes = len(compressedBytes)
-	return sealed, nil
+	titleLen := binary.BigEndian.Uint16(b[8:10])
+	textLen := binary.BigEndian.Uint32(b[10:14])
+	archiveLen := binary.BigEndian.Uint32(b[14:18])
+	if titleLen > MaxTitleBytes || textLen > MaxTextBytes || archiveLen == 0 || archiveLen > MaxAttachmentBytes {
+		return nil, 0, nil, fmt.Errorf("%w: invalid bundle lengths", ErrInvalidBundle)
+	}
+	// The limits above rule out an overflow.
+	content := b[headerBytesV3:]
+	if len(content) != int(titleLen)+int(textLen) {
+		return nil, 0, nil, fmt.Errorf("%w: truncated bundle or unexpected trailing bytes", ErrInvalidBundle)
+	}
+	title, text := string(content[:titleLen]), string(content[titleLen:])
+	if !utf8.ValidString(title) || !utf8.ValidString(text) {
+		return nil, 0, nil, fmt.Errorf("%w: invalid UTF-8 text", ErrInvalidBundle)
+	}
+	if title, err = NormalizeTitle(title); err != nil {
+		return nil, 0, nil, fmt.Errorf("%w: title exceeds maximum allowed length", ErrInvalidBundle)
+	}
+	return &DecryptedBundle{Title: title, Text: text}, int(archiveLen), b[18:headerBytesV3], nil
 }
 
 func hasBundleContainerSignature(b []byte) bool {
@@ -801,24 +883,37 @@ func parseFileEntryMeta(raw json.RawMessage) (name string, mimeType string, size
 	return name, mimeType, size, nil
 }
 
-// DecryptSecretBundle decrypts and validates a legacy UTF-8, v1, or v2 Secrex secret.
+// DecryptSecretBundle decrypts and validates a legacy UTF-8, v1, v2, or v3 Secrex secret.
 func DecryptSecretBundle(id string, keys SecretKeys, payload EncryptedPayload) (*DecryptedBundle, error) {
-	plaintextBytes, err := decryptPlaintextBytes(id, keys, payload)
+	plaintextBytes, dekBytes, err := decryptPlaintextBytes(id, keys, payload)
 	if err != nil {
 		return nil, err
 	}
 	defer Wipe(plaintextBytes)
+	defer Wipe(dekBytes)
 
+	if hasBundleContainerSignature(plaintextBytes) && plaintextBytes[4] == BundleVersionV3 {
+		bundle, size, sum, err := parseBundleV3(plaintextBytes)
+		if err != nil {
+			return nil, err
+		}
+		bundle.Archive, bundle.AttachmentErr = decryptAttachment(id, dekBytes, payload, size, sum)
+		return bundle, nil
+	}
+	bundle, err := parseOlderBundle(plaintextBytes)
+	if err == nil && (payload.Attachment != "" || payload.AttachmentNonce != "") {
+		bundle.AttachmentErr = fmt.Errorf("%w: the server returned one that does not belong to this secret", ErrAttachment)
+	}
+	return bundle, err
+}
+
+// parseOlderBundle parses the content of a legacy UTF-8, v1, or v2 secret.
+func parseOlderBundle(plaintextBytes []byte) (*DecryptedBundle, error) {
 	if !hasBundleContainerSignature(plaintextBytes) {
 		if !utf8.Valid(plaintextBytes) {
 			return nil, fmt.Errorf("%w: invalid UTF-8 plaintext", ErrInvalidBundle)
 		}
-		return &DecryptedBundle{
-			Title:      "",
-			Text:       string(plaintextBytes),
-			Files:      nil,
-			Compressed: false,
-		}, nil
+		return &DecryptedBundle{Text: string(plaintextBytes)}, nil
 	}
 
 	version := plaintextBytes[4]
@@ -902,12 +997,7 @@ func DecryptSecretBundle(id string, keys SecretKeys, payload EncryptedPayload) (
 			return nil, fmt.Errorf("%w: unexpected trailing bytes in v1 bundle", ErrInvalidBundle)
 		}
 
-		return &DecryptedBundle{
-			Title:      "",
-			Text:       text,
-			Files:      allocated,
-			Compressed: true,
-		}, nil
+		return &DecryptedBundle{Text: text, Files: allocated}, nil
 	}
 
 	// Bundle version 2
@@ -960,10 +1050,5 @@ func DecryptSecretBundle(id string, keys SecretKeys, payload EncryptedPayload) (
 		return nil, fmt.Errorf("%w: unexpected trailing bytes in v2 bundle", ErrInvalidBundle)
 	}
 
-	return &DecryptedBundle{
-		Title:      title,
-		Text:       text,
-		Files:      allocated,
-		Compressed: true,
-	}, nil
+	return &DecryptedBundle{Title: title, Text: text, Files: allocated}, nil
 }

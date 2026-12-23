@@ -25,9 +25,9 @@ const (
 	// DefaultConnectTimeout is the default curl TCP/TLS connect timeout.
 	DefaultConnectTimeout = 15 * time.Second
 	// DefaultMaxTime is the default total curl request timeout.
-	DefaultMaxTime = 60 * time.Second
+	DefaultMaxTime = 120 * time.Second
 	// DefaultMaxResponseBytes caps the HTTP response body read from curl stdout.
-	DefaultMaxResponseBytes int64 = 5 * 1024 * 1024
+	DefaultMaxResponseBytes int64 = 9437184
 	maxStderrBytes          int64 = 4096
 	// bodyFileName is the request body file, relative to curl's working directory, used with an API token.
 	bodyFileName = "body.json"
@@ -56,6 +56,9 @@ type Request struct {
 	// KeyCheck is the check value of a preset key. It is only permitted for creating secrets, together with
 	// APIToken, and as confidential as the token.
 	KeyCheck string
+	// AcceptAttachment tells the server that the caller can receive an attachment separately from the body.
+	// Without it, the server refuses to open such a secret. It is only permitted for claiming.
+	AcceptAttachment bool
 }
 
 // IdentityRequest represents a GET request for a GitHub Actions identity token. The server at URL belongs
@@ -84,6 +87,8 @@ type Error struct {
 	Err      error
 	// NotSent reports that the request certainly did not reach the server.
 	NotSent bool
+	// StatusCode is the HTTP status that arrived before the transfer broke off, or 0.
+	StatusCode int
 }
 
 func (e *Error) Error() string {
@@ -171,6 +176,9 @@ func checkCredentials(req Request) error {
 			return errors.New("invalid X-Secrex-Key-Check header value")
 		}
 	}
+	if req.AcceptAttachment && !strings.HasSuffix(req.Path, "/claim") {
+		return errors.New("X-Secrex-Attachment header is only permitted on claiming a secret")
+	}
 	return nil
 }
 
@@ -208,6 +216,9 @@ func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, er
 	)
 	if req.RevokeVerifier != "" {
 		args = append(args, "-H", "X-Secrex-Revoke-Verifier: "+req.RevokeVerifier)
+	}
+	if req.AcceptAttachment {
+		args = append(args, "-H", "X-Secrex-Attachment: 1")
 	}
 	bodySource := "@-"
 	if req.APIToken != "" {
@@ -458,11 +469,15 @@ func (t *CurlTransport) run(ctx context.Context, args []string, stdin []byte, wo
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
 			code := exitErr.ExitCode()
+			// curl writes the status even if the rest of the response did not arrive.
+			partial, _ := ParseCurlResponse(stdoutBuf.buf.Bytes())
+			crypto.Wipe(partial.Body)
 			return Response{}, &Error{
-				Message:  "network transport error: " + summarizeCurlExit(code),
-				ExitCode: code,
-				Err:      runErr,
-				NotSent:  failedBeforeSending(code),
+				Message:    "network transport error: " + summarizeCurlExit(code),
+				ExitCode:   code,
+				Err:        runErr,
+				NotSent:    failedBeforeSending(code),
+				StatusCode: partial.StatusCode,
 			}
 		}
 		if errors.Is(runErr, exec.ErrNotFound) {

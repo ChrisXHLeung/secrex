@@ -8,9 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"mime"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -238,8 +236,8 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	passwordOut := fs.String("password-out", "", "")
 	revokeOut := fs.String("revoke-out", "", "")
 	jsonOut := fs.Bool("json", false, "")
-	var attachFiles stringListFlag
-	fs.Var(&attachFiles, "attach", "")
+	var attachPaths stringListFlag
+	fs.Var(&attachPaths, "attach", "")
 	var emailFlags stringListFlag
 	fs.Var(&emailFlags, "email-to", "")
 	keyFile := fs.String("key-file", "", "")
@@ -281,9 +279,15 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	if keys.given() && *passwordOut != "" {
 		return &Error{Code: ExitUsage, Message: "--password-out is only for the random password and cannot be used together with " + keys.name() + nothingCreated}
 	}
+	if len(attachPaths) > 1 {
+		return &Error{Code: ExitUsage, Message: "--attach can be given only once; to send several files, put them in a folder and attach the folder" + nothingCreated}
+	}
+	if len(attachPaths) == 1 && (attachPaths[0] == "" || attachPaths[0] == "-") {
+		return &Error{Code: ExitUsage, Message: "--attach requires the path of a local file or folder" + nothingCreated}
+	}
 	// Without any content, a user at a terminal can type the text.
 	var typedInput *os.File
-	if len(messages) == 0 && *messageFile == "" && len(attachFiles) == 0 {
+	if len(messages) == 0 && *messageFile == "" && len(attachPaths) == 0 {
 		if *keyFile == "-" {
 			return &Error{Code: ExitUsage, Message: keyFlag + " - uses stdin, so the text cannot come from there; use --message-file <path>, --message, or --attach as well" + nothingCreated}
 		}
@@ -291,11 +295,8 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 			typedInput = a.interactiveInput()
 		}
 		if typedInput == nil {
-			return &Error{Code: ExitUsage, Message: "provide --message-file <path|-> and/or at least one --attach <path>"}
+			return &Error{Code: ExitUsage, Message: "provide --message-file <path|-> and/or --attach <path>"}
 		}
-	}
-	if len(attachFiles) > crypto.MaxFiles {
-		return &Error{Code: ExitUsage, Message: fmt.Sprintf("at most %d files may be attached", crypto.MaxFiles)}
 	}
 	if err := checkSingleStdin(*messageFile, *titleFile, *keyFile); err != nil {
 		return err
@@ -378,33 +379,12 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		defer crypto.Wipe(textBytes)
 	}
 
-	bundleFiles := make([]crypto.BundleFileInput, 0, len(attachFiles))
-	defer func() {
-		for i := range bundleFiles {
-			crypto.Wipe(bundleFiles[i].Bytes)
+	var attachment []byte
+	if len(attachPaths) > 0 {
+		if attachment, err = a.packAttachment(attachPaths[0]); err != nil {
+			return err
 		}
-	}()
-	for _, attachPath := range attachFiles {
-		if attachPath == "-" {
-			return &Error{Code: ExitUsage, Message: "--attach requires a local file path, not stdin ('-')"}
-		}
-		data, readErr := filesafe.ReadLimitedInput(attachPath, nil, crypto.MaxFileBytes)
-		if readErr != nil {
-			if errors.Is(readErr, filesafe.ErrInputTooLarge) {
-				return &Error{Code: ExitUsage, Message: "each attached file must be 1 MiB or smaller", Err: readErr}
-			}
-			return &Error{Code: ExitFile, Message: "failed to read attachment file", Err: readErr}
-		}
-		baseName := filepath.Base(attachPath)
-		mimeType := mime.TypeByExtension(filepath.Ext(baseName))
-		if mimeType == "" {
-			mimeType = "application/octet-stream"
-		}
-		bundleFiles = append(bundleFiles, crypto.BundleFileInput{
-			Name:  baseName,
-			Type:  mimeType,
-			Bytes: data,
-		})
+		defer crypto.Wipe(attachment)
 	}
 
 	if emailTo != "" {
@@ -429,7 +409,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		Origin:           origin,
 		Title:            string(titleBytes),
 		Text:             string(textBytes),
-		Files:            bundleFiles,
+		Archive:          attachment,
 		ExpiresInMinutes: lifetime,
 		APIToken:         token.value,
 		Key:              key,
@@ -444,6 +424,9 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		}
 		if client.IsPresetKeyLimit(err) {
 			return &Error{Code: ExitServer, Message: err.Error() + nothingCreated, Err: err}
+		}
+		if attachment != nil {
+			return explainRefusedAttachment(err)
 		}
 		return err
 	}
@@ -632,8 +615,10 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 	if err := validateDistinctOutputPaths(*outFile, *titleOut, *sessionOut); err != nil {
 		return err
 	}
+	createDir := false
 	if *attachmentsDir != "" {
-		if _, err := filesafe.CheckOutputDir(*attachmentsDir); err != nil {
+		_, err := filesafe.CheckOutputDir(*attachmentsDir)
+		if createDir = errors.Is(err, os.ErrNotExist); err != nil && !createDir {
 			return &Error{Code: ExitFile, Message: "cannot use --attachments-dir: " + err.Error(), Err: err}
 		}
 	}
@@ -714,6 +699,7 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 		stdout:         *useStdout,
 		titleOut:       *titleOut,
 		attachmentsDir: *attachmentsDir,
+		createDir:      createDir,
 		sessionOut:     *sessionOut,
 		sessionFile:    *sessionFile,
 		end:            *endAfter,
@@ -739,38 +725,53 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 		}
 	}
 	if err != nil {
-		return err
+		if res.Session != "" {
+			return a.keepUnreadSession(res, targets, err)
+		}
+		return explainUnopened(err)
 	}
 	defer res.Bundle.Wipe()
 
-	savedAttachments, err := a.saveReceived(res, targets)
+	attachments := len(res.Bundle.Files)
+	if res.Bundle.Archive != nil {
+		attachments = 1
+		// The server keeps the attachment only until it has been read, unless the user wants the session.
+		if *sessionOut == "" {
+			targets.end = true
+		}
+	}
+	savedAttachments, err := a.saveReceived(ctx, res, targets)
 	if err != nil {
 		return err
 	}
 
-	if *endAfter {
-		if err := a.client().End(ctx, client.EndInput{
+	if targets.end {
+		err := a.client().End(ctx, client.EndInput{
 			Origin:  res.Origin,
 			ID:      res.ID,
 			Session: res.Session,
-		}); err != nil {
+		})
+		if err != nil && *endAfter {
 			return err
 		}
-		fmt.Fprintf(
-			a.stderr(),
-			"Decrypted secret (text: %d bytes, attachments: %d, saved: %d). Reading session ended and destroyed.\n",
-			len(res.Bundle.Text),
-			len(res.Bundle.Files),
-			savedAttachments,
-		)
-		return nil
+		if err == nil {
+			fmt.Fprintf(
+				a.stderr(),
+				"Decrypted secret (text: %d bytes, attachments: %d, saved: %d). Reading session ended and destroyed.\n",
+				len(res.Bundle.Text),
+				attachments,
+				savedAttachments,
+			)
+			return nil
+		}
+		fmt.Fprintf(a.stderr(), "Note: everything was saved, but the server could not be told to delete the secret now: %v. It deletes the secret by itself when the session expires.\n", err)
 	}
 
 	fmt.Fprintf(
 		a.stderr(),
 		"Decrypted secret (text: %d bytes, attachments: %d, saved: %d). Session expires at %s.\n",
 		len(res.Bundle.Text),
-		len(res.Bundle.Files),
+		attachments,
 		savedAttachments,
 		formatExpiryISO(res.ExpiresAt),
 	)
@@ -960,8 +961,8 @@ func (a *App) printSendHelp(w io.Writer) {
 	fmt.Fprintf(w, `Usage:
   secrex send [flags]
 
-Encrypts text and/or up to 3 files (max 1 MiB each) locally with AES-256-GCM
-and uploads only ciphertext to the server.
+Encrypts text and/or one file or folder locally with AES-256-GCM and uploads only
+ciphertext to the server.
 
 Without --message, --message-file, and --attach, you can type or paste the text in the
 terminal. Press Ctrl+D to send it (twice if not on a new line), or Ctrl+C to
@@ -969,6 +970,12 @@ cancel. Backspace corrects the current line. The arrow keys do nothing.
 
 API tokens, preset keys, --oidc-rule, and --email-to work only with the closed-source server
 secrex.scaletag.top, not with the open-source server. Everything else works with both.
+
+--attach can be given once, with a file or a folder, which is sent with everything in it. Limits: 5 MiB
+after compression, 50 MiB before, and 1,000 files and folders. Symbolic links and special files in a
+folder are left out, and you are told how many. File permissions and times are not kept. Names that
+Windows cannot store, or that differ only in upper and lower case, are refused. The recipient and a
+self-hosted server need a version of Secrex that supports this.
 
 If an API token is saved for the host (see 'secrex token --help'), it is sent with the
 request. Otherwise the secret is sent as a guest. A rejected token is an error; the
@@ -1004,7 +1011,7 @@ Flags:
   --message <text>        Send this text as it is, in quotes (max 12,000 bytes)
   --message-file <path|-> Read UTF-8 secret text from file or '-' for stdin (max 12,000 bytes)
   --title-file <path|->   Read optional UTF-8 secret title from file or '-' for stdin (max 120 chars / 480 bytes)
-  --attach <path>         Attach a local file (repeatable, up to 3 files, max 1 MiB each)
+  --attach <path>         Attach one local file or folder (only once, max 5 MiB after compression)
   --expires <ttl>         Unread link lifetime: 15m (15), 1h (60), 1d (1440), or 7d (10080, default)
   --url-out <file>        Save share URL to a new 0600 file
   --key-file <path|->     Read a preset key from file or '-' for stdin, where it is hidden if you type it
@@ -1043,10 +1050,14 @@ The extraction key is the password or preset key that you got from the sender. I
 It is read with --key-file, then from the environment variable SECREX_KEY, both with one try, and
 otherwise typed at a hidden prompt, with up to 3 tries. A wrong key does not use up the secret.
 
-Text, title, and attachments without a target of their own are saved in a new secrex-*
-folder in the current folder. Its location is shown; delete it when you are done. Use
---stdout if you do not want the text written to disk. An attachment is renamed if its name
-is taken or not allowed.
+Text, title, and attachment without a target of their own are saved in a new folder in the
+current folder, named after the local time: secrex-YYYYMMDD-HHMMSS. Its location is shown;
+delete it when you are done. Use --stdout if you do not want the text written to disk.
+
+An attached file or folder is unpacked with its name, and existing files are never overwritten.
+Once everything is saved, a secret with an attachment is destroyed on the server at once, as with
+--end, unless you use --session-out. Files of a secret from an older version of Secrex are renamed
+if their name is taken or not allowed, and that secret is destroyed only with --end.
 
 Local problems are reported before the secret is claimed. If something still cannot be
 saved, the rest is saved, the secret is not destroyed (even with --end), and the exit code is 6.
@@ -1061,9 +1072,10 @@ Flags:
   --out <file>             Write decrypted text to a new 0600 file (mutually exclusive with --stdout)
   --stdout                 Write decrypted text to stdout (mutually exclusive with --out)
   --title-out <file>       Write decrypted title to a new 0600 file (default: automatic folder)
-  --attachments-dir <dir>  Save decrypted attachments into an existing non-symlink directory (0600)
-                           (default: automatic folder)
-  --session-out <file>     Save active session record to a new 0600 file for later 'secrex end'
+  --attachments-dir <dir>  Save the attachment into this directory, which is created if it does not exist
+                           and must not be a symlink (default: automatic folder)
+  --session-out <file>     Save active session record to a new 0600 file for later 'secrex end', and
+                           keep the session
   --end                    End and destroy the server session once everything has been saved
   -h, --help               Show this help
 `)

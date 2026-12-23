@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,15 +10,21 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
+	"github.com/ChrisXHLeung/secrex/cli/internal/archive"
 	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
+	"github.com/ChrisXHLeung/secrex/cli/internal/transport"
 )
 
 const (
-	autoFolderPattern = "secrex-*"
+	autoFolderFormat  = "secrex-20060102-150405"
+	maxAutoFolders    = 1000
+	tempFolderPattern = "secrex-*"
+	checkPattern      = ".secrex-check-*"
 	autoTextName      = "secrex-text.txt"
 	autoTitleName     = "secrex-title.txt"
 	autoSessionName   = "secrex-session.json"
@@ -30,6 +37,7 @@ type receiveTargets struct {
 	stdout         bool
 	titleOut       string
 	attachmentsDir string
+	createDir      bool // attachmentsDir did not exist
 	sessionOut     string
 	sessionFile    string
 	end            bool
@@ -41,15 +49,26 @@ func (t receiveTargets) check() error {
 		return &Error{Code: ExitFile, Message: "cannot write output file " + err.Error(), Err: err}
 	}
 	if t.attachmentsDir != "" {
-		if err := filesafe.ProbeDir(t.attachmentsDir); err != nil {
+		var err error
+		if t.createDir {
+			err = os.Mkdir(t.attachmentsDir, 0o700)
+		}
+		if err == nil {
+			err = filesafe.ProbeDir(t.attachmentsDir)
+			if t.createDir {
+				_ = os.Remove(t.attachmentsDir)
+			}
+		}
+		if err != nil {
 			return &Error{Code: ExitFile, Message: "cannot write to --attachments-dir: " + err.Error(), Err: err}
 		}
 	}
 	if (t.out != "" || t.stdout) && t.titleOut != "" && t.attachmentsDir != "" {
 		return nil
 	}
-	// Whether anything needs the automatic folder is known only after claiming.
-	dir, err := createAutoFolder()
+	// Whether anything needs the automatic folder is known only after claiming. The name of this one shows
+	// that it holds nothing, in case the process is stopped before it is removed.
+	dir, err := os.MkdirTemp(".", checkPattern)
 	if err == nil {
 		err = filesafe.ProbeDir(dir)
 		_ = os.Remove(dir)
@@ -64,13 +83,25 @@ func (t receiveTargets) check() error {
 	return nil
 }
 
-// createAutoFolder creates a new 0700 folder with a random name in the current folder.
+// createAutoFolder creates a new 0700 folder in the current folder, named after the local time. A number is
+// added if the name is taken.
 func createAutoFolder() (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	return os.MkdirTemp(cwd, autoFolderPattern)
+	name := filepath.Join(cwd, time.Now().Format(autoFolderFormat))
+	dir := name
+	for n := 2; ; n++ {
+		err := os.Mkdir(dir, 0o700)
+		if err == nil {
+			return dir, nil
+		}
+		if !errors.Is(err, os.ErrExist) || n > maxAutoFolders {
+			return "", err
+		}
+		dir = fmt.Sprintf("%s-%d", name, n)
+	}
 }
 
 // savedItem is one part of a secret. path is empty for text written to stdout.
@@ -174,8 +205,22 @@ func (s *receiveSaver) finishAutoFolder() {
 // saveReceived writes every part of a decrypted secret to its destination and returns the number of
 // saved files. If any part fails, it still saves the rest, lists what was and was not saved, and
 // returns an error, so that the caller does not destroy the secret.
-func (a *App) saveReceived(res client.ReceiveResult, t receiveTargets) (int, error) {
+func (a *App) saveReceived(ctx context.Context, res client.ReceiveResult, t receiveTargets) (int, error) {
 	s := &receiveSaver{stderr: a.stderr(), terminal: isTerminalWriter(a.stderr())}
+
+	// The attachment comes first, because its name must not be changed, while text and title can be renamed.
+	savedFiles := 0
+	attachmentLost := false
+	if res.Bundle.Archive != nil || res.Bundle.AttachmentErr != nil {
+		err := s.saveAttachment(ctx, res.Bundle, t)
+		attachmentLost = errors.Is(err, archive.ErrInvalid) || errors.Is(err, crypto.ErrAttachment)
+		if err == nil {
+			savedFiles++
+		} else if !attachmentLost {
+			// Files that the user named would be in the way when the same command is run again.
+			t.out, t.titleOut, t.sessionOut = "", "", ""
+		}
+	}
 
 	text := []byte(res.Bundle.Text)
 	defer crypto.Wipe(text)
@@ -193,8 +238,10 @@ func (a *App) saveReceived(res client.ReceiveResult, t receiveTargets) (int, err
 		s.saveIn("", "Title", autoTitleName, title)
 	}
 
-	savedFiles := 0
 	for _, f := range res.Bundle.Files {
+		if t.createDir {
+			_ = os.Mkdir(t.attachmentsDir, 0o700) // saveIn reports a folder that is missing
+		}
 		// The name comes from the sender, so it is quoted to keep control characters off the terminal.
 		s.saveIn(t.attachmentsDir, fmt.Sprintf("File %q", f.RawName), f.RawName, f.Bytes)
 		if s.items[len(s.items)-1].err == nil {
@@ -249,6 +296,9 @@ func (a *App) saveReceived(res client.ReceiveResult, t receiveTargets) (int, err
 		}
 	}
 	msg := "part of the secret could not be saved, as listed above. "
+	if attachmentLost {
+		msg += "The attachment itself is the problem, so receiving it again will most likely not help; ask the sender to send it again. "
+	}
 	sessionPath := s.keepSession(res, t)
 	if changed {
 		s.explainChanged(res, sessionPath != "")
@@ -261,6 +311,77 @@ func (a *App) saveReceived(res client.ReceiveResult, t receiveTargets) (int, err
 	}
 	s.finishAutoFolder()
 	return savedFiles, &Error{Code: ExitFile, Message: msg, Err: errors.New("incomplete save")}
+}
+
+// saveAttachment unpacks the attachment of a v3 bundle.
+func (s *receiveSaver) saveAttachment(ctx context.Context, bundle *crypto.DecryptedBundle, t receiveTargets) error {
+	item := savedItem{label: "Attachment", err: bundle.AttachmentErr}
+	if item.err == nil {
+		item.path, item.err = s.unpack(ctx, bundle.Archive, t, &item.label)
+	}
+	s.record(item, true)
+	return item.err
+}
+
+func (s *receiveSaver) unpack(ctx context.Context, data []byte, t receiveTargets, label *string) (string, error) {
+	// Everything is checked before anything is written.
+	content, err := archive.Open(data)
+	if err != nil {
+		return "", err
+	}
+	kind := "File"
+	if content.Folder {
+		kind = "Folder"
+	}
+	*label = fmt.Sprintf("%s %q", kind, content.Name)
+
+	// An interrupt must not leave a part of the attachment behind or lose the session.
+	if signals := transport.TerminationSignals(); len(signals) > 0 {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, signals...)
+		defer stop()
+	}
+	dir := t.attachmentsDir
+	created := false
+	if dir == "" {
+		dir, err = s.autoFolder()
+	} else if t.createDir {
+		if err = os.Mkdir(dir, 0o700); err == nil {
+			created = true
+		} else if errors.Is(err, os.ErrExist) {
+			err = nil // checked again by Extract
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	path, err := content.Extract(ctx, dir, t.sessionFile != "")
+	if err != nil && created {
+		_ = os.Remove(dir) // only if it is empty
+	}
+	if err == nil && content.Folder {
+		*label += fmt.Sprintf(" (files: %d)", content.Files)
+	}
+	return path, err
+}
+
+// keepUnreadSession handles a secret that the server opened, but whose content did not arrive or could not
+// be decrypted. It saves the reading session, so that the secret can be received again.
+func (a *App) keepUnreadSession(res client.ReceiveResult, t receiveTargets, cause error) error {
+	s := &receiveSaver{stderr: a.stderr(), terminal: isTerminalWriter(a.stderr())}
+	msg := cause.Error() + ". Nothing was saved. "
+	until := "For at most 5 minutes"
+	if res.ExpiresAt > 0 {
+		until = "Until " + formatExpiryISO(res.ExpiresAt)
+	}
+	if path := s.keepSession(res, t); path != "" {
+		msg += fmt.Sprintf("The secret was not destroyed on the server. %s you can receive it again: run the same command and add --session-file with the path %s",
+			until, s.shown(path))
+	} else {
+		msg += "The reading session could not be saved either, so the secret cannot be received again. Ask the sender to send it again"
+	}
+	s.finishAutoFolder()
+	return &Error{Code: ClassifyError(cause), Message: msg, Err: cause}
 }
 
 // explainChanged tells the user that the text on the screen is not the original. The secret can be read
@@ -310,7 +431,7 @@ func (s *receiveSaver) keepSession(res client.ReceiveResult, t receiveTargets) s
 		}
 	}
 	// The current folder may be the problem, for example a full disk.
-	dir, err := os.MkdirTemp("", autoFolderPattern)
+	dir, err := os.MkdirTemp("", tempFolderPattern)
 	if err != nil {
 		return ""
 	}

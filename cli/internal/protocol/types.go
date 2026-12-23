@@ -37,6 +37,8 @@ type CreateRequest struct {
 	BodyNonce        string `json:"bodyNonce"`
 	Wrapped          string `json:"wrapped"`
 	WrapNonce        string `json:"wrapNonce"`
+	Attachment       string `json:"attachment,omitempty"`
+	AttachmentNonce  string `json:"attachmentNonce,omitempty"`
 	ExpiresInMinutes int    `json:"expiresInMinutes,omitempty"`
 }
 
@@ -55,12 +57,14 @@ type ClaimRequest struct {
 
 // ClaimResponse is the JSON response body for HTTP 200 from POST /api/secrex/<id>/claim.
 type ClaimResponse struct {
-	Body        string `json:"body"`
-	BodyNonce   string `json:"bodyNonce"`
-	Wrapped     string `json:"wrapped"`
-	WrapNonce   string `json:"wrapNonce"`
-	ExpiresAt   int64  `json:"expiresAt"`
-	RemainingMs int64  `json:"remainingMs"`
+	Body            string `json:"body"`
+	BodyNonce       string `json:"bodyNonce"`
+	Wrapped         string `json:"wrapped"`
+	WrapNonce       string `json:"wrapNonce"`
+	Attachment      string `json:"attachment"`
+	AttachmentNonce string `json:"attachmentNonce"`
+	ExpiresAt       int64  `json:"expiresAt"`
+	RemainingMs     int64  `json:"remainingMs"`
 }
 
 // EndRequest is the JSON request body for POST /api/secrex/<id>/end.

@@ -19,6 +19,9 @@ const (
 
 	labelClaim = "secrex-v2-claim"
 	labelWrap  = "secrex-v2-wrap"
+
+	// labelAttachment derives the key of an attachment from the data encryption key.
+	labelAttachment = "secrex-v3-attachment"
 )
 
 // SecretKeys holds what is derived from the ID of a secret and its extraction key.
@@ -53,8 +56,8 @@ func DeriveSecretKeys(id string, key []byte) (SecretKeys, error) {
 	return SecretKeys{Claim: EncodeBase64URL(claim), wrapKey: deriveLabeled(master, labelWrap)}, nil
 }
 
-func deriveLabeled(master []byte, label string) []byte {
-	mac := hmac.New(sha256.New, master)
+func deriveLabeled(secret []byte, label string) []byte {
+	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(label))
 	return mac.Sum(nil)
 }

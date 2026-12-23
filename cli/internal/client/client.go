@@ -79,7 +79,7 @@ type SendInput struct {
 	Origin           string
 	Title            string
 	Text             string
-	Files            []crypto.BundleFileInput
+	Archive          []byte // tar.gz of the attachment, or nil
 	ExpiresInMinutes int
 	// APIToken authenticates the sender. Empty means sending as a guest.
 	APIToken string
@@ -161,8 +161,12 @@ func defaultStatusMessage(statusCode int) string {
 		return "secret is unavailable, expired, already claimed, or credential is incorrect"
 	case 409:
 		return "secret address already exists"
+	case 410:
+		return "the attachment is no longer available"
 	case 413:
 		return "submitted content is too large"
+	case 426:
+		return "this version of Secrex is too old to open this secret"
 	case 429:
 		return "Secrex is busy or rate limited; try again shortly"
 	case 503:
@@ -228,9 +232,9 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 	}
 
 	sealed, err := crypto.EncryptSecretBundle(crypto.BundleInput{
-		Title: in.Title,
-		Text:  in.Text,
-		Files: in.Files,
+		Title:   in.Title,
+		Text:    in.Text,
+		Archive: in.Archive,
 	}, in.Key)
 	if err != nil {
 		return SendResult{}, err
@@ -248,6 +252,8 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 		BodyNonce:        sealed.Payload.BodyNonce,
 		Wrapped:          sealed.Payload.Wrapped,
 		WrapNonce:        sealed.Payload.WrapNonce,
+		Attachment:       sealed.Payload.Attachment,
+		AttachmentNonce:  sealed.Payload.AttachmentNonce,
 		ExpiresInMinutes: lifetime,
 	})
 	if err != nil {
@@ -293,7 +299,9 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 }
 
 // Receive claims the reading session via POST /api/secrex/<id>/claim and authenticates/decrypts
-// the payload entirely in memory before returning any plaintext.
+// the payload entirely in memory before returning any plaintext. If the server opened the secret but its
+// content did not arrive or is damaged, the result has a Session together with the error, so that the
+// caller can keep it and try again.
 func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, error) {
 	origin, err := protocol.ValidateOrigin(in.Origin)
 	if err != nil {
@@ -328,12 +336,18 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 	}
 	defer crypto.Wipe(reqBody)
 
+	opened := ReceiveResult{Origin: origin, ID: in.ID, Session: session}
 	resp, err := c.transport().Do(ctx, transport.Request{
-		Origin: origin,
-		Path:   "/api/secrex/" + in.ID + "/claim",
-		Body:   reqBody,
+		Origin:           origin,
+		Path:             "/api/secrex/" + in.ID + "/claim",
+		Body:             reqBody,
+		AcceptAttachment: true,
 	})
 	if err != nil {
+		var transportErr *transport.Error
+		if errors.As(err, &transportErr) && transportErr.StatusCode == 200 {
+			return opened, err
+		}
 		return ReceiveResult{}, err
 	}
 	if resp.StatusCode != 200 {
@@ -354,19 +368,20 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 		BodyNonce: claimResp.BodyNonce,
 		Wrapped:   claimResp.Wrapped,
 		WrapNonce: claimResp.WrapNonce,
+
+		Attachment:      claimResp.Attachment,
+		AttachmentNonce: claimResp.AttachmentNonce,
 	})
+	opened.ExpiresAt = claimResp.ExpiresAt
 	if err != nil {
+		if claimResp.Attachment != "" {
+			return opened, err
+		}
 		return ReceiveResult{}, err
 	}
-
-	return ReceiveResult{
-		Origin:      origin,
-		ID:          in.ID,
-		Session:     session,
-		ExpiresAt:   claimResp.ExpiresAt,
-		RemainingMs: claimResp.RemainingMs,
-		Bundle:      bundle,
-	}, nil
+	opened.RemainingMs = claimResp.RemainingMs
+	opened.Bundle = bundle
+	return opened, nil
 }
 
 // End destroys an active claimed reading session via POST /api/secrex/<id>/end.
