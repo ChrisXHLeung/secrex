@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -228,9 +229,13 @@ func openSttyText(in *os.File, out io.Writer, endKeys bool) (*textTerminal, erro
 		if _, err := runStty(in, settings...); err != nil {
 			return err
 		}
-		// Not every stty knows these, and typing works without them. macOS shows ^D with echoctl.
+		// Not every stty knows these, and typing works without them.
 		_, _ = runStty(in, "eol2", "undef")
-		_, _ = runStty(in, "-echoctl")
+		// macOS shows ^D with echoctl. Linux never shows it, and keeps the setting of the user: without echoctl,
+		// arrow keys and pasted control characters would act on the screen, although they are part of the text.
+		if endKeys || runtime.GOOS == "darwin" {
+			_, _ = runStty(in, "-echoctl")
+		}
 		return nil
 	}
 	restore := func() error {

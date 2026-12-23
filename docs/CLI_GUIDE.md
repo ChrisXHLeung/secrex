@@ -69,7 +69,7 @@ If you go on typing after the first Ctrl+D, the new text continues the same line
 
 Ctrl+C cancels at any time, and no secret is created.
 
-Use Backspace to correct the current line. The arrow keys cannot be used for this. On macOS, Linux, WSL, and usually in Git Bash, Backspace can no longer change the part of the line that you typed before the first Ctrl+D. If it has a mistake, press Ctrl+C and start again.
+Use Backspace to correct the current line. Do not use the arrow keys: in a Windows console they do nothing, and in other terminals they add invisible or strange characters to the text. On macOS, Linux, WSL, and usually in Git Bash, Backspace can no longer change the part of the line that you typed before the first Ctrl+D. If it has a mistake, press Ctrl+C and start again.
 
 What you type is visible and stays on the screen until you close the terminal.
 
