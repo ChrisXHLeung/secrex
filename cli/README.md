@@ -217,3 +217,42 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 - **Email attachment, chosen password**: `SECREXA2` (8 B), Argon2id memory in KiB (4 B, big-endian), time (1 B), parallelism (1 B), salt (16 B), nonce (12 B), then AES-256-GCM ciphertext and tag, with the first 42 bytes as AAD. The key is the 32-byte Argon2id (version `0x13`) output for the password. The CLI writes 65536 KiB, time 3, and parallelism 4, and opens only 65536 to 262144 KiB, time 3 to 10, and parallelism 1 to 4. The plaintext is the same, and so is the limit of 8 KiB.
 - **Attachment password check**: with `--email-to`, the create and email requests have the header `X-Secrex-Attachment-Check`. It is `none` for a random password. For a chosen one, it is the unpadded base64url of PBKDF2-HMAC-SHA-256 (password, salt `secrex-attachment-password-v1:<full token>`, 600,000 iterations, 32 B). It is kept as confidential as the token. The open-source server ignores it.
 - **Zero write on failure**: Full AEAD authentication, bounded decompression, and bundle validation finish in memory before any plaintext is written to stdout or disk. Attachment names are made safe, and every file is created new inside the chosen directory without following symlinks.
+
+## Third-party licenses
+
+The `secrex` program contains code from these two modules:
+
+- `golang.org/x/crypto` v0.33.0
+- `golang.org/x/sys` v0.30.0
+
+Both have the same license (BSD-3-Clause):
+
+```text
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
