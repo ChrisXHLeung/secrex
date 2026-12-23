@@ -4,13 +4,40 @@
 
 This page explains who can see a secret, how long it is kept, and when it can be lost. Technical details are in [Development](DEVELOPMENT.md#encryption-and-security-boundary).
 
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant A as Sender's computer
+    participant S as Secrex server
+    participant B as Recipient's computer
+    A->>A: Create a random password and encrypt the content
+    A->>S: Upload only the encrypted content
+    A->>B: Sender passes on the link
+    A->>B: Sender passes on the password in a different way
+    B->>S: Ask for the content and prove knowledge of the password
+    S->>B: Send the encrypted content, only to the first one who asks
+    B->>B: Decrypt with the password
+    S->>S: Delete the encrypted content
+```
+
+**Encryption happens on your computer.** `secrex send` creates a random password and encrypts the text, title, file names, and files before uploading them. `secrex receive` decrypts them on the recipient's computer.
+
+**The server cannot read the content.** It stores the encrypted content and a check value that lets it recognize the right password. It never receives the password itself. It does know the secret's ID, its size, when it was created, and whether it was opened, cancelled, or expired. If you use an API token, it also knows which account sent it.
+
+**The link and the password do different jobs.** The link says which encrypted content to fetch. The password proves to the server that you may fetch it, and it decrypts the content. The link does not contain the password, so neither is enough alone. Anyone who has both can open the secret, so send them separately.
+
+**Why it opens only once.** The first person to ask with the right link and password starts a **reading session**, and the server refuses everyone else. For at most 5 minutes, that same session can fetch the content again, for example if a file could not be saved. Normally Secrex discards the session after showing the content, so you cannot open the secret again. The encrypted content is deleted soon after the session ends. Secrets that nobody opens are deleted after they expire. The limit applies to the server only: the recipient can still copy what they have read.
+
+**Why the email attachment has its own password.** The attachment contains both the link and the password. Without more protection, anyone who can see the email could open the secret. So your computer encrypts the attachment with a second random password, which is not in the email and is never sent to the server. That is why you give it to the recipient by phone or chat.
+
 ## Who can read a secret
 
 - **Anyone who has both the link and the password**, if they are the first to open it. Secrex does not check who that person is. This is why you should send the two separately.
 - **Not the server.** Text, title, file names, and files are encrypted on the sender's computer and decrypted on the recipient's. The server receives neither the password nor the attachment password.
-- **Not someone who has only the link or only the password.** A wrong password does not open the secret or use it up.
+- **Not someone who has only the link (or the ID in it) or only the password.** A wrong password does not open the secret or use it up.
 
-With [email sending](../README.md#send-by-email), the link and password travel together in the encrypted attachment. Whoever has both the email and the attachment password can open the secret.
+With [email sending](CLI_GUIDE.md#send-by-email), the link and password travel together in the encrypted attachment. Whoever has both the email and the attachment password can open the secret.
 
 ## What the server knows
 
@@ -39,7 +66,7 @@ The server looks for expired content every 30 seconds and deletes the encrypted 
 In these cases, the recipient needs a new secret from the sender:
 
 - **The connection breaks, or `secrex receive` is stopped, while the secret is being opened.** The server may already have started the reading session, but the recipient's computer did not get the content and did not save the session.
-- **The terminal is closed before the text is copied.** With `--stdout`, the text is not saved anywhere.
+- **The terminal is closed before the text is copied.** Text that is shown in the terminal is not saved anywhere.
 - **Part of the content could not be saved and the 5 minutes ran out.** See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved).
 - **The secret expired before anyone opened it.**
 - **Someone else opened it first.** The recipient sees that the secret is unavailable. The sender should then treat the content as leaked, for example by changing the password that was sent.
@@ -48,8 +75,10 @@ The sender should therefore keep the original information somewhere safe, such a
 
 ## What stays on your computer
 
-- **Sender**: files you created yourself, such as `note.txt`. Secrex does not delete them. Terminal output, which includes the password and revoke code, stays visible until you close the terminal.
-- **Recipient**: `url.txt`, `pass.txt`, anything saved with `--out`, and the `secrex-` folder. Delete them when you no longer need them.
+- **Sender**: files you created yourself, such as `note.txt`. Secrex does not delete them. Text that you type, and the output with the password and revoke code, stay visible until you close the terminal.
+- **Recipient**: the shown text, until you close the terminal. Also the email attachment, files you created yourself, such as `pass.txt`, anything saved with `--out`, and the `secrex-` folder. Delete them when you no longer need them.
+
+The ID that the recipient types stays in the history of the terminal. It does not open the secret without the password. Secrex refuses a link that contains the password as an argument, and it hides passwords while you type them.
 
 ## Your API token
 

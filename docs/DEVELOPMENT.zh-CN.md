@@ -33,7 +33,7 @@ secrex/
 │       ├── protocol/             # 校验 HTTPS 来源、域名、接口地址和分享链接，以及类型定义
 │       ├── tokenstore/           # 在用户配置目录中按服务器保存 API token
 │       ├── transport/            # 加固的 curl HTTPS 传输（TLS >= 1.2，拒绝跳转）
-│       └── ttyinput/             # 终端隐藏输入（Unix、Windows 控制台、Git Bash）
+│       └── ttyinput/             # 终端输入：隐藏的密码和直接输入的文字（Unix、Windows 控制台、Git Bash）
 ├── docs/                         # 使用、自部署和开发文档
 ├── tests/                        # 测试，只在 GitHub Actions 中运行
 ├── Dockerfile                    # 服务端镜像
@@ -116,7 +116,7 @@ secrex/
 `Secrex_cli` 构建时需要 Go 1.22 或更高版本，运行时需要 `curl`。它只用 Go 标准库，直接调用 `curl` 通过 `443` 端口走 HTTPS：TLS 1.2 或更高版本，校验证书，拒绝跳转，第一个参数是 `-q`，并去掉 `CURL_HOME`。请求体通过 stdin 传递；stdin 用来传 API token 时，改用私有的临时文件。
 
 - **默认服务器**：`https://secrex.scaletag.top`。使用自己部署的服务器时，加上 `--host <your-https-domain>`。
-- **敏感输入**：文字、标题、密码、分享链接、会话令牌和撤回码只能来自本地文件或 stdin（`-`），不能写成选项的值或参数。API token 来自隐藏输入或 stdin。
+- **敏感输入**：文字、标题、密码、分享链接、会话令牌和撤回码从本地文件或 stdin（`-`）读取。在终端里，`send` 还可以询问文字，`receive` 会用隐藏输入询问密码。API token 来自隐藏输入或 stdin。这些内容都不能写成参数，只有 `receive` 可以接受密信的 ID，或不带 `#` 部分的分享链接。
 - **输出文件**用 `O_CREATE|O_EXCL|O_WRONLY` 创建，权限为 `0600`，不会覆盖已有文件，也不会跟随符号链接。
 - **API token**：`secrex token set|status|delete` 为每个服务器管理一个 token。只有 `send` 会使用它，而且只用于保存时对应的那个服务器。本仓库的服务端会忽略 token，也不支持 `--email-to`，其他命令都可以使用。
 

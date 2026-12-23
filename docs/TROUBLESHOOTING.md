@@ -24,6 +24,8 @@ Find the message you see, or part of it, and follow the advice next to it.
 | --- | --- |
 | `secret text must be valid UTF-8` | Save the text file again as UTF-8. In Notepad, use **Save as** and set the encoding to UTF-8. |
 | `secret text exceeds maximum allowed size (12,000 bytes)` | Shorten the text, or send it as a file with `--attach`. |
+| `one of the lines is too long to type or paste` | Save the text in a file and send it with `--message-file`. Nothing was sent. |
+| `provide --message-file <path\|-> and/or at least one --attach <path>` | Secrex can ask for the text only in a terminal, and not together with `--title-file -`. In a script, use `--message-file`. |
 | `each attached file must be 1 MiB or smaller` | Send a smaller file. Secrex cannot split files. |
 | `failed to read message file` or `failed to read attachment file` | Check the file name, and that you are in the folder that contains the file. |
 | `the saved API token is invalid or has been revoked` | Nothing was sent. Run `secrex token set` with a valid token, or `secrex token delete` to send as a guest. |
@@ -48,13 +50,16 @@ In all these cases except the first, the secret was created and its link and pas
 | What you see | What to do |
 | --- | --- |
 | The share link shows an error in a browser | This is normal. Use `secrex receive`. |
-| `This secret is unavailable or the share password is incorrect.` | Check the link and password. If they are right, the secret has expired, was cancelled, or has already been opened. Ask the sender for a new one. |
-| `invalid share password format` | The password is incomplete or has extra characters. Copy it again. It is 43 characters long. |
+| `This secret is unavailable or the share password is incorrect.` | Check that you copied the whole ID or link and the whole password. If the secret is on another server, add `--host`. If everything is right, the secret has expired, was cancelled, or has already been opened. Ask the sender for a new one. If it had not expired and neither of you opened or cancelled it, treat the content as leaked. |
+| `Either the ID or password is wrong, or the secret is no longer available` | The same as above. You can type the password again; a wrong one does not use up the secret. |
+| `the argument is not a complete secret ID or share link, and there is no file with that name` | Copy the ID or link again; an ID has 22 characters. For an email attachment, go to the folder that contains it. Nothing was opened. |
+| `a link with a password (the part from # on) is not accepted as an argument` | Leave out the `#` and what follows, and type the password when asked. |
+| `invalid share password format` or `This is not a complete password` | The password is incomplete or has extra characters. Copy it again. It is 43 characters long. |
 | `invalid Secrex share link` | The link is incomplete or has extra characters. Copy it again. |
-| `share URL host does not match default host` | The secret is on another server. Add `--host` with that server's name, for example `--host secrex.example.com`. |
 | `specify at least one explicit output target` | Add `--stdout` to show the text, or another option from [Reading options](CLI_GUIDE.md#reading-options). The secret has not been opened. |
-| `cannot save files in the current folder` | The secret has not been opened. Go to a folder you can write to, such as `cd ~`, and run the command again. If `url.txt` and `pass.txt` are elsewhere, write their full paths. |
+| `cannot save files in the current folder` | The secret has not been opened. Go to a folder you can write to, such as `cd ~`, and run the command again. If files that you name in the command are elsewhere, write their full paths. |
 | `part of the secret could not be saved` | Act right away. See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved). |
+| `share URL host does not match default host`, `--host does not match the share URL host` | The secret is on another server. Add `--host` with that server's name, for example `--host secrex.example.com`. |
 | `the attachment password is wrong or the file is damaged` | Check the attachment password with the sender, or save the attachment from the email again. The secret has not been used up. |
 | `this file is not a valid Secrex attachment` | Save `secrex-share.tar.gz.enc` from the email again, and do not unpack it. The secret has not been used up. |
 
@@ -71,6 +76,7 @@ In all these cases except the first, the secret was created and its link and pas
 | `network transport error` | Check your internet connection and try again. If this happened while you were opening a secret, it may already be used up. Try once more; if Secrex then says that it is unavailable, ask the sender for a new one. |
 | `required curl binary was not found in PATH` | Install `curl`. |
 | `Secrex is busy. Try again shortly.` | Wait a moment and run the command again. |
-| `cannot hide typed input in this terminal` | For a token, see [API token on several servers](CLI_GUIDE.md#api-token-on-several-servers). For an attachment password, save it in a file and add `--attachment-password-file` with the file name. |
+| `because stdin is not a terminal` | Secrex cannot ask for the password here, for example in a script. Use `--password-file` or `--attachment-password-file`. |
+| `cannot hide typed input in this terminal` | For a token, see [API token](CLI_GUIDE.md#api-token). For a password, save it in a file and add `--password-file` with the file name, or `--attachment-password-file` for an attachment password. |
 
 Scripts can tell errors apart by their [exit code](CLI_GUIDE.md#exit-codes).

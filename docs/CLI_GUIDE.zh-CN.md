@@ -2,20 +2,104 @@
 
 [English](CLI_GUIDE.md) · [返回 README](../README.zh-CN.md)
 
-这一页介绍 [README](../README.zh-CN.md) 基本步骤之外的选项。命令都在安装了 Secrex 的终端里运行：Windows 用 Git Bash 或 WSL，macOS 和 Linux 用终端。
+这一页介绍 [README](../README.zh-CN.md) 里没有展开的细节。命令都在安装了 Secrex 的终端里运行：Windows 用 Git Bash 或 WSL，macOS 和 Linux 用终端。
+
+[安装](#安装) · [发送](#发送) · [发送文件](#发送文件) · [发邮件给收件人](#发邮件给收件人) · [打开密信](#打开密信) · [撤回密信](#撤回密信) · [API token](#api-token) · [退出码](#退出码)
 
 想看简短的选项列表，可以运行 `secrex send --help`、`secrex receive --help`、`secrex end --help`、`secrex revoke --help` 或 `secrex token --help`。
 
-## 发送选项
+## 安装
 
-发件人把这些选项加在 `secrex send` 后面。`--message-file` 和 `--attach` 至少要有一个。
+```sh
+curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
+```
+
+它会下载 Secrex，核对下载的文件，然后装好。在哪里运行：
+
+| 电脑 | 打开哪个程序 |
+| --- | --- |
+| Windows（x64） | 从开始菜单打开 **Git Bash**。没有的话，先安装 [Git for Windows](https://git-scm.com/downloads/win)。也可以用 WSL，但不能用 PowerShell 或命令提示符（CMD）。 |
+| Apple 芯片的 Mac | **终端**。还没有在 Mac 上测试过。不支持 Intel 芯片的 Mac。 |
+| Linux（x64） | 系统自带的终端 |
+
+在 Git Bash 里粘贴，请按 Shift+Insert，或者点右键选“粘贴”（Paste）。
+
+装好后会看到类似下面的内容：
+
+```text
+Downloading Secrex CLI (secrex-0acf65625de7)...
+Installed Secrex CLI at /home/alex/.local/bin/secrex
+
+Secrex is ready. Run: secrex --help
+```
+
+最后一行告诉你接下来怎么做：
+
+- `Secrex is ready. Run: secrex --help`：在当前终端里就能直接使用。在 Git Bash 里安装，或者更新已有版本时，通常是这种情况。
+- `Open a new terminal, then run: secrex --help`：先关闭终端，再重新打开。在 macOS、WSL 和很多 Linux 系统上第一次安装时，通常是这种情况。终端的设置已经由安装程序改好，不用你动手。
+
+另见[安装程序做了什么](#安装程序做了什么)和[更新和卸载](#更新和卸载)。
+
+## 发送
+
+下文把你发送的内容（文字或文件）统称为**密信**。发送有三种方式。不管哪种，收件人都不用注册。
+
+| 发送方式 | 要注册吗 | 能查发送记录吗 | Secrex 替你发邮件吗 |
+| --- | --- | --- | --- |
+| 不注册直接发 | 不用 | 不能 | 不会 |
+| 保存 [API token](#api-token) 后发送 | 要 | 能 | 不会 |
+| 保存 API token 后[用邮件发](#发邮件给收件人) | 要 | 能 | 会 |
+
+要直接输入文字，运行：
+
+```sh
+secrex send
+```
+
+输入完成后按回车，在新的一行只输入一个点（`.`），再按回车。用中文输入法打出的句号（`。`）也可以。这个办法在所有终端里都一样。按 Ctrl+D 或 Ctrl+Z 不会发送，按 Ctrl+C 会取消。输入的文字会显示在屏幕上，关闭终端之前都看得到。
+
+如果文字里本来就有只含一个点的行，或者有一行长达 1000 个字符左右或更长，请把文字存成文件，再发送文件里的文字：
+
+```sh
+secrex send --message-file note.txt
+```
+
+发完后请删除这个文件，例如运行 `rm note.txt`。Secrex 不会替你删除。
+
+发送后屏幕上显示：
+
+```text
+Share URL:   https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
+Expires at:  2030-01-01T10:00:00Z
+Password:    EXAMPLE-PASSWORD-NOT-REAL-00000000000000000
+Revoke code: EXAMPLE-ID-NOT-REAL-0A.EXAMPLE-REVOKE-CODE-NOT-REAL-00000000000000
+Secret ID:   EXAMPLE-ID-NOT-REAL-0A
+
+Give the recipient these two things in different ways, for example the ID by email and the password by chat:
+
+  ID:       EXAMPLE-ID-NOT-REAL-0A
+  Password: EXAMPLE-PASSWORD-NOT-REAL-00000000000000000
+
+The recipient installs or updates Secrex, runs this command, and enters the password when asked:
+
+  secrex receive EXAMPLE-ID-NOT-REAL-0A
+
+Keep the revoke code for yourself. It cancels the secret as long as nobody has opened it.
+```
+
+- `Secret ID` 之后的部分只在终端里显示，脚本读取输出时没有。
+- 如果 ID 和密码写在同一条消息里，看到这条消息的人就能打开密信。
+- `Expires at` 是 UTC 时间，北京时间要加 8 小时。不写 `--expires` 时，7 天内可以打开。
+- 撤回码（`Revoke code`）要自己留好，Secrex 不会替你保存。它可以用来[撤回密信](#撤回密信)。
+
+### 发送选项
 
 | 选项 | 作用 |
 | --- | --- |
-| `--message-file note.txt` | 发送这个文件里的文字。编码必须是 UTF-8，最多 12,000 字节。 |
+| `--message-file note.txt` | 发送这个文件里的文字，不再询问。编码必须是 UTF-8，最多 12,000 字节。 |
 | `--attach report.pdf` | 发送一个文件。可以重复写，最多 3 个，每个不超过 1 MiB。 |
 | `--title-file title.txt` | 加上标题，标题从文件读取。最多 120 个字符，且不超过 480 字节。 |
-| `--expires 1h` | 密信等待打开的时间：`15m`、`1h`、`1d` 或 `7d`（默认）。 |
+| `--expires 1h` | 密信等待打开的时间：`15m`（15 分钟）、`1h`（1 小时）、`1d`（1 天）或 `7d`（7 天，默认）。 |
 | `--email-to name@example.com` | 把链接和密码放进加密附件，发到一个邮箱地址。需要已保存的 API token 和官方服务器。 |
 | `--url-out link.txt` | 把分享链接存进新文件，不在屏幕上显示。 |
 | `--password-out pass.txt` | 把密码存进新文件，不在屏幕上显示。 |
@@ -27,24 +111,85 @@
 
 使用 `--json` 时，输出包含 `url`、`id`、`expiresAt`（从 1970 年起的毫秒数）、`revocable`、`password` 和 `revokeCode`。已经存进文件的密码或撤回码不会出现在输出里。同时使用 `--email-to` 时，还有 `email`（`sent`、`failed` 或 `unconfirmed`）；只要邮件不是发送失败，还会有 `attachmentPassword`。
 
-## 读取选项
+## 发送文件
 
-收件人把这些选项加在 `secrex receive` 后面。
+发件人给每个文件加一个 `--attach`，最多 3 个，每个不超过 1 MiB。先进入文件所在的文件夹，例如：
 
-**打开哪封密信**
+```sh
+cd ~/Documents
+```
+
+只发一个文件：
+
+```sh
+secrex send --attach report.pdf --expires 1h
+```
+
+或者发文字和两个文件。带文件时不会再询问文字，所以文字也要先存成文件：
+
+```sh
+secrex send --message-file note.txt --attach report.pdf --attach photo.png --expires 1h
+```
+
+收件人[照常打开](#打开密信)。Secrex 会在收件人当前的文件夹里新建一个文件夹，把文件和标题（如果有）存进去，并显示位置：
+
+```text
+File "report.pdf": saved to /home/sam/secrex-1234567890/report.pdf
+Secrex created the folder /home/sam/secrex-1234567890 for you. Delete it when you no longer need it.
+```
+
+## 发邮件给收件人
+
+直接输入文字、`--message-file` 和 `--attach` 都可以配合 `--email-to` 使用：
+
+```sh
+secrex send --email-to sam@example.com --attach report.pdf
+```
+
+- 要先[注册](../README.zh-CN.md#注册)：需要官方服务器的账户和已保存的 API token。
+- 收件人会收到主题为 `You received an encrypted Secrex share` 的邮件，附件是 `secrex-share.tar.gz.enc`。邮件里会显示你的账户邮箱。
+- 附件密码只显示一次。请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。
+- 邮件里没有撤回码，请自己留好。
+- 每个账户 24 小时内最多发 10 封邮件，邮件服务拒收或没有确认的也算在内。
+
+## 打开密信
+
+收件人运行下面其中一条命令：
+
+| 你拿到的是 | 命令 |
+| --- | --- |
+| 邮件附件 | `secrex receive secrex-share.tar.gz.enc` |
+| ID | `secrex receive EXAMPLE-ID-NOT-REAL-0A` |
+| 分享链接 | `secrex receive https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A` |
+
+Secrex 会询问密码，输入或粘贴时屏幕上不会显示。然后它会显示文字，并保存标题和文件。打开附件时，要先进入保存附件的文件夹，例如运行 `cd ~/Downloads`。在 WSL 里，Windows 的文件夹在 `/mnt/c/Users/` 下面。
+
+**密信只能打开一次。** 请在网络稳定时打开，并在关闭终端之前把文字复制出来，Secrex 不会保存它。如果打开时网络断了，密信可能已经算作打开过。这时如果 Secrex 提示密信不可用，请发件人重新发送。
+
+**密码输错了**可以重新输入，一共 3 次。输错不会用掉密信。用 ID 或链接打开时，不管是密码错还是密信已经不可用，服务器的回答都一样，所以 Secrex 无法告诉你是哪一种。
+
+**密信在别的服务器上**时，要加上 `--host` 和服务器的域名。从 ID 看不出它属于哪个服务器，不写 `--host` 就一律向官方服务器查询：
+
+```sh
+secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
+```
+
+**三种写法怎样区分：** 22 个字符并且符合 ID 格式的，就当作 ID，以 `-` 开头或者有同名文件时也一样；要打开这样的文件，请在文件名前加上 `./`。含有 `://` 的当作链接。其他的都当作文件，文件必须存在。如果链接里带有密码（`#` 和后面的部分），请去掉再用，因为命令会留在终端的历史记录里。
+
+### 读取选项
+
+**打开哪封密信**（供脚本使用，或者你更习惯用文件）：
 
 | 选项 | 作用 |
 | --- | --- |
 | `--url-file url.txt` | 从这个文件读取分享链接。 |
-| `--password-file pass.txt` | 从这个文件读取密码。 |
-| `--attachment secrex-share.tar.gz.enc` | 打开邮件附件，用来代替上面两个选项。 |
+| `--password-file pass.txt` | 从这个文件读取密码，不再询问。也可以和 ID 或链接一起用。 |
+| `--attachment secrex-share.tar.gz.enc` | 打开邮件附件，和直接写文件名一样。 |
 | `--attachment-password-file file.txt` | 从文件读取附件密码，不再询问。 |
 | `--session-file session.json` | 继续使用还没结束的阅读会话，见[下文](#5-分钟内再次读取)。 |
-| `--host secrex.example.com` | 链接不属于 `secrex.scaletag.top` 时必须写。 |
+| `--host secrex.example.com` | 密信不在 `secrex.scaletag.top` 上时必须写。 |
 
-**内容放在哪里**
-
-下表的选项至少要用一个。一个都不写时，命令会在打开密信之前停止。
+**内容放在哪里。** 像第一个表那样直接写 ID、链接或文件名时，文字会显示出来，下面的选项都可以不写。使用 `--url-file` 或 `--attachment` 时至少要写一个，否则命令会在打开密信之前停止。
 
 | 选项 | 作用 |
 | --- | --- |
@@ -54,7 +199,7 @@
 | `--attachments-dir 文件夹` | 把文件存进这个文件夹，文件夹必须已经存在。 |
 | `--session-out session.json` | 把阅读会话存进新文件，不能和 `--end` 一起用。 |
 
-没有指定位置的内容，会存进当前文件夹里新建的 `secrex-` 开头的文件夹。如果既没写 `--stdout` 也没写 `--out`，文字也会存在那里，文件名是 `secrex-text.txt`。标题的文件名是 `secrex-title.txt`。
+没有指定位置的内容，会存进当前文件夹里新建的 `secrex-` 开头的文件夹。如果用了后三个选项，却没写 `--stdout` 或 `--out`，文字也会存在那里，文件名是 `secrex-text.txt`。标题的文件名是 `secrex-title.txt`。
 
 **文件名。** 不会覆盖已有的文件。遇到同名时会换个名字，例如 `report (2).pdf`。不允许使用的文件名会改成安全的名字。屏幕上会显示实际使用的名字。
 
@@ -65,7 +210,7 @@
 密信打开后，服务器会自动删除它，时间见[安全与隐私](SECURITY_MODEL.zh-CN.md#内容保留多久)。如果想在内容全部显示或保存之后立即删除，收件人加上 `--end`：
 
 ```sh
-secrex receive --url-file url.txt --password-file pass.txt --stdout --end
+secrex receive EXAMPLE-ID-NOT-REAL-0A --end
 ```
 
 这时最后一行以 `Reading session ended and destroyed.` 结尾。如果只有最后这步删除失败，屏幕上会显示错误，但内容你已经拿到，服务器之后仍会自动删除密信。
@@ -77,13 +222,13 @@ secrex receive --url-file url.txt --password-file pass.txt --stdout --end
 想保留会话，收件人要在打开密信时把它存下来：
 
 ```sh
-secrex receive --url-file url.txt --password-file pass.txt --stdout --session-out session.json
+secrex receive EXAMPLE-ID-NOT-REAL-0A --stdout --session-out session.json
 ```
 
 在屏幕显示的时间之前再次读取：
 
 ```sh
-secrex receive --url-file url.txt --password-file pass.txt --stdout --session-file session.json
+secrex receive EXAMPLE-ID-NOT-REAL-0A --session-file session.json
 ```
 
 不想等待，立即从服务器删除：
@@ -109,14 +254,46 @@ error: part of the secret could not be saved, as listed above. It was not destro
 2. 重新运行刚才的命令，加上 `--session-file` 和提示中的路径，路径要加引号。如果用了 `--out` 或 `--title-out`，请换新的文件名。
 
    ```sh
-   secrex receive --url-file url.txt --password-file pass.txt --stdout --session-file "/home/sam/secrex-1234567890/secrex-session.json"
+   secrex receive EXAMPLE-ID-NOT-REAL-0A --session-file "/home/sam/secrex-1234567890/secrex-session.json"
    ```
 
-   如果 `url.txt` 和 `pass.txt` 在别的文件夹，请写完整路径。如果打开的是邮件附件，用 `--attachment secrex-share.tar.gz.enc` 代替 `--url-file` 和 `--password-file`。
+   如果打开的是邮件附件，把 ID 换成附件的文件名。换过文件夹的话，请写完整路径。
 
 如果提示说阅读会话也没能保存，就无法重新接收了。请留好已保存的内容，并请发件人重新发送其余部分。
 
-## 在多个服务器上使用 API token
+## 撤回密信
+
+只有还没人打开时才能撤回。由发件人操作：
+
+1. 新建 `revoke.txt`，粘贴撤回码，保存并关闭。在 Git Bash 里用 `notepad revoke.txt`，在 macOS、Linux 或 WSL 里用 `nano revoke.txt`。
+2. 撤回：
+
+   ```sh
+   secrex revoke --revoke-file revoke.txt
+   ```
+
+   撤回成功时显示：
+
+   ```text
+   Unopened secret revoked.
+   ```
+
+## API token
+
+**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送。请在网站上[创建](../README.zh-CN.md#注册)。运行 `secrex token set` 保存之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
+
+要查看记录，请登录网站，打开**发送记录**。那里能看到密信有没有被读过，但看不到内容。密信过期 90 天后，对应的记录会被清除。
+
+查看或删除这台电脑上的 token：
+
+```sh
+secrex token status   # 有没有保存 token
+secrex token delete   # 删除 token，恢复访客发送
+```
+
+- token 只会发往保存时对应的服务器，而且只在发送时使用。
+- token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。
+- 在终端里使用 Secrex 不需要你的账户密码，请不要在终端里输入。
 
 Secrex 为每个服务器各保存一个 token。对于官方服务器以外的服务器，`secrex token set`、`secrex token status` 和 `secrex token delete` 都要加上 `--host`。开源服务端没有账户，会忽略 token。
 

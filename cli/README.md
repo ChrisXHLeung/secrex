@@ -29,9 +29,18 @@ go build -o secrex ./cmd/secrex
 
 ## Subcommands
 
-To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag accepts raw plaintext, titles, passwords, session tokens, API tokens, revoke codes, or `#fragment` values. Pass sensitive inputs via `0600` files or stdin (`-`).
+To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag or argument accepts raw plaintext, titles, passwords, session tokens, API tokens, revoke codes, or `#fragment` values. Type them when asked, or pass them via `0600` files or stdin (`-`). The examples with files are for scripts; when you work in a terminal, the short forms are easier.
 
 ### 1. `send` — Encrypt locally and create a one-time secret
+
+```sh
+./secrex send                                  # type the text
+./secrex send --email-to name@example.com      # the same, and email it
+```
+
+Without `--message-file` and `--attach`, and with stdin on a terminal, `send` asks for the text. A line that holds only a dot (`.`, or `。`) finishes it. End of input (Ctrl+D, or Ctrl+Z on Windows) never sends anything, because it is not reliable in every terminal and looks the same as a closed one. Line endings become LF. If stdin is not a terminal, the command exits with `2` as before.
+
+For scripts:
 
 ```sh
 printf '%s' 'example-secret-value' | \
@@ -52,15 +61,15 @@ printf '%s' 'example-secret-value' | \
 
 Supported `--expires` lifetimes: `15m` (`15`), `1h` (`60`), `1d` (`1440`), `7d` (`10080`, default).
 
-The summary ends with a `Secret ID:` line; with `--json`, the same value is in the `id` field.
+The summary on stdout ends with a `Secret ID:` line; with `--json`, the same value is in the `id` field. If both stdout and stderr are terminals, `send` also shows on stderr what to give to the recipient and the command that the recipient runs. This is never shown to scripts.
 
 #### Email the share (`--email-to`)
 
 ```sh
-./secrex send --message-file ./example-note.txt --email-to name@example.com
+./secrex send --message-file ./example-note.txt --email-to name@example.com --json
 ```
 
-- Needs the official server, which limits [how many emails an account can send](../README.md#send-by-email). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including `receive --attachment`, work with both servers.
+- Needs the official server, which limits [how many emails an account can send](../docs/CLI_GUIDE.md#send-by-email). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including opening an attachment, work with both servers.
 - Accepts one plain address and requires a saved API token for the host. Both are checked before anything is created.
 - The share URL and secret password are encrypted locally into `secrex-share.tar.gz.enc` (max 8 KiB). The server receives only that file and the recipient address, never the attachment password.
 - The attachment password is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
@@ -69,7 +78,25 @@ The summary ends with a `Secret ID:` line; with `--json`, the same value is in t
 
 ### 2. `receive` — Claim a reading session and decrypt
 
-At least one output flag (`--out`, `--stdout`, `--title-out`, `--attachments-dir`, or `--session-out`) is required. Without one, the command exits with `2` before claiming the secret.
+```sh
+./secrex receive EXAMPLE-ID-NOT-REAL-0A
+./secrex receive https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
+./secrex receive secrex-share.tar.gz.enc
+./secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
+```
+
+One argument says what to open. These rules apply in this order:
+
+1. A valid ID (22 characters of canonical base64url) is an ID, even if it starts with `-` or a file has the same name. Write `./name` for such a file.
+2. Anything with `://` in it is a share link. Its host must match `--host`, or the default host without it. A link with a `#fragment` is refused, because arguments stay in the shell history.
+3. Anything else is the path of an attachment file, which must exist.
+
+The argument can be before or after the flags, and nothing after `--` is read as a flag. More than one argument, or an argument together with `--url-file` or `--attachment`, exits with `2`. It can be combined with `--password-file` (ID or link), `--attachment-password-file` (attachment), and `--session-file`. All of this is checked before any network request.
+
+- **Output**: with an argument and no output flag, the text goes to stdout as with `--stdout`.
+- **Password**: asked for at a hidden prompt, or read from a file or stdin with one of the two flags. A typed password can be corrected, for 3 tries in total. The format and attachment passwords are checked locally. A share password is asked for again only if the server clearly answers that the secret is unavailable or the password is incorrect; timeouts, network errors, and other server errors end the command. Passwords from files or stdin are tried once. If stdin is not a terminal, the command exits with `2` instead of waiting.
+
+For scripts, `--url-file` or `--attachment` can be used instead of the argument. Then at least one output flag (`--out`, `--stdout`, `--title-out`, `--attachments-dir`, or `--session-out`) is required. Without one, the command exits with `2` before claiming the secret.
 
 ```sh
 mkdir -m 0700 ./example-received
@@ -96,15 +123,14 @@ mkdir -m 0700 ./example-received
 - **Interrupted requests**: if the connection breaks or the command is stopped after the server accepts the claim but before the content arrives, the session is not saved and the secret cannot be received again.
 - **Output streams**: only the text goes to stdout. Locations and messages go to stderr.
 
-Open an emailed attachment instead of `--url-file` and `--password-file`:
+Open an emailed attachment in a script:
 
 ```sh
-./secrex receive --attachment secrex-share.tar.gz.enc --stdout
 ./secrex receive --attachment secrex-share.tar.gz.enc --stdout \
   --attachment-password-file ./example-attachment.pass
 ```
 
-The attachment password is read from a hidden prompt, or from a file or stdin (`-`) with `--attachment-password-file`. A wrong password or damaged attachment is detected before any network request, so the secret is not consumed. For another server, add `--host` as usual.
+A wrong password or damaged attachment is detected before any network request, so the secret is not consumed. For another server, add `--host` as usual.
 
 ### 3. `end` — Destroy an active claimed reading session
 
