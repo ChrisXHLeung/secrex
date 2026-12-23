@@ -49,7 +49,13 @@ type Request struct {
 	RevokeVerifier string
 	// APIToken is sent as a bearer token. It is only permitted for creating and emailing secrets.
 	APIToken string
+	// AttachmentCheck tells the server which attachment password an email uses: a check value, or
+	// NoAttachmentCheck. It is only permitted together with APIToken and as confidential as the token.
+	AttachmentCheck string
 }
+
+// NoAttachmentCheck is the AttachmentCheck for a random attachment password.
+const NoAttachmentCheck = "none"
 
 // Response represents the HTTP status code and body returned by a Secrex endpoint.
 type Response struct {
@@ -126,6 +132,7 @@ func durationSeconds(d, fallback time.Duration) int {
 //     plus, for email, the recipient address. This is preferred over a header file because older curl
 //     versions only warn when "-H @file" cannot be read and would then silently send the request
 //     without the token.
+//   - An attachment password check value goes the same way as the token and is refused without one.
 //   - Origin header matches the validated origin; Content-Type and Accept are application/json.
 func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, string, error) {
 	origin, endpointURL, err := protocol.BuildEndpointURL(req.Origin, req.Path)
@@ -152,6 +159,14 @@ func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, st
 		}
 		if !protocol.IsValidAPIToken(req.APIToken) {
 			return nil, "", errors.New("invalid API token format")
+		}
+	}
+	if req.AttachmentCheck != "" {
+		if req.APIToken == "" {
+			return nil, "", errors.New("X-Secrex-Attachment-Check header is only permitted with an API token")
+		}
+		if req.AttachmentCheck != NoAttachmentCheck && !crypto.IsValidToken32(req.AttachmentCheck) {
+			return nil, "", errors.New("invalid X-Secrex-Attachment-Check header value")
 		}
 	}
 
@@ -330,7 +345,11 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 		defer cleanup()
 		workDir = dir
 
-		stdin = []byte("header = \"Authorization: Bearer " + req.APIToken + "\"\n")
+		config := "header = \"Authorization: Bearer " + req.APIToken + "\"\n"
+		if req.AttachmentCheck != "" {
+			config += "header = \"X-Secrex-Attachment-Check: " + req.AttachmentCheck + "\"\n"
+		}
+		stdin = []byte(config)
 		defer crypto.Wipe(stdin)
 	}
 

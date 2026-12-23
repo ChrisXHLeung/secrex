@@ -44,11 +44,11 @@ const (
 	tokenHostEnv = "SECREX_TOKEN_HOST"
 )
 
-// takeTokenEnv returns the value of SECREX_TOKEN and removes it from the environment, so that no child
-// process inherits it.
-func takeTokenEnv() string {
-	value := os.Getenv(tokenEnv)
-	_ = os.Unsetenv(tokenEnv)
+// takeEnv returns the value of an environment variable and removes it from the environment, so that no
+// child process inherits it.
+func takeEnv(name string) string {
+	value := os.Getenv(name)
+	_ = os.Unsetenv(name)
 	return value
 }
 

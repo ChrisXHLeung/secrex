@@ -39,6 +39,16 @@ func IsUnavailable(err error) bool {
 	return errors.As(err, &serverErr) && serverErr.StatusCode == 404 && serverErr.Message == unavailableMessage
 }
 
+// passwordMismatchCode is the answer to a create or email request if the API token has an attachment
+// password and the request reports a different one or none.
+const passwordMismatchCode = "attachment_password_mismatch"
+
+// IsPasswordMismatch reports whether the server refused to create a secret because of the attachment password.
+func IsPasswordMismatch(err error) bool {
+	var serverErr *ServerError
+	return errors.As(err, &serverErr) && serverErr.StatusCode == 403 && serverErr.Message == passwordMismatchCode
+}
+
 // Client implements the Secrex v1 client lifecycle over an injected Transport.
 type Client struct {
 	Transport transport.Transport
@@ -68,6 +78,8 @@ type SendInput struct {
 	ExpiresInMinutes int
 	// APIToken authenticates the sender. Empty means sending as a guest.
 	APIToken string
+	// AttachmentCheck is set if the secret will be emailed. See transport.Request.
+	AttachmentCheck string
 }
 
 // SendResult holds the share link, password, and optional private revoke code returned by Send.
@@ -214,11 +226,12 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 	defer crypto.Wipe(reqBody)
 
 	resp, err := c.transport().Do(ctx, transport.Request{
-		Origin:         origin,
-		Path:           "/api/secrex/",
-		Body:           reqBody,
-		RevokeVerifier: revokeCreds.Verifier,
-		APIToken:       in.APIToken,
+		Origin:          origin,
+		Path:            "/api/secrex/",
+		Body:            reqBody,
+		RevokeVerifier:  revokeCreds.Verifier,
+		APIToken:        in.APIToken,
+		AttachmentCheck: in.AttachmentCheck,
 	})
 	if err != nil {
 		return SendResult{}, err

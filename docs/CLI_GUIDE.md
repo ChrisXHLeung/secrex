@@ -113,6 +113,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--title-file title.txt` | Adds a title, read from a file. At most 120 characters and 480 bytes. |
 | `--expires 1h` | How long the secret can wait to be opened: `15m`, `1h`, `1d`, or `7d` (the default). |
 | `--email-to name@example.com` | Emails the link and password in an encrypted attachment to one address. Works only with the closed-source server and needs an API token. |
+| `--attachment-password-file file.txt` | With `--email-to`: uses the attachment password in this file instead of a random one. See [Choose the attachment password](#choose-the-attachment-password). |
 | `--url-out link.txt` | Saves the share link in a new file instead of showing it. |
 | `--password-out pass.txt` | Saves the password in a new file instead of showing it. |
 | `--revoke-out revoke.json` | Saves the revoke code in a new file instead of showing it. The file works with `secrex revoke --revoke-file`. |
@@ -121,7 +122,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 
 The files for `--url-out`, `--password-out`, and `--revoke-out` must not exist yet. If one of them cannot be written, the command stops with an error although the secret was already created. Without `--email-to`, the values that were not saved are then lost, so send the content again.
 
-With `--json`, the output has `url`, `id`, `expiresAt` (milliseconds since 1970), `revocable`, `password`, and `revokeCode`. A password or revoke code that was saved in a file is left out. With `--email-to`, it also has `email` (`sent`, `failed`, or `unconfirmed`) and, unless the email failed, `attachmentPassword`.
+With `--json`, the output has `url`, `id`, `expiresAt` (milliseconds since 1970), `revocable`, `password`, and `revokeCode`. A password or revoke code that was saved in a file is left out. With `--email-to`, it also has `email` (`sent`, `failed`, or `unconfirmed`) and, unless the email failed, `attachmentPassword`. If you [chose the attachment password](#choose-the-attachment-password), it has `attachmentPasswordProvided: true` instead, and the password is not in the output.
 
 ### Text as an argument
 
@@ -148,17 +149,18 @@ The [example in the README](../README.md#use-in-ci) installs Secrex and emails a
 - **Text**: take it from a secret of the CI system through an environment variable, and write `"$MESSAGE"` with the quotes. Do not write `${{ secrets.MESSAGE }}` inside `run`: GitHub would paste the text into the script, where the shell can run parts of it.
 - **Token**: `secrex send` uses the environment variable `SECREX_TOKEN` before a [saved token](#api-token). An empty variable counts as not set, and spaces and line breaks around the token are ignored. A token in the wrong format is an error; Secrex then uses neither the saved token nor a guest. Other commands ignore the variable, and `secrex token status` shows only the saved token.
 - **Host**: `SECREX_TOKEN` belongs to `secrex.scaletag.top`. If yours is for another host, set `SECREX_TOKEN_HOST` to that host, in the same form as for `--host`. When you send to any other host, the token is not used and Secrex prints a note. It then uses the token saved for that host, or sends as a guest.
+- **Attachment password**: `SECREX_ATTACHMENT_PASSWORD` holds the password that you agreed on with the recipient. See [Choose the attachment password](#choose-the-attachment-password). An empty variable counts as not set; the password is then random. Without `--email-to`, `secrex send` ignores the variable.
 - **Finding the command**: on GitHub's Ubuntu runners, `~/.local/bin` is already on the `PATH`, so `secrex` works at once, even in the same step. If another runner does not find it, add this line to the install step. It takes effect from the next step on:
 
   ```sh
   echo "$HOME/.local/bin" >> "$GITHUB_PATH"
   ```
 
-**What the log shows.** Without `--json` and a file, the output with the password, the revoke code, and the attachment password goes to the log. In the example, it goes to a file that only the runner's user can read, because of `umask 077`. Errors still go to the log. They do not contain these values. If the file cannot be written, for example because the disk is full, the secret exists but these values are lost. With `--email-to`, the error says so, and whether the email was sent. Send the secret again; the recipient cannot open an email from the failed run.
+**What the log shows.** Without `--json` and a file, the output with the password, the revoke code, and a random attachment password goes to the log. An attachment password that you chose is never shown. In the example, it goes to a file that only the runner's user can read, because of `umask 077`. Errors still go to the log. They do not contain these values. If the file cannot be written, for example because the disk is full, the secret exists but these values are lost. With `--email-to`, the error says so, whether the email was sent, and whether you need to send the secret again. With an attachment password that you chose, the recipient can still open an email from that run; with a random one, nobody can.
 
 **If the email fails**, the step fails with exit code `7`, but the secret exists and the file has its link, password, and revoke code. If `email` in the file is `unconfirmed`, ask the recipient before you send again.
 
-**The attachment password** is in the file as `attachmentPassword`. The recipient cannot open the attachment without it. On GitHub's own runners, the file is gone when the job ends, so pass the password on before that, in a safe way and not by email. Do not print it, and do not upload the file as an artifact.
+**The file** has the link and password of the secret, so do not print it or upload it as an artifact. In the example, it does not have the attachment password, because the recipient already knows it. Without `SECREX_ATTACHMENT_PASSWORD`, the password is random and only in this file, as `attachmentPassword`. That is hard to use in CI: on GitHub's own runners, the file is gone when the job ends, and the recipient cannot open the attachment without the password.
 
 ## Send files
 
@@ -199,9 +201,40 @@ secrex send --email-to sam@example.com --attach report.pdf
 
 - [Register](../README.md#register) first. This needs an account on the closed-source server and an API token.
 - The recipient gets an email with the subject `You received an encrypted Secrex share` and the attachment `secrex-share.tar.gz.enc`. The email shows your account's email address.
-- The attachment password is shown only once. Give it to the recipient by phone or chat, **never by email**.
+- A random attachment password is shown only once. Give it to the recipient by phone or chat, **never by email**.
 - The revoke code is not in the email. Keep it yourself.
 - An account can send 10 emails in 24 hours. Emails that the mail service refuses or does not confirm also count.
+
+### Choose the attachment password
+
+Without your own choice, every email gets a new random attachment password. You can instead use one that you agreed on with the recipient by phone or chat, for example for CI. Put it in one of these places:
+
+- The environment variable `SECREX_ATTACHMENT_PASSWORD`.
+- A file: `--attachment-password-file file.txt`, or `-` for stdin. It is used before the variable. Only one option can read stdin, and the text cannot be typed then.
+
+The password cannot be written in the command itself. One line break at its end is removed; everything else counts, including upper and lower case, spaces, and hyphens. Secrex does not show it. It only prints:
+
+```text
+Attachment password: the one you provided
+If the recipient does not have it yet, pass it on by phone or chat. Do not send it by email.
+```
+
+Secrex refuses a password, without sending anything, unless it:
+
+- has 16 to 256 characters,
+- has only English letters, digits, spaces, and the symbols on a US keyboard,
+- does not start or end with a space, and
+- does not only repeat the same 1 to 8 characters.
+
+**The attachment is only as safe as this password.** Anyone who gets the attachment can try passwords on their own computer, as often as they like:
+
+- Use a long random password, for example one generated on the website or by `openssl rand -base64 24`.
+- Use a different password for each recipient.
+- If it may have leaked, change it.
+
+**Set it for an API token.** When you create a token on <https://secrex.scaletag.top>, you can also set an attachment password for it. Every email sent with that token must then use this password; otherwise nothing is sent. It cannot be changed: create a new token and revoke the old one. This prevents mistakes, but it is not proof: the server only compares a value that the CLI reports and cannot check which password the attachment really uses. The open-source server has none of this.
+
+The recipient needs a version of Secrex that knows this kind of attachment. If theirs says `this file is not a valid Secrex attachment`, they should run the install command again.
 
 ## Open a secret
 
@@ -236,7 +269,7 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 | `--url-file url.txt` | Reads the share link from this file. |
 | `--password-file pass.txt` | Reads the password from this file instead of asking for it. Also works with an ID or link. |
 | `--attachment secrex-share.tar.gz.enc` | Opens an email attachment, like giving the file name alone. |
-| `--attachment-password-file file.txt` | Reads the attachment password from a file instead of asking for it. |
+| `--attachment-password-file file.txt` | Reads the attachment password from a file instead of asking for it. Without this option, Secrex uses the environment variable `SECREX_ATTACHMENT_PASSWORD` if it is set. Either is tried only once. |
 | `--session-file session.json` | Continues a reading session that is still open. See [below](#read-again-within-5-minutes). |
 | `--host secrex.example.com` | Needed when the secret is on a server other than `secrex.scaletag.top`. |
 
@@ -417,7 +450,7 @@ When a command ends, it gives scripts a number that says what happened.
 | `0` | Success |
 | `2` | Wrong option, input format, link, or server name, or content that is too large |
 | `3` | Network or `curl` problem |
-| `4` | The server refused the request, for example because the secret is unavailable, the API token was rejected, or there are too many requests |
+| `4` | The server refused the request, for example because the secret is unavailable, the API token was rejected, the attachment password is not the one set for the token, or there are too many requests |
 | `5` | The content or the email attachment could not be decrypted |
 | `6` | A file could not be read or written, or part of the received content could not be saved |
 | `7` | With `--email-to`: the secret was created, but the email was not sent or could not be confirmed, or a later step on this computer failed |

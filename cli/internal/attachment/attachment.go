@@ -15,8 +15,11 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
 )
 
-// Layout: magic (8) | salt (16) | nonce (12) | AES-256-GCM ciphertext and tag (16).
-// The first 36 bytes are the additional authenticated data.
+// There are two formats, one for each kind of attachment password. In both, the header is the additional
+// authenticated data and ends with the nonce, and AES-256-GCM ciphertext and tag (16) follow it.
+//
+//	random password: magic (8) | salt (16) | nonce (12)
+//	chosen password: magic (8) | Argon2id memory in KiB, big-endian (4), time (1), threads (1) | salt (16) | nonce (12)
 const (
 	magic       = "SECREXA1"
 	saltBytes   = 16
@@ -41,18 +44,15 @@ const (
 var (
 	// ErrInvalid indicates a file that is not a Secrex share attachment.
 	ErrInvalid = errors.New("this file is not a valid Secrex attachment")
+	// ErrUnsupported indicates an attachment with key derivation settings outside the accepted range.
+	ErrUnsupported = errors.New("the format of this attachment is not supported; update Secrex and try again, or ask the sender to send it again")
 	// ErrDecrypt indicates a wrong attachment password or a damaged attachment.
 	ErrDecrypt = errors.New("cannot open the attachment: the attachment password is wrong or the file is damaged")
 	// ErrContent indicates an authenticated attachment whose contents are not in the expected form.
 	ErrContent = errors.New("the attachment contents are not in the expected format")
 )
 
-func newGCM(passwordKey, salt []byte) (cipher.AEAD, error) {
-	key, err := crypto.HKDFSHA256(passwordKey, salt, []byte(keyInfo), keyBytes)
-	if err != nil {
-		return nil, err
-	}
-	defer crypto.Wipe(key)
+func newGCM(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -60,14 +60,32 @@ func newGCM(passwordKey, salt []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// Seal packs the share URL and secret password and encrypts them with the attachment password.
-func Seal(shareURL, secretPassword, attachmentPassword string) ([]byte, error) {
-	passwordKey, err := ParsePassword([]byte(attachmentPassword))
+// deriveRandomKey returns the AES key for the header of an attachment with a random password.
+func deriveRandomKey(password, header []byte) ([]byte, error) {
+	passwordKey, err := ParsePassword(password)
 	if err != nil {
 		return nil, err
 	}
 	defer crypto.Wipe(passwordKey)
+	return crypto.HKDFSHA256(passwordKey, header[len(magic):len(magic)+saltBytes], []byte(keyInfo), keyBytes)
+}
 
+// Seal packs the share URL and secret password and encrypts them with a password from GeneratePassword.
+func Seal(shareURL, secretPassword, attachmentPassword string) ([]byte, error) {
+	header := make([]byte, headerBytes)
+	copy(header, magic)
+	if _, err := rand.Read(header[len(magic):]); err != nil {
+		return nil, errRandom
+	}
+	key, err := deriveRandomKey([]byte(attachmentPassword), header)
+	if err != nil {
+		return nil, err
+	}
+	defer crypto.Wipe(key)
+	return encrypt(header, key, shareURL, secretPassword)
+}
+
+func encrypt(header, key []byte, shareURL, secretPassword string) ([]byte, error) {
 	txt := []byte(titleLine + "\n" + urlLabel + shareURL + "\n" + passLabel + secretPassword + "\n")
 	defer crypto.Wipe(txt)
 	archive, err := pack(txt)
@@ -76,42 +94,61 @@ func Seal(shareURL, secretPassword, attachmentPassword string) ([]byte, error) {
 	}
 	defer crypto.Wipe(archive)
 
-	out := make([]byte, headerBytes, headerBytes+len(archive)+tagBytes)
-	copy(out, magic)
-	if _, err := rand.Read(out[len(magic):]); err != nil {
-		return nil, errors.New("failed to generate random bytes")
-	}
-	gcm, err := newGCM(passwordKey, out[len(magic):len(magic)+saltBytes])
+	gcm, err := newGCM(key)
 	if err != nil {
 		return nil, err
 	}
-	out = gcm.Seal(out, out[len(magic)+saltBytes:headerBytes], archive, out[:headerBytes])
+	out := make([]byte, len(header), len(header)+len(archive)+tagBytes)
+	copy(out, header)
+	out = gcm.Seal(out, header[len(header)-nonceBytes:], archive, header)
 	if len(out) > MaxBytes {
 		return nil, errors.New("the encrypted attachment is too large")
 	}
 	return out, nil
 }
 
-// CheckFormat reports ErrInvalid if data cannot be a Secrex attachment, before any password is needed.
+// CheckFormat reports ErrInvalid or ErrUnsupported if data cannot be opened with any password.
 func CheckFormat(data []byte) error {
-	if len(data) <= headerBytes+tagBytes || len(data) > MaxBytes || !bytes.HasPrefix(data, []byte(magic)) {
+	switch {
+	case len(data) > MaxBytes:
 		return ErrInvalid
+	case bytes.HasPrefix(data, []byte(magic)) && len(data) > headerBytes+tagBytes:
+		return nil
+	case bytes.HasPrefix(data, []byte(chosenMagic)) && len(data) > chosenHeaderBytes+tagBytes:
+		return checkArgon2Params(data[:chosenHeaderBytes])
 	}
-	return nil
+	return ErrInvalid
 }
 
-// Open decrypts an attachment with a key from ParsePassword and returns the share link and secret
-// password. Errors never contain attachment contents.
-func Open(data, passwordKey []byte) (protocol.ShareLink, string, error) {
+// Open decrypts an attachment and returns the share link and secret password. The attachment decides by
+// which rules the password is read. A password that cannot be right is reported with ErrInvalidPassword or
+// a PasswordProblem. Errors never contain the password or attachment contents.
+func Open(data, password []byte) (protocol.ShareLink, string, error) {
 	if err := CheckFormat(data); err != nil {
 		return protocol.ShareLink{}, "", err
 	}
-	header := data[:headerBytes]
-	gcm, err := newGCM(passwordKey, header[len(magic):len(magic)+saltBytes])
+	var header, key []byte
+	var err error
+	if bytes.HasPrefix(data, []byte(chosenMagic)) {
+		if err := CheckPassword(password); err != nil {
+			return protocol.ShareLink{}, "", err
+		}
+		header = data[:chosenHeaderBytes]
+		key = deriveChosenKey(password, header)
+	} else {
+		header = data[:headerBytes]
+		key, err = deriveRandomKey(password, header)
+		if err != nil {
+			return protocol.ShareLink{}, "", err
+		}
+	}
+	defer crypto.Wipe(key)
+
+	gcm, err := newGCM(key)
 	if err != nil {
 		return protocol.ShareLink{}, "", ErrDecrypt
 	}
-	archive, err := gcm.Open(nil, header[len(magic)+saltBytes:], data[headerBytes:], header)
+	archive, err := gcm.Open(nil, header[len(header)-nonceBytes:], data[len(header):], header)
 	if err != nil {
 		return protocol.ShareLink{}, "", ErrDecrypt
 	}

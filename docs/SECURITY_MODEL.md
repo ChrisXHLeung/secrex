@@ -29,7 +29,7 @@ sequenceDiagram
 
 **Why it opens only once.** The first person to ask with the right link and password starts a **reading session**, and the server refuses everyone else. For at most 5 minutes, that same session can fetch the content again, for example if a file could not be saved. Normally Secrex discards the session after showing the content, so you cannot open the secret again. The encrypted content is deleted soon after the session ends. Secrets that nobody opens are deleted after they expire. The limit applies to the server only: the recipient can still copy what they have read.
 
-**Why the email attachment has its own password (closed-source server only).** The attachment contains both the link and the password. Without more protection, anyone who can see the email could open the secret. So your computer encrypts the attachment with a second random password, which is not in the email and is never sent to the server. That is why you give it to the recipient by phone or chat.
+**Why the email attachment has its own password (closed-source server only).** The attachment contains both the link and the password. Without more protection, anyone who can see the email could open the secret. So your computer encrypts the attachment with a second password, which is not in the email and is never sent to the server. It is random unless you choose it. That is why you give it to the recipient by phone or chat.
 
 ## Who can read a secret
 
@@ -38,6 +38,8 @@ sequenceDiagram
 - **Not someone who has only the link (or the ID in it) or only the password.** A wrong password does not open the secret or use it up.
 
 With [email sending](CLI_GUIDE.md#send-by-email) (closed-source server only), the link and password travel together in the encrypted attachment. Whoever has both the email and the attachment password can open the secret.
+
+**If you [choose the attachment password](CLI_GUIDE.md#choose-the-attachment-password), the attachment is only as safe as that password is strong.** Anyone who gets the attachment, including the server and the mail service that handle it, can try passwords on their own computer without a limit. A random password from Secrex is too long to guess; a short or common one is not. Use a long random password, a different one for each recipient, and a new one if it may have leaked.
 
 ## What the server knows
 
@@ -51,6 +53,9 @@ The closed-source server also knows:
 - Your account's email address and the names of your API tokens.
 - For secrets sent with an API token: which account and token sent them. Entries in **Sent secrets** are removed 90 days after the secret expires.
 - For email: the recipient's address, which is passed to a mail service to deliver the email. The email shows the sender's account address.
+- For email: whether you chose the attachment password. If you did, Secrex also sends a check value that is computed from the password and your API token, never the password itself. Someone who has both this value and the token could use them to guess a weak password. Secrex treats the value like the token: it is not shown or logged, and only sent to the token's server.
+
+If an attachment password was set for a token on the website, the server compares the check value and refuses emails with another password. It relies on what the CLI reports and cannot prove that the attachment really uses that password. The open-source server ignores the check value.
 
 ## How many times it can be opened
 
@@ -102,6 +107,6 @@ API tokens exist only on the closed-source server (`secrex.scaletag.top`).
 
 On macOS and Linux, only your user can open the file. On Windows, the permissions of your user folder apply.
 
-In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. See [Use in CI](CLI_GUIDE.md#use-in-ci).
+In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. The same is true of an attachment password in `SECREX_ATTACHMENT_PASSWORD`. See [Use in CI](CLI_GUIDE.md#use-in-ci).
 
 Someone who gets the token can send secrets and emails in your account's name. The token alone does not let them read a secret or sign in to your account. If it may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer.

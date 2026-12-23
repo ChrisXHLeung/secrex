@@ -57,7 +57,11 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 
 ### 在 CI 里使用
 
-下面的 GitHub Actions 步骤在 `ubuntu-latest` runner 上用邮件发送一封密信。请先在 GitHub 仓库的 secrets 里添加 `SECREX_TOKEN`（闭源 Server 的 [API token](#注册)）和 `MESSAGE`（要发送的文字）。
+下面的 GitHub Actions 步骤在 `ubuntu-latest` runner 上用邮件发送一封密信。请先在 GitHub 仓库的 secrets 里添加：
+
+- `SECREX_TOKEN`：闭源 Server 的 [API token](#注册)。
+- `SECREX_ATTACHMENT_PASSWORD`：邮件附件的密码，要用长的随机密码，例如用 `openssl rand -base64 24` 生成。**请事先打电话或用聊天软件与收件人约定好，不要用邮件。**
+- `MESSAGE`：要发送的文字。
 
 ```yaml
 - name: Install Secrex
@@ -65,13 +69,14 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 - name: Send the secret
   env:
     SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
+    SECREX_ATTACHMENT_PASSWORD: ${{ secrets.SECREX_ATTACHMENT_PASSWORD }}
     MESSAGE: ${{ secrets.MESSAGE }}
   run: |
     umask 077
     secrex send --message "$MESSAGE" --email-to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-**收件人还需要附件密码。** 它在 `secrex.json` 里，同一个文件里还有链接、密码和撤回码。请在 job 结束之前用安全的方式把附件密码交给收件人，不要把这个文件打印到日志。[CI 的更多说明](docs/CLI_GUIDE.zh-CN.md#在-ci-里使用)
+收件人用事先约定的密码打开附件，所以你不用再从 job 里转交任何东西。`secrex.json` 里有密信的链接、密码和撤回码，但没有附件密码。不要把这个文件打印到日志。[CI 的更多说明](docs/CLI_GUIDE.zh-CN.md#在-ci-里使用)
 
 ## 打开
 
@@ -133,7 +138,7 @@ Attachment password: EXAM-P1E0-N0TR-EA10-0000-0000-0000-0000
 Give the attachment password to the recipient by phone or chat. Do not send it by email.
 ```
 
-**打电话或用聊天软件把附件密码（`Attachment password`）告诉对方**，千万不要用邮件发。
+**打电话或用聊天软件把附件密码（`Attachment password`）告诉对方**，千万不要用邮件发。这个密码也可以[由你自己指定](docs/CLI_GUIDE.zh-CN.md#自己指定附件密码)。
 
 收件人从邮件里保存附件（不要解压），在附件所在的文件夹里运行下面的命令，再输入附件密码：
 
@@ -156,7 +161,7 @@ flowchart LR
 
 两种 Server 的原理相同。你的电脑会生成一个随机密码，用它加密内容。Server 只保存加密后的内容，从来收不到密码。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
 
-**邮件附件（只适用于闭源 Server）：** 发邮件时，ID 和密码放在附件里，附件用另一个密码加密。所以附件密码要由你亲自告诉对方。
+**邮件附件（只适用于闭源 Server）：** 发邮件时，ID 和密码放在附件里，附件用另一个密码加密，这个密码默认随机生成，也可以由你指定。所以附件密码要由你亲自告诉对方。
 
 ## 更多
 

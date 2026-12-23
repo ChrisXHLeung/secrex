@@ -42,14 +42,18 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 
 ## Sending by email
 
-Only the closed-source server (`secrex.scaletag.top`) can send email. In all these cases except the first two, the secret was created and its link and password are shown.
+Only the closed-source server (`secrex.scaletag.top`) can send email. In the first four cases, nothing was sent. In the others, the secret was created, and except in the fifth, its link and password are shown.
 
 | What you see | What to do |
 | --- | --- |
 | `--email-to requires an API token` | Nothing was sent. Save a token with `secrex token set` first. In CI, check that `SECREX_TOKEN` is set and not empty, and for a host other than `secrex.scaletag.top` also `SECREX_TOKEN_HOST`. |
-| `the JSON output could not be written` | The secret was created, but its link, password, and attachment password are lost unless you saved them in files. Free some disk space or choose another place for the output, and send the secret again. If an email from the failed run arrives, its attachment cannot be opened. |
+| `the attachment password in SECREX_ATTACHMENT_PASSWORD cannot be used` or `the attachment password from --attachment-password-file cannot be used` | The message says why. See the [rules](CLI_GUIDE.md#choose-the-attachment-password). If a password in a file has only allowed characters, save the file as UTF-8 without BOM. |
+| `an attachment password was set on the website for` | You must use the attachment password that was set for this token. Provide it with `SECREX_ATTACHMENT_PASSWORD` or `--attachment-password-file`. |
+| `is not the one set for` with `no secret was created` | Use the attachment password that was set for this token. If you no longer have it, create a new token and revoke the old one. |
+| `the JSON output could not be written` | The secret was created, but its link and password are lost unless you saved them in files. Free some disk space or choose another place for the output. The message says whether the email was sent. If the attachment password was random, it is lost too and nobody can open that email, so send the secret again. If you chose the password, the recipient can open the email. |
 | `this server does not support sending email` | You are using an open-source server, which cannot send email. Give the link and password to the recipient yourself, in two different ways. |
 | `the email was not sent` | Give the link and password to the recipient yourself, in two different ways. |
+| `the email was not sent` with `attachment password` | The password was set for the token just now. Give the link and password to the recipient yourself, and use the attachment password of the token next time. |
 | `the email limit has been reached` | The email was not sent. An account can send 10 emails in 24 hours. Give the link and password to the recipient yourself. |
 | `could not be confirmed whether the email was sent` | The email may already be on its way. Ask the recipient before sending again. |
 
@@ -69,7 +73,10 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In all the
 | `part of the secret could not be saved` | Act right away. See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved). |
 | `share URL host does not match default host`, `--host does not match the share URL host` | The secret is on another server. Add `--host` with that server's name, for example `--host secrex.example.com`. |
 | `the attachment password is wrong or the file is damaged` | Check the attachment password with the sender, or save the attachment from the email again. The secret has not been used up. |
-| `this file is not a valid Secrex attachment` | Save `secrex-share.tar.gz.enc` from the email again, and do not unpack it. The secret has not been used up. |
+| `the password came from SECREX_ATTACHMENT_PASSWORD` | This environment variable is set on your computer, so Secrex did not ask for the password. Correct it, or run `unset SECREX_ATTACHMENT_PASSWORD` and try again. The secret has not been used up. |
+| `This cannot be the attachment password` or `invalid attachment password` | The password is incomplete or has extra characters. Copy it again; upper and lower case, spaces, and hyphens matter if the sender chose it. |
+| `the format of this attachment is not supported` | Run the install command again to update Secrex. If that does not help, ask the sender to send it again. The secret has not been used up. |
+| `this file is not a valid Secrex attachment` | Run the install command again to update Secrex; older versions do not know attachments with a password chosen by the sender. If that does not help, save `secrex-share.tar.gz.enc` from the email again, and do not unpack it. The secret has not been used up. |
 
 ## Cancelling
 

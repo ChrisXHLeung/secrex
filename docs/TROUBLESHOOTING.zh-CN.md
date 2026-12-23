@@ -42,14 +42,18 @@
 
 ## 用邮件发送
 
-只有闭源 Server（`secrex.scaletag.top`）能发邮件。除前两种情况外，密信都已经创建，屏幕上会显示链接和密码。
+只有闭源 Server（`secrex.scaletag.top`）能发邮件。前四种情况下，什么都没有发出。其他情况下，密信都已经创建；除第五种外，屏幕上会显示链接和密码。
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
 | `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。在 CI 里，请检查 `SECREX_TOKEN` 有没有设置，是不是空的；如果不是发往 `secrex.scaletag.top`，还要设置 `SECREX_TOKEN_HOST`。 |
-| `the JSON output could not be written` | 密信已经创建，但链接、密码和附件密码都丢失了，除非已经存进文件。请腾出磁盘空间，或把输出存到别处，然后重新发送。如果收件人收到了失败那次的邮件，附件是打不开的。 |
+| `the attachment password in SECREX_ATTACHMENT_PASSWORD cannot be used` 或 `the attachment password from --attachment-password-file cannot be used` | 提示里写了原因，要求见[自己指定附件密码](CLI_GUIDE.zh-CN.md#自己指定附件密码)。如果文件里的密码只含允许的字符，请把文件存成不带 BOM 的 UTF-8。 |
+| `an attachment password was set on the website for` | 必须使用为这个 token 设置的附件密码。请用 `SECREX_ATTACHMENT_PASSWORD` 或 `--attachment-password-file` 提供。 |
+| `is not the one set for`，并且有 `no secret was created` | 请使用为这个 token 设置的附件密码。如果已经找不到了，请新建一个 token，并吊销旧的。 |
+| `the JSON output could not be written` | 密信已经创建，但链接和密码都丢失了，除非已经存进文件。请腾出磁盘空间，或把输出存到别处。提示里写了邮件有没有发出。如果附件密码是随机生成的，它也丢失了，没有人能打开那封邮件的附件，请重新发送。如果密码是你指定的，收件人仍然能打开。 |
 | `this server does not support sending email` | 你用的是开源 Server，它不能发邮件。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |
+| `the email was not sent`，并且提到 `attachment password` | 这个 token 刚刚设置了附件密码。请自己把链接和密码告诉收件人，下次使用为 token 设置的附件密码。 |
 | `the email limit has been reached` | 邮件没有发出。每个账户 24 小时内最多发 10 封。请自己把链接和密码告诉收件人。 |
 | `could not be confirmed whether the email was sent` | 邮件可能已经发出。先问收件人有没有收到，再决定要不要重发。 |
 
@@ -69,7 +73,10 @@
 | `cannot save files in the current folder` | 密信还没有打开。换到可以写入的文件夹，例如运行 `cd ~`，再重新运行命令。如果命令里用到的文件在别的文件夹，请写完整路径。 |
 | `part of the secret could not be saved` | 请立即处理，见[有内容没能保存时](CLI_GUIDE.zh-CN.md#有内容没能保存时)。 |
 | `the attachment password is wrong or the file is damaged` | 向发件人核对附件密码，或从邮件里重新保存附件。密信没有被用掉。 |
-| `this file is not a valid Secrex attachment` | 从邮件里重新保存 `secrex-share.tar.gz.enc`，不要解压。密信没有被用掉。 |
+| `the password came from SECREX_ATTACHMENT_PASSWORD` | 你的电脑上设置了这个环境变量，所以 Secrex 没有询问密码。请改正它，或运行 `unset SECREX_ATTACHMENT_PASSWORD` 后重试。密信没有被用掉。 |
+| `This cannot be the attachment password` 或 `invalid attachment password` | 密码不完整，或多了别的字符，请重新复制。如果密码是发件人指定的，大小写、空格和横线都要一致。 |
+| `the format of this attachment is not supported` | 重新运行安装命令，更新 Secrex。还是不行，就请发件人重新发送。密信没有被用掉。 |
+| `this file is not a valid Secrex attachment` | 重新运行安装命令，更新 Secrex；旧版本不认识由发件人指定密码的附件。还是不行，就从邮件里重新保存 `secrex-share.tar.gz.enc`，不要解压。密信没有被用掉。 |
 
 ## 撤回
 

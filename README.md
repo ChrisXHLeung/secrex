@@ -57,7 +57,11 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 
 ### Use in CI
 
-These GitHub Actions steps, for an `ubuntu-latest` runner, email a secret. Add `SECREX_TOKEN`, an [API token](#register) of the closed-source server, and `MESSAGE`, the text, to the secrets of your GitHub repository first.
+These GitHub Actions steps, for an `ubuntu-latest` runner, email a secret. First add these to the secrets of your GitHub repository:
+
+- `SECREX_TOKEN`: an [API token](#register) of the closed-source server.
+- `SECREX_ATTACHMENT_PASSWORD`: a long random password for the email attachment, for example from `openssl rand -base64 24`. **Agree on it with the recipient beforehand by phone or chat, never by email.**
+- `MESSAGE`: the text.
 
 ```yaml
 - name: Install Secrex
@@ -65,13 +69,14 @@ These GitHub Actions steps, for an `ubuntu-latest` runner, email a secret. Add `
 - name: Send the secret
   env:
     SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
+    SECREX_ATTACHMENT_PASSWORD: ${{ secrets.SECREX_ATTACHMENT_PASSWORD }}
     MESSAGE: ${{ secrets.MESSAGE }}
   run: |
     umask 077
     secrex send --message "$MESSAGE" --email-to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-**The recipient also needs the attachment password.** It is in `secrex.json`, together with the link, the password, and the revoke code. Give it to the recipient in a safe way before the job ends, and never print the file to the log. [More about CI](docs/CLI_GUIDE.md#use-in-ci)
+The recipient opens the attachment with the password you agreed on, so you do not have to pass on anything from the job. `secrex.json` has the link, the password, and the revoke code of the secret, but not the attachment password. Never print this file to the log. [More about CI](docs/CLI_GUIDE.md#use-in-ci)
 
 ## Open
 
@@ -133,7 +138,7 @@ Attachment password: EXAM-P1E0-N0TR-EA10-0000-0000-0000-0000
 Give the attachment password to the recipient by phone or chat. Do not send it by email.
 ```
 
-**Give Sam the attachment password by phone or chat**, never by email.
+**Give Sam the attachment password by phone or chat**, never by email. You can also [choose this password yourself](docs/CLI_GUIDE.md#choose-the-attachment-password).
 
 Sam saves the attachment from the email without unpacking it, runs this in the same folder, and enters the attachment password:
 
@@ -156,7 +161,7 @@ flowchart LR
 
 This is the same with both servers. Your computer creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
 
-**Email attachments (closed-source server only):** an email contains the ID and password in an attachment that is encrypted with a second password. That is why you pass on the attachment password yourself.
+**Email attachments (closed-source server only):** an email contains the ID and password in an attachment that is encrypted with a second password, which is random unless you choose one. That is why you pass on the attachment password yourself.
 
 ## More
 

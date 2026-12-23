@@ -1,6 +1,6 @@
 # `Secrex_cli` (`cli/`)
 
-Standalone, zero-dependency Go 1.22+ CLI client for the `secrex-v1` protocol. It is open source and works with two servers:
+Standalone Go 1.22+ CLI client for the `secrex-v1` protocol. It is open source and works with two servers:
 
 - **Open-source server** (`Secrex_server` in [`server/`](../server/)), which you [run yourself](../docs/SELF_HOSTING.md). It only relays encrypted content: no accounts, API tokens, email, or website.
 - **Closed-source server** at `secrex.scaletag.top`. It relays content in the same way and adds accounts, API tokens, a website, and email sending. The CLI is fully compatible with it. Only `token` and `send --email-to` need this server.
@@ -24,7 +24,7 @@ The installed command is `secrex`; the examples below use `./secrex` for a local
 
 ## Requirements & Build
 
-- **Go 1.22+** (standard library only — zero third-party dependencies, no `go.sum`)
+- **Go 1.22+**. Apart from the standard library, the CLI uses only `golang.org/x/crypto` and the `golang.org/x/sys` it needs. `go build` downloads both and checks them against `go.sum`
 - **`curl`** on `PATH` at runtime (invoked directly without a shell for HTTPS transport)
 
 ```sh
@@ -79,9 +79,22 @@ The summary on stdout ends with a `Secret ID:` line; with `--json`, the same val
 - Works only with the closed-source server (`secrex.scaletag.top`), which limits [how many emails an account can send](../docs/CLI_GUIDE.md#send-by-email). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including opening an attachment, work with both servers.
 - Accepts one plain address and requires an API token for the host. Both are checked before anything is created.
 - The share URL and secret password are encrypted locally into `secrex-share.tar.gz.enc` (max 8 KiB). The server receives only that file and the recipient address, never the attachment password.
-- The attachment password is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
-- With `--json`, the output also has `email` (`sent`, `failed`, or `unconfirmed`) and, unless `email` is `failed`, `attachmentPassword`.
+- The attachment password is random unless you [provide one](#choose-the-attachment-password). A random one is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
+- With `--json`, the output also has `email` (`sent`, `failed`, or `unconfirmed`) and, unless `email` is `failed`, `attachmentPassword`. If you provided the password, there is `"attachmentPasswordProvided": true` instead, whatever `email` is.
 - If the secret is created but the email is not sent or cannot be confirmed, or an output file cannot be saved, the URL, password, and revoke code are still shown (values already saved with `--*-out` stay in their files) and the exit code is `7`. Nothing is retried. The exception is `--json` output that cannot be written to stdout: it goes to stderr only if that is a terminal. Otherwise the values that were not saved in files are lost, and the error, also with exit code `7`, says so and what happened to the email. An unconfirmed email may already have been sent, so check with the recipient before sending it again.
+
+#### Choose the attachment password
+
+```sh
+./secrex send --message-file ./example-note.txt --email-to name@example.com \
+  --attachment-password-file ./example-attachment.pass
+```
+
+- **Sources**: `--attachment-password-file <path|->` first, then the environment variable `SECREX_ATTACHMENT_PASSWORD`. Never an argument. One LF or CRLF at the end is removed. An empty variable means not set; an empty file exits with `2`. The flag without `--email-to` exits with `2`; the variable is then ignored. The variable is removed from the environment of child processes.
+- **stdin**: only one flag can use `-`, and the text cannot be typed then.
+- **Rules**: 16 to 256 characters from `U+0020` to `U+007E`, no space at either end, and not one piece of 1 to 8 characters repeated to the end. It is used exactly as it is, without the leniency for random passwords. A violation exits with `2` before anything is created.
+- **Strength**: anyone who gets the attachment can guess offline. Use a long random password, such as from `openssl rand -base64 24`, a different one for each recipient, and replace it if it leaks.
+- **Password set for a token**: on `secrex.scaletag.top`, an attachment password can be set when a token is created. Emails with that token must then use it. If the password differs or none is provided, the command exits with `4`, and nothing is created or emailed. If the server refuses only the email request, for example because the password was set in between, the secret exists and the exit code is `7`. To change the password, create a new token and revoke the old one. The server only compares the value that the CLI reports, which does not prove what the attachment was encrypted with.
 
 ### 2. `receive` — Claim a reading session and decrypt
 
@@ -101,7 +114,7 @@ One argument says what to open. These rules apply in this order:
 The argument can be before or after the flags, and nothing after `--` is read as a flag. More than one argument, or an argument together with `--url-file` or `--attachment`, exits with `2`. It can be combined with `--password-file` (ID or link), `--attachment-password-file` (attachment), and `--session-file`. All of this is checked before any network request.
 
 - **Output**: with an argument and no output flag, the text goes to stdout as with `--stdout`.
-- **Password**: asked for at a hidden prompt, or read from a file or stdin with one of the two flags. A typed password can be corrected, for 3 tries in total. The format and attachment passwords are checked locally. A share password is asked for again only if the server clearly answers that the secret is unavailable or the password is incorrect; timeouts, network errors, and other server errors end the command. Passwords from files or stdin are tried once. If stdin is not a terminal, the command exits with `2` instead of waiting.
+- **Password**: asked for at a hidden prompt, or read from a file or stdin with one of the two flags. A typed password can be corrected, for 3 tries in total. The format and attachment passwords are checked locally. A share password is asked for again only if the server clearly answers that the secret is unavailable or the password is incorrect; timeouts, network errors, and other server errors end the command. Passwords from files, stdin, or `SECREX_ATTACHMENT_PASSWORD` are tried once. If stdin is not a terminal, the command exits with `2` instead of waiting.
 
 For scripts, `--url-file` or `--attachment` can be used instead of the argument. Then at least one output flag (`--out`, `--stdout`, `--title-out`, `--attachments-dir`, or `--session-out`) is required. Without one, the command exits with `2` before claiming the secret.
 
@@ -137,6 +150,8 @@ Open an emailed attachment (sent through the closed-source server) in a script:
 ./secrex receive --attachment secrex-share.tar.gz.enc --stdout \
   --attachment-password-file ./example-attachment.pass
 ```
+
+The attachment password comes from `--attachment-password-file`, then `SECREX_ATTACHMENT_PASSWORD`, then the prompt. With an ID or link, the variable is ignored. The file itself says whether the password is random or chosen. Only random ones ignore case, spaces, and hyphens.
 
 A wrong password or damaged attachment is detected before any network request, so the secret is not consumed. For another server, add `--host` as usual.
 
@@ -189,14 +204,16 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 | `0` | `ExitOK` | Command completed successfully. |
 | `2` | `ExitUsage` | Invalid arguments, flags, input format, URL/origin/host validation error, or payload limit error. |
 | `3` | `ExitNetwork` | Network, `curl` execution, DNS, TLS/certificate verification, timeout, redirect, or transport error. |
-| `4` | `ExitServer` | Server business/state error (`401` API token rejected, `404`, `409`, `429`, `503`, etc.). |
+| `4` | `ExitServer` | Server business/state error (`401` API token rejected, `403` attachment password is not the one set for the token, `404`, `409`, `429`, `503`, etc.). |
 | `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, bundle integrity error, or an email attachment that cannot be opened. |
 | `6` | `ExitFile` | Local file I/O error, unreadable or corrupted API token file, permission error, existing output file, symlink rejection, or received content that could not be saved completely. |
 | `7` | `ExitEmail` | The secret was created, but its email was not sent or could not be confirmed, or a later local step failed (`--email-to` only). The output still contains the details. |
 
 ## Security & Protocol Guarantees
 
-- **Crypto (`secrex-v1`, Go stdlib only)**: RFC 5869 HKDF-SHA-256 (`salt = id (16 B)`, `IKM = password (32 B)`), AES-256-GCM (`12 B` random nonces, `16 B` tag, length-prefixed big-endian AAD), gzip v2 bundle framing (with v1 and legacy UTF-8 decryption compatibility), and independent sender revocation (`X-Secrex-Revoke-Verifier`).
-- **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir =https`, `--max-redirs 0` (no `-L`, plus explicit `3xx` rejection), `--tlsv1.2`, `--data-binary @-` (body via stdin), timeouts, and `5 MiB` response cap. When an API token is used, it is passed to `curl` through stdin (`-K -`), never through arguments or environment variables, and the request body (encrypted content, plus the recipient address for `--email-to`) is read from a `0600` temporary file that is removed afterwards.
-- **Email attachment**: `SECREXA1` (8 B), salt (16 B), nonce (12 B), then AES-256-GCM ciphertext and tag, with the first 36 bytes as AAD. The key is HKDF-SHA-256 of the 160-bit attachment password (`info = secrex-attachment-v1`). The plaintext is a `tar.gz` with the single file `secrex-share.txt`; it is unpacked only in memory, with strict size and content checks.
+- **Crypto (`secrex-v1`)**: RFC 5869 HKDF-SHA-256 (`salt = id (16 B)`, `IKM = password (32 B)`), AES-256-GCM (`12 B` random nonces, `16 B` tag, length-prefixed big-endian AAD), gzip v2 bundle framing (with v1 and legacy UTF-8 decryption compatibility), and independent sender revocation (`X-Secrex-Revoke-Verifier`).
+- **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir =https`, `--max-redirs 0` (no `-L`, plus explicit `3xx` rejection), `--tlsv1.2`, `--data-binary @-` (body via stdin), timeouts, and `5 MiB` response cap. When an API token is used, it and the attachment password check value are passed to `curl` through stdin (`-K -`), never through arguments or environment variables, and the request body (encrypted content, plus the recipient address for `--email-to`) is read from a `0600` temporary file that is removed afterwards.
+- **Email attachment, random password**: `SECREXA1` (8 B), salt (16 B), nonce (12 B), then AES-256-GCM ciphertext and tag, with the first 36 bytes as AAD. The key is HKDF-SHA-256 of the 160-bit attachment password (`info = secrex-attachment-v1`). The plaintext is a `tar.gz` with the single file `secrex-share.txt`; it is unpacked only in memory, with strict size and content checks.
+- **Email attachment, chosen password**: `SECREXA2` (8 B), Argon2id memory in KiB (4 B, big-endian), time (1 B), parallelism (1 B), salt (16 B), nonce (12 B), then AES-256-GCM ciphertext and tag, with the first 42 bytes as AAD. The key is the 32-byte Argon2id (version `0x13`) output for the password. The CLI writes 65536 KiB, time 3, and parallelism 4, and opens only 65536 to 262144 KiB, time 3 to 10, and parallelism 1 to 4. The plaintext is the same, and so is the limit of 8 KiB.
+- **Attachment password check**: with `--email-to`, the create and email requests have the header `X-Secrex-Attachment-Check`. It is `none` for a random password. For a chosen one, it is the unpadded base64url of PBKDF2-HMAC-SHA-256 (password, salt `secrex-attachment-password-v1:<full token>`, 600,000 iterations, 32 B). It is kept as confidential as the token. The open-source server ignores it.
 - **Zero write on failure**: Full AEAD authentication, bounded decompression, and bundle validation finish in memory before any plaintext is written to stdout or disk. Attachment names are made safe, and every file is created new inside the chosen directory without following symlinks.

@@ -113,6 +113,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--title-file title.txt` | 加上标题，标题从文件读取。最多 120 个字符，且不超过 480 字节。 |
 | `--expires 1h` | 密信等待打开的时间：`15m`（15 分钟）、`1h`（1 小时）、`1d`（1 天）或 `7d`（7 天，默认）。 |
 | `--email-to name@example.com` | 把链接和密码放进加密附件，发到一个邮箱地址。只能用闭源 Server，并且需要 API token。 |
+| `--attachment-password-file file.txt` | 与 `--email-to` 一起用：附件密码使用这个文件里的，不随机生成。见[自己指定附件密码](#自己指定附件密码)。 |
 | `--url-out link.txt` | 把分享链接存进新文件，不在屏幕上显示。 |
 | `--password-out pass.txt` | 把密码存进新文件，不在屏幕上显示。 |
 | `--revoke-out revoke.json` | 把撤回码存进新文件，不在屏幕上显示。这个文件可以直接用于 `secrex revoke --revoke-file`。 |
@@ -121,7 +122,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 
 `--url-out`、`--password-out` 和 `--revoke-out` 指定的文件不能已经存在。如果其中一个文件写入失败，命令会报错停止，但密信已经创建。没有用 `--email-to` 时，还没存下来的信息就找不回来了，请重新发送。
 
-使用 `--json` 时，输出包含 `url`、`id`、`expiresAt`（从 1970 年起的毫秒数）、`revocable`、`password` 和 `revokeCode`。已经存进文件的密码或撤回码不会出现在输出里。同时使用 `--email-to` 时，还有 `email`（`sent`、`failed` 或 `unconfirmed`）；只要邮件不是发送失败，还会有 `attachmentPassword`。
+使用 `--json` 时，输出包含 `url`、`id`、`expiresAt`（从 1970 年起的毫秒数）、`revocable`、`password` 和 `revokeCode`。已经存进文件的密码或撤回码不会出现在输出里。同时使用 `--email-to` 时，还有 `email`（`sent`、`failed` 或 `unconfirmed`）；只要邮件不是发送失败，还会有 `attachmentPassword`。如果附件密码是[你自己指定的](#自己指定附件密码)，输出里不会有这个密码，而是有 `attachmentPasswordProvided: true`。
 
 ### 把文字写在命令里
 
@@ -148,17 +149,18 @@ some-command | secrex send --message-file -
 - **文字**：从 CI 系统的 secret 经环境变量传入，写成 `"$MESSAGE"`，引号不能省。不要在 `run` 里直接写 `${{ secrets.MESSAGE }}`：GitHub 会把文字原样放进脚本，其中的一部分可能被 shell 当成命令执行。
 - **Token**：`secrex send` 优先使用环境变量 `SECREX_TOKEN`，其次才用[已保存的 token](#api-token)。空的变量当作没有设置，token 前后的空格和换行会被忽略。格式不对会报错，不会改用已保存的 token，也不会以访客身份发送。其他命令不使用这个变量，`secrex token status` 也只显示已保存的 token。
 - **服务器**：`SECREX_TOKEN` 默认属于 `secrex.scaletag.top`。如果你的 token 属于其他服务器，请把 `SECREX_TOKEN_HOST` 设为那台服务器，写法和 `--host` 相同。发送到别的服务器时，不会使用这个 token，Secrex 会显示一句提示，然后使用为目标服务器保存的 token，没有就以访客身份发送。
+- **附件密码**：`SECREX_ATTACHMENT_PASSWORD` 里放事先与收件人约定的密码，见[自己指定附件密码](#自己指定附件密码)。空的变量当作没有设置，这时密码随机生成。没有用 `--email-to` 时，`secrex send` 会忽略这个变量。
 - **找到命令**：GitHub 的 Ubuntu runner 已经把 `~/.local/bin` 放在 `PATH` 里，所以安装后马上就能用 `secrex`，在同一个 step 里也可以。如果其他 runner 找不到它，在安装的 step 里加上这一行，从下一个 step 开始生效：
 
   ```sh
   echo "$HOME/.local/bin" >> "$GITHUB_PATH"
   ```
 
-**日志里会有什么。** 如果不用 `--json` 并存进文件，密码、撤回码和附件密码都会出现在日志里。例子把它们存进文件，因为有 `umask 077`，只有 runner 的用户能读。报错仍会出现在日志里，但不含这些值。如果文件写不进去（例如磁盘已满），密信已经创建，但这些值会丢失。使用 `--email-to` 时，报错会说明这一点，以及邮件有没有发出。请重新发送一次，收件人打不开失败那次的邮件附件。
+**日志里会有什么。** 如果不用 `--json` 并存进文件，密码、撤回码和随机生成的附件密码都会出现在日志里。你自己指定的附件密码始终不会显示。例子把它们存进文件，因为有 `umask 077`，只有 runner 的用户能读。报错仍会出现在日志里，但不含这些值。如果文件写不进去（例如磁盘已满），密信已经创建，但这些值会丢失。使用 `--email-to` 时，报错会说明这一点、邮件有没有发出，以及要不要重新发送。如果附件密码是你指定的，收件人仍然能打开那次的邮件附件；如果是随机生成的，就没有人能打开。
 
 **邮件发送失败时**，这个 step 会以退出码 `7` 失败，但密信已经创建，文件里有链接、密码和撤回码。如果文件里的 `email` 是 `unconfirmed`，请先问收件人有没有收到，再决定是否重发。
 
-**附件密码**是文件里的 `attachmentPassword`，没有它，收件人打不开附件。在 GitHub 提供的 runner 上，job 结束后这个文件就没有了，所以要在那之前用安全的方式把密码交给收件人，不要用邮件。不要把它打印出来，也不要把这个文件作为 artifact 上传。
+**这个文件**里有密信的链接和密码，不要把它打印出来，也不要作为 artifact 上传。在例子里，它不含附件密码，因为收件人已经知道了。如果没有设置 `SECREX_ATTACHMENT_PASSWORD`，附件密码会随机生成，而且只存在这个文件里，名称是 `attachmentPassword`。这在 CI 里很不方便：在 GitHub 提供的 runner 上，job 结束后这个文件就没有了，而没有密码，收件人打不开附件。
 
 ## 发送文件
 
@@ -199,9 +201,40 @@ secrex send --email-to sam@example.com --attach report.pdf
 
 - 要先[注册](../README.zh-CN.md#注册)：需要闭源 Server 的账户和 API token。
 - 收件人会收到主题为 `You received an encrypted Secrex share` 的邮件，附件是 `secrex-share.tar.gz.enc`。邮件里会显示你的账户邮箱。
-- 附件密码只显示一次。请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。
+- 随机生成的附件密码只显示一次。请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。
 - 邮件里没有撤回码，请自己留好。
 - 每个账户 24 小时内最多发 10 封邮件，邮件服务拒收或没有确认的也算在内。
+
+### 自己指定附件密码
+
+不指定时，每封邮件都会随机生成一个新的附件密码。你也可以改用事先打电话或用聊天软件与收件人约定的密码，例如在 CI 里。把密码放在下面其中一处：
+
+- 环境变量 `SECREX_ATTACHMENT_PASSWORD`。
+- 文件：`--attachment-password-file file.txt`，写 `-` 则从 stdin 读取。它优先于环境变量。只能有一个选项读取 stdin，这时也不能直接输入文字。
+
+密码不能直接写在命令里。末尾的一个换行会被去掉，其余部分原样使用，大小写、空格和横线都算。Secrex 不会显示这个密码，只会显示：
+
+```text
+Attachment password: the one you provided
+If the recipient does not have it yet, pass it on by phone or chat. Do not send it by email.
+```
+
+密码必须符合下面的要求，否则 Secrex 会拒绝，什么都不会发出：
+
+- 长度为 16 到 256 个字符；
+- 只含英文字母、数字、空格和美式键盘上的符号；
+- 开头和结尾都不是空格；
+- 不能只是同样的 1 到 8 个字符反复出现。
+
+**附件有多安全，取决于这个密码有多强。** 拿到附件的人可以在自己的电脑上不限次数地猜密码，所以：
+
+- 要用长的随机密码，例如网站生成的，或用 `openssl rand -base64 24` 生成的。
+- 不同的收件人用不同的密码。
+- 如果可能泄露，请更换。
+
+**为 API token 设置附件密码。** 在 <https://secrex.scaletag.top> 创建 token 时，可以一并设置附件密码。设置后，用这个 token 发的每封邮件都必须用这个密码，否则什么都不会发出。它不能修改，要更换就新建一个 token，并吊销旧的。这只能防止用错密码，不能作为证明：服务器只核对 CLI 报告的值，无法检查附件真正用的是哪个密码。开源 Server 没有这些功能。
+
+收件人的 Secrex 也要是支持这种附件的版本。如果提示 `this file is not a valid Secrex attachment`，请收件人重新运行安装命令。
 
 ## 打开密信
 
@@ -236,7 +269,7 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 | `--url-file url.txt` | 从这个文件读取分享链接。 |
 | `--password-file pass.txt` | 从这个文件读取密码，不再询问。也可以和 ID 或链接一起用。 |
 | `--attachment secrex-share.tar.gz.enc` | 打开邮件附件，和直接写文件名一样。 |
-| `--attachment-password-file file.txt` | 从文件读取附件密码，不再询问。 |
+| `--attachment-password-file file.txt` | 从文件读取附件密码，不再询问。没有用这个选项时，如果设置了环境变量 `SECREX_ATTACHMENT_PASSWORD`，就使用它。这两种方式都只试一次。 |
 | `--session-file session.json` | 继续使用还没结束的阅读会话，见[下文](#5-分钟内再次读取)。 |
 | `--host secrex.example.com` | 密信不在 `secrex.scaletag.top` 上时必须写。 |
 
@@ -417,7 +450,7 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 | `0` | 成功 |
 | `2` | 选项、输入格式、链接或服务器名有误，或内容太大 |
 | `3` | 网络或 `curl` 出错 |
-| `4` | 服务器拒绝了请求，例如密信不可用、API token 不被接受或请求太多 |
+| `4` | 服务器拒绝了请求，例如密信不可用、API token 不被接受、附件密码与 token 设置的不一致，或请求太多 |
 | `5` | 内容或邮件附件无法解密 |
 | `6` | 文件无法读取或写入，或收到的内容没能全部保存 |
 | `7` | 使用 `--email-to` 时：密信已创建，但邮件没有发出或无法确认，或本机的后续步骤失败 |

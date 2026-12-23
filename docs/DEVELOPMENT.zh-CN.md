@@ -2,7 +2,7 @@
 
 [English](DEVELOPMENT.md) · [返回 README](../README.zh-CN.md)
 
-本仓库由两部分组成：只提供 API 的 Node.js 服务端（`server/` 里的 `Secrex_server`），以及没有第三方依赖的 Go 命令行客户端（`cli/` 里的 `Secrex_cli`）。要运行服务端，见[自己部署 Secrex](SELF_HOSTING.zh-CN.md)。本页只介绍本仓库里的开源 Server（下文称服务端）。`secrex.scaletag.top` 运行的是另一套闭源 Server，密信 API 相同，另外增加了账户、API token、网站和邮件发送。
+本仓库由两部分组成：只提供 API 的 Node.js 服务端（`server/` 里的 `Secrex_server`），以及 Go 命令行客户端（`cli/` 里的 `Secrex_cli`）。要运行服务端，见[自己部署 Secrex](SELF_HOSTING.zh-CN.md)。本页只介绍本仓库里的开源 Server（下文称服务端）。`secrex.scaletag.top` 运行的是另一套闭源 Server，密信 API 相同，另外增加了账户、API token、网站和邮件发送。
 
 ## 目录结构
 
@@ -20,8 +20,9 @@ secrex/
 │       ├── database.js           # 用 DB_ENCRYPTION_KEY 打开 SQLCipher 数据库
 │       ├── encryption.js         # 校验 DB_ENCRYPTION_KEY 的格式
 │       └── errors.js             # AppError：结构化的 HTTP 错误类型
-├── cli/                          # Secrex_cli（Go 1.22+、只用标准库、通过 curl 走 HTTPS）
+├── cli/                          # Secrex_cli（Go 1.22+、通过 curl 走 HTTPS）
 │   ├── go.mod
+│   ├── go.sum                    # 依赖的校验和
 │   ├── README.md
 │   ├── cmd/secrex/main.go
 │   └── internal/
@@ -113,12 +114,12 @@ secrex/
 
 ## CLI（`cli/`）
 
-`Secrex_cli` 构建时需要 Go 1.22 或更高版本，运行时需要 `curl`。它只用 Go 标准库，直接调用 `curl` 通过 `443` 端口走 HTTPS：TLS 1.2 或更高版本，校验证书，拒绝跳转，第一个参数是 `-q`，并去掉 `CURL_HOME`。请求体通过 stdin 传递；stdin 用来传 API token 时，改用私有的临时文件。
+`Secrex_cli` 构建时需要 Go 1.22 或更高版本，运行时需要 `curl`。除 Go 标准库外，它只使用 `golang.org/x/crypto`（Argon2id 和 PBKDF2），以及前者需要的 `golang.org/x/sys`。构建时会下载这两个模块，并按 `go.sum` 校验。CLI 直接调用 `curl` 通过 `443` 端口走 HTTPS：TLS 1.2 或更高版本，校验证书，拒绝跳转，第一个参数是 `-q`，并去掉 `CURL_HOME`。请求体通过 stdin 传递；stdin 用来传 API token 时，改用私有的临时文件。
 
 - **默认服务器**：`https://secrex.scaletag.top`（闭源）。使用自己部署的服务器时，加上 `--host <your-https-domain>`。
-- **敏感输入**：文字、标题、密码、分享链接、会话令牌和撤回码从本地文件或 stdin（`-`）读取。在终端里，`send` 还可以询问文字，`receive` 会用隐藏输入询问密码。API token 来自隐藏输入或 stdin；`send` 还会读取 `SECREX_TOKEN`，并把它从子进程的环境里去掉。这些内容都不能写成参数，例外是 `send --message` 可以接受文字，`receive` 可以接受密信的 ID，或不带 `#` 部分的分享链接。
+- **敏感输入**：文字、标题、密码、分享链接、会话令牌和撤回码从本地文件或 stdin（`-`）读取。在终端里，`send` 还可以询问文字，`receive` 会用隐藏输入询问密码。API token 来自隐藏输入或 stdin；`send` 还会读取 `SECREX_TOKEN`，并把它从子进程的环境里去掉。附件密码来自隐藏输入（`receive`）、随机生成（`send`）、`--attachment-password-file` 或 `SECREX_ATTACHMENT_PASSWORD`，这个变量同样会从子进程的环境里去掉。这些内容都不能写成参数，例外是 `send --message` 可以接受文字，`receive` 可以接受密信的 ID，或不带 `#` 部分的分享链接。
 - **输出文件**用 `O_CREATE|O_EXCL|O_WRONLY` 创建，权限为 `0600`，不会覆盖已有文件，也不会跟随符号链接。
-- **API token**：`secrex token set|status|delete` 为每个服务器管理一个 token。只有 `send` 会使用它，而且只用于保存时对应的那个服务器。`SECREX_TOKEN` 优先，但只用于默认服务器，或 `SECREX_TOKEN_HOST` 指定的服务器。token 和 `--email-to` 是闭源 Server 的功能。本仓库的服务端会忽略 token，也不能发邮件；其他命令两种 Server 都能用。
+- **API token**：`secrex token set|status|delete` 为每个服务器管理一个 token。只有 `send` 会使用它，而且只用于保存时对应的那个服务器。`SECREX_TOKEN` 优先，但只用于默认服务器，或 `SECREX_TOKEN_HOST` 指定的服务器。token 和 `--email-to` 是闭源 Server 的功能。使用 `--email-to` 时，两个请求还会带上 `X-Secrex-Attachment-Check` 头，闭源 Server 用它核对附件密码与 token 设置的是否一致。本仓库的服务端会忽略 token 和这个头，也不能发邮件；其他命令两种 Server 都能用。
 
 在仓库根目录开始构建：
 

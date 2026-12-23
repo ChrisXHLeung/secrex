@@ -73,6 +73,7 @@ func ClassifyError(err error) int {
 
 	if errors.Is(err, crypto.ErrAuthFailed) ||
 		errors.Is(err, attachment.ErrInvalid) ||
+		errors.Is(err, attachment.ErrUnsupported) ||
 		errors.Is(err, attachment.ErrDecrypt) ||
 		errors.Is(err, attachment.ErrContent) ||
 		errors.Is(err, crypto.ErrInvalidBundle) ||

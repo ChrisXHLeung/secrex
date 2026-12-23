@@ -33,6 +33,8 @@ type EmailInput struct {
 	APIToken   string
 	// TokenName is what error messages call APIToken.
 	TokenName string
+	// AttachmentCheck must be the same as in SendInput.
+	AttachmentCheck string
 }
 
 // Email asks the server to send the encrypted attachment. err explains any status but EmailSent.
@@ -51,10 +53,11 @@ func (c *Client) Email(ctx context.Context, in EmailInput) (EmailStatus, error) 
 	defer crypto.Wipe(reqBody)
 
 	resp, err := c.transport().Do(ctx, transport.Request{
-		Origin:   origin,
-		Path:     "/api/secrex/" + in.ID + "/email",
-		Body:     reqBody,
-		APIToken: in.APIToken,
+		Origin:          origin,
+		Path:            "/api/secrex/" + in.ID + "/email",
+		Body:            reqBody,
+		APIToken:        in.APIToken,
+		AttachmentCheck: in.AttachmentCheck,
 	})
 	if err != nil {
 		var transportErr *transport.Error
@@ -63,11 +66,10 @@ func (c *Client) Email(ctx context.Context, in EmailInput) (EmailStatus, error) 
 		}
 		return EmailUnconfirmed, err
 	}
-	return classifyEmailResponse(resp, in.TokenName)
+	return classifyEmailResponse(resp, in)
 }
 
-// tokenName is what messages call the API token.
-func classifyEmailResponse(resp transport.Response, tokenName string) (EmailStatus, error) {
+func classifyEmailResponse(resp transport.Response, in EmailInput) (EmailStatus, error) {
 	code := ""
 	var errResp protocol.ErrorResponse
 	if json.Unmarshal(resp.Body, &errResp) == nil {
@@ -92,7 +94,11 @@ func classifyEmailResponse(resp transport.Response, tokenName string) (EmailStat
 	case resp.StatusCode == 400:
 		return fail(EmailFailed, "the server rejected the email address or attachment")
 	case resp.StatusCode == 401:
-		return fail(EmailFailed, tokenName+" is invalid or has been revoked")
+		return fail(EmailFailed, in.TokenName+" is invalid or has been revoked")
+	case resp.StatusCode == 403 && code == passwordMismatchCode && in.AttachmentCheck == transport.NoAttachmentCheck:
+		return fail(EmailFailed, "an attachment password is set for "+in.TokenName+", but this email used a random one")
+	case resp.StatusCode == 403 && code == passwordMismatchCode:
+		return fail(EmailFailed, "the attachment password is not the one set for "+in.TokenName)
 	case resp.StatusCode == 404 && code == "Endpoint not found.":
 		// The open-source server has no email endpoint and answers unknown paths with this text.
 		return fail(EmailFailed, "this server does not support sending email")
@@ -102,6 +108,9 @@ func classifyEmailResponse(resp transport.Response, tokenName string) (EmailStat
 		return fail(EmailFailed, "this server does not support sending email, or the secret is no longer available to your account")
 	case resp.StatusCode == 413:
 		return fail(EmailFailed, "the attachment is too large")
+	case resp.StatusCode == 429 && code == "Secrex is busy. Try again shortly.":
+		// Too many password checks at once, which has nothing to do with the email limit.
+		return fail(EmailFailed, "the server is busy")
 	case resp.StatusCode == 429:
 		return fail(EmailFailed, "the email limit has been reached; try again later")
 	default:
