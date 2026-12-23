@@ -55,6 +55,24 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 
 **用两种不同的方式把 `Secret ID` 和 `Password` 告诉对方**，例如 ID 用邮件发，密码用聊天软件发。这几行下面还会显示对方要运行的命令。
 
+### 在 CI 里使用
+
+下面的 GitHub Actions 步骤在 `ubuntu-latest` runner 上用邮件发送一封密信。请先在 GitHub 仓库的 secrets 里添加 `SECREX_TOKEN`（闭源 Server 的 [API token](#注册)）和 `MESSAGE`（要发送的文字）。
+
+```yaml
+- name: Install Secrex
+  run: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
+- name: Send the secret
+  env:
+    SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
+    MESSAGE: ${{ secrets.MESSAGE }}
+  run: |
+    umask 077
+    secrex send --message "$MESSAGE" --email-to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
+```
+
+**收件人还需要附件密码。** 它在 `secrex.json` 里，同一个文件里还有链接、密码和撤回码。请在 job 结束之前用安全的方式把附件密码交给收件人，不要把这个文件打印到日志。[CI 的更多说明](docs/CLI_GUIDE.zh-CN.md#在-ci-里使用)
+
 ## 打开
 
 收件人先安装 Secrex，再运行：

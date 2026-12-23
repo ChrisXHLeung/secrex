@@ -107,11 +107,12 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 
 | Option | What it does |
 | --- | --- |
+| `--message 'text'` | Sends this text instead of asking for it. See [Text as an argument](#text-as-an-argument). |
 | `--message-file note.txt` | Sends the text in this file instead of asking for it. The text must be UTF-8 and at most 12,000 bytes. |
 | `--attach report.pdf` | Sends a file. Repeat it for up to 3 files, each 1 MiB or smaller. |
 | `--title-file title.txt` | Adds a title, read from a file. At most 120 characters and 480 bytes. |
 | `--expires 1h` | How long the secret can wait to be opened: `15m`, `1h`, `1d`, or `7d` (the default). |
-| `--email-to name@example.com` | Emails the link and password in an encrypted attachment to one address. Works only with the closed-source server and needs a saved API token. |
+| `--email-to name@example.com` | Emails the link and password in an encrypted attachment to one address. Works only with the closed-source server and needs an API token. |
 | `--url-out link.txt` | Saves the share link in a new file instead of showing it. |
 | `--password-out pass.txt` | Saves the password in a new file instead of showing it. |
 | `--revoke-out revoke.json` | Saves the revoke code in a new file instead of showing it. The file works with `secrex revoke --revoke-file`. |
@@ -121,6 +122,43 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 The files for `--url-out`, `--password-out`, and `--revoke-out` must not exist yet. If one of them cannot be written, the command stops with an error although the secret was already created. Without `--email-to`, the values that were not saved are then lost, so send the content again.
 
 With `--json`, the output has `url`, `id`, `expiresAt` (milliseconds since 1970), `revocable`, `password`, and `revokeCode`. A password or revoke code that was saved in a file is left out. With `--email-to`, it also has `email` (`sent`, `failed`, or `unconfirmed`) and, unless the email failed, `attachmentPassword`.
+
+### Text as an argument
+
+```sh
+secrex send --message 'Guest Wi-Fi password: example-only-1234'
+```
+
+Put the text in quotes. It is sent exactly as Secrex receives it: `\n` stays a backslash and an `n`. An empty text is an error, and `--message` cannot be combined with `--message-file`.
+
+**The text stays in the history of your terminal, and other programs on the same computer may see it while the command runs.** For sensitive text, let Secrex ask for it, or send it through stdin:
+
+```sh
+some-command | secrex send --message-file -
+```
+
+The terminal can also change the text before Secrex gets it. Git Bash turns an argument that starts with `/` into a Windows path, and Windows PowerShell 5.1 removes double quotes inside an argument. `--message-file -` avoids changes to arguments.
+
+Passwords, tokens, and revoke codes are never accepted as arguments.
+
+## Use in CI
+
+The [example in the README](../README.md#use-in-ci) installs Secrex and emails a secret from GitHub Actions. This is how it works, also for other CI systems:
+
+- **Text**: take it from a secret of the CI system through an environment variable, and write `"$MESSAGE"` with the quotes. Do not write `${{ secrets.MESSAGE }}` inside `run`: GitHub would paste the text into the script, where the shell can run parts of it.
+- **Token**: `secrex send` uses the environment variable `SECREX_TOKEN` before a [saved token](#api-token). An empty variable counts as not set, and spaces and line breaks around the token are ignored. A token in the wrong format is an error; Secrex then uses neither the saved token nor a guest. Other commands ignore the variable, and `secrex token status` shows only the saved token.
+- **Host**: `SECREX_TOKEN` belongs to `secrex.scaletag.top`. If yours is for another host, set `SECREX_TOKEN_HOST` to that host, in the same form as for `--host`. When you send to any other host, the token is not used and Secrex prints a note. It then uses the token saved for that host, or sends as a guest.
+- **Finding the command**: on GitHub's Ubuntu runners, `~/.local/bin` is already on the `PATH`, so `secrex` works at once, even in the same step. If another runner does not find it, add this line to the install step. It takes effect from the next step on:
+
+  ```sh
+  echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+  ```
+
+**What the log shows.** Without `--json` and a file, the output with the password, the revoke code, and the attachment password goes to the log. In the example, it goes to a file that only the runner's user can read, because of `umask 077`. Errors still go to the log. They do not contain these values, with one exception: if the file cannot be written, for example because the disk is full, and you use `--email-to`, Secrex writes the output to the log so that it is not lost. Then [cancel the secret](#cancel-a-secret).
+
+**If the email fails**, the step fails with exit code `7`, but the secret exists and the file has its link, password, and revoke code. If `email` in the file is `unconfirmed`, ask the recipient before you send again.
+
+**The attachment password** is in the file as `attachmentPassword`. The recipient cannot open the attachment without it. On GitHub's own runners, the file is gone when the job ends, so pass the password on before that, in a safe way and not by email. Do not print it, and do not upload the file as an artifact.
 
 ## Send files
 
@@ -153,13 +191,13 @@ Secrex created the folder /home/sam/secrex-1234567890 for you. Delete it when yo
 
 **Only on the closed-source server (`secrex.scaletag.top`).** The open-source server cannot send email.
 
-`--email-to` works with typed text, `--message-file`, and `--attach`:
+`--email-to` works with typed text, `--message`, `--message-file`, and `--attach`:
 
 ```sh
 secrex send --email-to sam@example.com --attach report.pdf
 ```
 
-- [Register](../README.md#register) first. This needs an account on the closed-source server and a saved API token.
+- [Register](../README.md#register) first. This needs an account on the closed-source server and an API token.
 - The recipient gets an email with the subject `You received an encrypted Secrex share` and the attachment `secrex-share.tar.gz.enc`. The email shows your account's email address.
 - The attachment password is shown only once. Give it to the recipient by phone or chat, **never by email**.
 - The revoke code is not in the email. Keep it yourself.
@@ -307,6 +345,7 @@ secrex token delete   # delete it and send as a guest again
 ```
 
 - The token is sent only to the host it was saved for, and only when you send.
+- In CI, use the environment variable `SECREX_TOKEN` instead. See [Use in CI](#use-in-ci).
 - The token is stored unencrypted [in your user folder](SECURITY_MODEL.md#your-api-token). If it may have leaked, press **Revoke** next to it on the **API tokens** page. `secrex token delete` alone does not stop it from working.
 - Secrex never needs your account password in the terminal. Do not enter it there.
 

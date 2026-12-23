@@ -39,6 +39,63 @@ func tokenFileError(origin, action string, err error) error {
 	return &Error{Code: ExitFile, Message: msg, Err: err}
 }
 
+const (
+	tokenEnv     = "SECREX_TOKEN"
+	tokenHostEnv = "SECREX_TOKEN_HOST"
+)
+
+// takeTokenEnv returns the value of SECREX_TOKEN and removes it from the environment, so that no child
+// process inherits it.
+func takeTokenEnv() string {
+	value := os.Getenv(tokenEnv)
+	_ = os.Unsetenv(tokenEnv)
+	return value
+}
+
+// sendToken is the API token that a send command uses. value is empty for a guest.
+type sendToken struct {
+	value string
+	name  string // what messages call the token
+	fix   string // what to do if the server rejects it
+}
+
+// resolveToken returns the token for origin: the one in SECREX_TOKEN if it belongs to that host, and the
+// saved one otherwise. SECREX_TOKEN belongs to the default host unless SECREX_TOKEN_HOST names another one.
+// A token that is set but unusable is an error and never falls back to another one or to guest.
+func (a *App) resolveToken(origin, envToken string) (sendToken, error) {
+	if envToken != "" {
+		owner := protocol.DefaultOrigin
+		if host := os.Getenv(tokenHostEnv); host != "" {
+			var err error
+			if owner, err = protocol.ValidateHost(host); err != nil {
+				return sendToken{}, &Error{Code: ExitUsage, Message: tokenHostEnv + " is not valid: " + err.Error(), Err: err}
+			}
+		}
+		if owner == origin {
+			value := strings.TrimSpace(envToken)
+			if !protocol.IsValidAPIToken(value) {
+				return sendToken{}, &Error{Code: ExitUsage, Message: "invalid API token format in " + tokenEnv + " (expected sxt_ followed by 43 characters); no secret was created"}
+			}
+			return sendToken{
+				value: value,
+				name:  "the API token in " + tokenEnv,
+				fix:   fmt.Sprintf("set %s to a valid token, or unset it to use the saved token or, without one, to send as a guest", tokenEnv),
+			}, nil
+		}
+		fmt.Fprintf(a.stderr(), "note: %s was not used, because it belongs to %s and not to %s. If it is a token for %s, set %s to that host.\n",
+			tokenEnv, hostOf(owner), hostOf(origin), hostOf(origin), tokenHostEnv)
+	}
+	value, err := tokenstore.Load(origin)
+	if err != nil {
+		return sendToken{}, tokenFileError(origin, "read", err)
+	}
+	return sendToken{
+		value: value,
+		name:  "the saved API token",
+		fix:   fmt.Sprintf("save a valid token with 'secrex token set%s', or send as a guest after 'secrex token delete%s'", hostArg(origin), hostArg(origin)),
+	}, nil
+}
+
 func (a *App) runToken(args []string) error {
 	if len(args) == 0 {
 		return &Error{Code: ExitUsage, Message: "token requires a subcommand: set, status, or delete (run 'secrex token --help' for usage)"}
@@ -154,9 +211,12 @@ Manages the optional API token that 'secrex send' uses to identify you. One toke
 saved per host, and it is sent only to that host. Without a token, secrets are sent as a
 guest. receive, end, and revoke never use a token.
 
+For CI, 'secrex send' can take the token from the environment variable SECREX_TOKEN instead
+(see 'secrex send --help'). The commands below are only about saved tokens.
+
 Commands:
   set     Save a token, replacing any previous one. Type it at the hidden prompt or pass it
-          through stdin. It is never accepted as an argument or environment variable.
+          through stdin. It is never accepted as an argument.
   status  Show whether a token is saved on this computer. Does not contact the server.
   delete  Delete the token from this computer. This does not revoke it on the server.
 

@@ -34,7 +34,7 @@ go build -o secrex ./cmd/secrex
 
 ## Subcommands
 
-To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag or argument accepts raw plaintext, titles, passwords, session tokens, API tokens, revoke codes, or `#fragment` values. Type them when asked, or pass them via `0600` files or stdin (`-`). The examples with files are for scripts; when you work in a terminal, the short forms are easier.
+To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag or argument accepts titles, passwords, session tokens, API tokens, revoke codes, or `#fragment` values. Type them when asked, or pass them via `0600` files or stdin (`-`). The one exception is the text of a secret: `send --message` accepts it, mainly for CI, although it then stays in the shell history and other processes on the computer may see it. The examples with files are for scripts; when you work in a terminal, the short forms are easier.
 
 ### 1. `send` — Encrypt locally and create a one-time secret
 
@@ -43,7 +43,7 @@ To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag o
 ./secrex send --email-to name@example.com      # the same, and email it (closed-source server only)
 ```
 
-Without `--message-file` and `--attach`, and with stdin on a terminal, `send` asks for the text. Pressing Ctrl+D twice in a row sends it, without Enter and with the cursor anywhere in the line; Ctrl+C cancels. After the first Ctrl+D, the unfinished line is shown again, and anything typed then continues it and starts the count again. Pasted `U+0004` characters count as Ctrl+D. The end of input, such as a closed terminal, never sends anything. If the terminal cannot be set up to report Ctrl+D, the command exits with `2` and suggests `--message-file`. Line endings become LF, and none is added to an unfinished last line. If stdin is not a terminal, the command exits with `2` as before.
+Without `--message`, `--message-file`, and `--attach`, and with stdin on a terminal, `send` asks for the text. Pressing Ctrl+D twice in a row sends it, without Enter and with the cursor anywhere in the line; Ctrl+C cancels. After the first Ctrl+D, the unfinished line is shown again, and anything typed then continues it and starts the count again. Pasted `U+0004` characters count as Ctrl+D. The end of input, such as a closed terminal, never sends anything. If the terminal cannot be set up to report Ctrl+D, the command exits with `2` and suggests `--message-file`. Line endings become LF, and none is added to an unfinished last line. If stdin is not a terminal, the command exits with `2` as before.
 
 For scripts:
 
@@ -64,6 +64,8 @@ printf '%s' 'example-secret-value' | \
   --host secrex.scaletag.top
 ```
 
+`--message <text>` sends the argument as it is, without interpreting escapes. The limits are those of `--message-file`. An empty argument, a second `--message`, or `--message` together with `--message-file` exits with `2`; stdin is not read for the text. Git Bash rewrites arguments that start with `/` to Windows paths, and Windows PowerShell 5.1 drops double quotes inside arguments, so use `--message-file -` for such text. See [Use in CI](../docs/CLI_GUIDE.md#use-in-ci).
+
 Supported `--expires` lifetimes: `15m` (`15`), `1h` (`60`), `1d` (`1440`), `7d` (`10080`, default).
 
 The summary on stdout ends with a `Secret ID:` line; with `--json`, the same value is in the `id` field. If both stdout and stderr are terminals, `send` also shows on stderr what to give to the recipient and the command that the recipient runs. This is never shown to scripts.
@@ -75,7 +77,7 @@ The summary on stdout ends with a `Secret ID:` line; with `--json`, the same val
 ```
 
 - Works only with the closed-source server (`secrex.scaletag.top`), which limits [how many emails an account can send](../docs/CLI_GUIDE.md#send-by-email). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including opening an attachment, work with both servers.
-- Accepts one plain address and requires a saved API token for the host. Both are checked before anything is created.
+- Accepts one plain address and requires an API token for the host. Both are checked before anything is created.
 - The share URL and secret password are encrypted locally into `secrex-share.tar.gz.enc` (max 8 KiB). The server receives only that file and the recipient address, never the attachment password.
 - The attachment password is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
 - With `--json`, the output also has `email` (`sent`, `failed`, or `unconfirmed`) and, unless `email` is `failed`, `attachmentPassword`.
@@ -164,10 +166,11 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 ```
 
 - **Getting a token**: [register](../README.md#register) on the closed-source server.
-- **Guest by default**: without a saved token, `send` creates secrets as a guest.
+- **Guest by default**: without a token, `send` creates secrets as a guest.
 - **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send` (including `--email-to`) targets exactly that host. `receive`, `end`, and `revoke` never send a token.
-- **No fallback**: a rejected token (HTTP `401`) exits with `4`, and an unreadable or corrupted token file exits with `6`. Neither is retried as a guest.
-- **Input**: the token is read only from the hidden prompt or stdin. If echo cannot be turned off, the prompt is refused. The CLI never asks for an account password.
+- **`SECREX_TOKEN`**: `send` uses this environment variable before a saved token. Empty means not set; whitespace around the token is ignored. It belongs to `secrex.scaletag.top`, or to the host in `SECREX_TOKEN_HOST` (same format as `--host`). For any other target it is not used, a note on stderr says so, and the saved token or guest applies. `SECREX_TOKEN_HOST` alone has no effect. The variable is removed from the environment of child processes. `token status` does not report it.
+- **No fallback**: a rejected token (HTTP `401`) exits with `4`, a malformed `SECREX_TOKEN` or `SECREX_TOKEN_HOST` with `2`, and an unreadable or corrupted token file with `6`. None of them is retried with another token or as a guest.
+- **Input**: `token set` reads the token only from the hidden prompt or stdin. If echo cannot be turned off, the prompt is refused. The CLI never asks for an account password.
 - **Storage**: `secrex/tokens/` in the user configuration directory (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows), directory `0700`, files `0600`, written atomically, symlinks rejected. On Windows, access is controlled by the permissions of your user profile.
 - **`status` and `delete` are local**: neither contacts the server, and `delete` does not revoke the token there.
 

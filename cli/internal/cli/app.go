@@ -18,7 +18,6 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
-	"github.com/ChrisXHLeung/secrex/cli/internal/tokenstore"
 	"github.com/ChrisXHLeung/secrex/cli/internal/transport"
 )
 
@@ -91,6 +90,9 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
+	// Only send uses the token, but no command may pass it on to a child process.
+	envToken := takeTokenEnv()
+
 	cmd := args[0]
 	rest := args[1:]
 
@@ -101,7 +103,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	case "help":
 		return a.runHelp(rest)
 	case "send":
-		return a.handleResult(a.runSend(ctx, rest))
+		return a.handleResult(a.runSend(ctx, rest, envToken))
 	case "receive":
 		return a.handleResult(a.runReceive(ctx, rest))
 	case "end":
@@ -169,6 +171,10 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 		}
 	}
 	if fs.NArg() > 0 {
+		// Never echo the arguments: they may be a part of the secret.
+		if subcmd == "send" {
+			return &Error{Code: ExitUsage, Message: "send does not accept positional arguments; put the text for --message in quotes"}
+		}
 		return &Error{
 			Code:    ExitUsage,
 			Message: fmt.Sprintf("%s does not accept positional arguments; pass sensitive values via --*-file or stdin", subcmd),
@@ -219,9 +225,11 @@ func formatExpiryISO(unixMs int64) string {
 	return time.UnixMilli(unixMs).UTC().Format(time.RFC3339)
 }
 
-func (a *App) runSend(ctx context.Context, args []string) error {
+func (a *App) runSend(ctx context.Context, args []string, envToken string) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
+	var messages stringListFlag
+	fs.Var(&messages, "message", "")
 	messageFile := fs.String("message-file", "", "")
 	titleFile := fs.String("title-file", "", "")
 	expiresFlag := fs.String("expires", "7d", "")
@@ -250,9 +258,21 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	if err != nil {
 		return &Error{Code: ExitUsage, Message: err.Error(), Err: err}
 	}
+	if len(messages) > 0 {
+		switch {
+		case len(messages) > 1:
+			return &Error{Code: ExitUsage, Message: "--message can be given only once"}
+		case *messageFile != "":
+			return &Error{Code: ExitUsage, Message: "--message and --message-file cannot be used together"}
+		case messages[0] == "":
+			return &Error{Code: ExitUsage, Message: "the text given with --message is empty; no secret was created"}
+		case len(messages[0]) > crypto.MaxTextBytes:
+			return &Error{Code: ExitUsage, Message: "secret text exceeds maximum allowed size (12,000 bytes)"}
+		}
+	}
 	// Without any content, a user at a terminal can type the text.
 	var typedInput *os.File
-	if *messageFile == "" && len(attachFiles) == 0 {
+	if len(messages) == 0 && *messageFile == "" && len(attachFiles) == 0 {
 		if *titleFile != "-" {
 			typedInput = a.interactiveInput()
 		}
@@ -275,11 +295,11 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	}
 
 	// Resolve the token before reading any input. A broken token file must not fall back to guest.
-	apiToken, err := tokenstore.Load(origin)
+	token, err := a.resolveToken(origin, envToken)
 	if err != nil {
-		return tokenFileError(origin, "read", err)
+		return err
 	}
-	if emailTo != "" && apiToken == "" {
+	if emailTo != "" && token.value == "" {
 		return &Error{
 			Code:    ExitUsage,
 			Message: fmt.Sprintf("--email-to requires an API token, but none is saved for %s; run 'secrex token set%s' first", hostOf(origin), hostArg(origin)),
@@ -287,7 +307,10 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	}
 
 	var textBytes []byte
-	if *messageFile != "" {
+	if len(messages) > 0 {
+		textBytes = []byte(messages[0])
+		defer crypto.Wipe(textBytes)
+	} else if *messageFile != "" {
 		textBytes, err = filesafe.ReadLimitedInput(*messageFile, a.stdin(), crypto.MaxTextBytes)
 		if err != nil {
 			if errors.Is(err, filesafe.ErrInputTooLarge) {
@@ -366,18 +389,15 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 		Text:             string(textBytes),
 		Files:            bundleFiles,
 		ExpiresInMinutes: lifetime,
-		APIToken:         apiToken,
+		APIToken:         token.value,
 	})
 	if err != nil {
 		var serverErr *client.ServerError
-		if apiToken != "" && errors.As(err, &serverErr) && serverErr.StatusCode == 401 {
+		if token.value != "" && errors.As(err, &serverErr) && serverErr.StatusCode == 401 {
 			return &Error{
-				Code: ExitServer,
-				Message: fmt.Sprintf(
-					"server error (HTTP 401): the saved API token is invalid or has been revoked, so no secret was created; save a valid token with 'secrex token set%s', or send as a guest after 'secrex token delete%s'",
-					hostArg(origin), hostArg(origin),
-				),
-				Err: err,
+				Code:    ExitServer,
+				Message: fmt.Sprintf("server error (HTTP 401): %s is invalid or has been revoked, so no secret was created; %s", token.name, token.fix),
+				Err:     err,
 			}
 		}
 		return err
@@ -413,7 +433,7 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 		}
 		var outcome emailOutcome
 		if emailTo != "" {
-			outcome = a.emailShare(ctx, res, emailTo, apiToken, saveErr)
+			outcome = a.emailShare(ctx, res, emailTo, token, saveErr)
 			outObj.Email = &outcome.status
 			if outcome.status != client.EmailFailed {
 				outObj.AttachmentPassword = &outcome.attachmentPassword
@@ -461,7 +481,7 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 		return nil
 	}
 	// The secret's details are already shown, so nothing that happens to the email can lose them.
-	outcome := a.emailShare(ctx, res, emailTo, apiToken, saveErr)
+	outcome := a.emailShare(ctx, res, emailTo, token, saveErr)
 	a.printEmailOutcome(emailTo, outcome)
 	a.printHandover(res, saved, *passwordOut, outcome.status)
 	return outcome.err
@@ -881,8 +901,9 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  help     Show help for a command\n\n")
 	b.WriteString("Security model:\n")
 	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
-	b.WriteString("  - Plaintext, passwords, tokens, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
-	b.WriteString("  - A saved API token is sent only by 'send', and only to the host it was saved for.\n")
+	b.WriteString("  - Passwords, tokens, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
+	b.WriteString("  - Only the text to send can be an argument (send --message). Arguments stay in the shell history, and other processes may see them.\n")
+	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', and only to the host it belongs to.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
 	b.WriteString("Exit codes:\n")
 	b.WriteString(fmt.Sprintf("  %d  Success\n", ExitOK))
@@ -902,13 +923,20 @@ func (a *App) printSendHelp(w io.Writer) {
 Encrypts text and/or up to 3 files (max 1 MiB each) locally with AES-256-GCM
 and uploads only ciphertext to Secrex_server.
 
-Without --message-file and --attach, you can type or paste the text in the terminal. Press
-Ctrl+D twice to send it, anywhere in a line and without Enter, or Ctrl+C to cancel. For a text
-with very long lines, use --message-file instead.
+Without --message, --message-file, and --attach, you can type or paste the text in the
+terminal. Press Ctrl+D twice to send it, anywhere in a line and without Enter, or Ctrl+C to
+cancel. For a text with very long lines, use --message-file instead.
 
 If an API token is saved for the host (see 'secrex token --help'), it is sent with the
 request. Otherwise the secret is sent as a guest. A rejected token is an error; the
 command never retries as a guest.
+
+For CI, set the environment variable SECREX_TOKEN instead of saving a token. It is used before
+a saved one and belongs to secrex.scaletag.top. For another host, also set SECREX_TOKEN_HOST to
+that host. SECREX_TOKEN is never sent to a different host.
+
+Text given with --message stays in the shell history, and other processes on this computer may
+see it. For sensitive text, use --message-file -, or in CI a variable filled from a CI secret.
 
 With --email-to, the attachment password is shown only to you. Give it to the recipient by
 phone or chat, never by email. If the secret is created but its email is not sent or cannot
@@ -916,6 +944,7 @@ be confirmed, the details are still shown and the command exits with code 7.
 
 Flags:
   --host <host>           Secrex HTTPS host (default: secrex.scaletag.top)
+  --message <text>        Send this text as it is, in quotes (max 12,000 bytes)
   --message-file <path|-> Read UTF-8 secret text from file or '-' for stdin (max 12,000 bytes)
   --title-file <path|->   Read optional UTF-8 secret title from file or '-' for stdin (max 120 chars / 480 bytes)
   --attach <path>         Attach a local file (repeatable, up to 3 files, max 1 MiB each)
@@ -924,7 +953,7 @@ Flags:
   --password-out <file>   Save share password to a new 0600 file (omitted from stdout)
   --revoke-out <file>     Save private revoke JSON record to a new 0600 file (omitted from stdout)
   --email-to <address>    Email an encrypted attachment with the URL and password to one recipient
-                          (requires a saved API token; see below)
+                          (requires an API token; see above)
   --json                  Write machine-readable JSON summary to stdout
   -h, --help              Show this help
 `)

@@ -84,6 +84,8 @@ sequenceDiagram
 - **发件人**：自己创建的文件，例如 `note.txt`。Secrex 不会删除它们。输入的文字，以及屏幕上的密码和撤回码，在关闭终端之前都看得到。
 - **收件人**：显示出来的文字，在关闭终端之前都看得到。还有邮件附件、自己创建的文件（例如 `pass.txt`）、用 `--out` 保存的文件，以及 `secrex-` 开头的文件夹。不需要时请自行删除。
 
+发件人用 `--message` 写在命令里的文字会留在终端的历史记录里，命令运行时，同一台电脑上的其他程序也可能看到。敏感内容请让 Secrex 来询问，或使用 `--message-file -`。
+
 收件人输入的 ID 会留在终端的历史记录里，但没有密码，只凭 ID 打不开密信。Secrex 不接受把带密码的链接写在命令里，输入密码时也不会显示。
 
 ## 你的 API token
@@ -99,5 +101,7 @@ API token 只有闭源 Server（`secrex.scaletag.top`）才有。
 | Linux 和 WSL | `~/.config/secrex/tokens`；如果设置了 `$XDG_CONFIG_HOME`，则是 `$XDG_CONFIG_HOME/secrex/tokens` |
 
 在 macOS 和 Linux 上，只有你的用户能打开这个文件。在 Windows 上，由你的用户文件夹的权限控制。
+
+在 CI 里，`secrex send` 可以改从环境变量 `SECREX_TOKEN` 读取 token，不会保存它。见[在 CI 里使用](CLI_GUIDE.zh-CN.md#在-ci-里使用)。
 
 拿到 token 的人可以用你的账户发送密信和邮件，但只凭 token 不能读取密信，也不能登录你的账户。如果 token 可能泄露，请登录 <https://secrex.scaletag.top>，打开 **API token** 页面，点**吊销**。`secrex token delete` 只会从你的电脑上删除它。

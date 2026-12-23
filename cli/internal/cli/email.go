@@ -101,7 +101,7 @@ type emailOutcome struct {
 // emailShare encrypts the share link and password into an attachment and asks the server to email it.
 // The attachment password stays in memory; only the caller shows it. If an output file could not be
 // saved (saveErr), nothing is emailed.
-func (a *App) emailShare(ctx context.Context, res client.SendResult, to, apiToken string, saveErr error) emailOutcome {
+func (a *App) emailShare(ctx context.Context, res client.SendResult, to string, token sendToken, saveErr error) emailOutcome {
 	if saveErr != nil {
 		return failedEmail(client.EmailFailed, "", saveErr)
 	}
@@ -118,7 +118,8 @@ func (a *App) emailShare(ctx context.Context, res client.SendResult, to, apiToke
 		ID:         res.ID,
 		To:         to,
 		Attachment: sealed,
-		APIToken:   apiToken,
+		APIToken:   token.value,
+		TokenName:  token.name,
 	})
 	if status == client.EmailSent {
 		return emailOutcome{status: status, attachmentPassword: password}

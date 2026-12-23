@@ -84,6 +84,8 @@ The sender should therefore keep the original information somewhere safe, such a
 - **Sender**: files you created yourself, such as `note.txt`. Secrex does not delete them. Text that you type, and the output with the password and revoke code, stay visible until you close the terminal.
 - **Recipient**: the shown text, until you close the terminal. Also the email attachment, files you created yourself, such as `pass.txt`, anything saved with `--out`, and the `secrex-` folder. Delete them when you no longer need them.
 
+Text that the sender gives with `--message` stays in the history of the terminal, and other programs on the same computer may see it while the command runs. For sensitive text, let Secrex ask for it or use `--message-file -`.
+
 The ID that the recipient types stays in the history of the terminal. It does not open the secret without the password. Secrex refuses a link that contains the password as an argument, and it hides passwords while you type them.
 
 ## Your API token
@@ -99,5 +101,7 @@ API tokens exist only on the closed-source server (`secrex.scaletag.top`).
 | Linux and WSL | `~/.config/secrex/tokens`, or `$XDG_CONFIG_HOME/secrex/tokens` if that variable is set |
 
 On macOS and Linux, only your user can open the file. On Windows, the permissions of your user folder apply.
+
+In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. See [Use in CI](CLI_GUIDE.md#use-in-ci).
 
 Someone who gets the token can send secrets and emails in your account's name. The token alone does not let them read a secret or sign in to your account. If it may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer.

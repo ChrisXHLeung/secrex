@@ -55,6 +55,24 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 
 **Give the other person the `Secret ID` and the `Password` in two different ways**, for example the ID by email and the password by chat. Below these lines, Secrex also shows the command that they run.
 
+### Use in CI
+
+These GitHub Actions steps, for an `ubuntu-latest` runner, email a secret. Add `SECREX_TOKEN`, an [API token](#register) of the closed-source server, and `MESSAGE`, the text, to the secrets of your GitHub repository first.
+
+```yaml
+- name: Install Secrex
+  run: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
+- name: Send the secret
+  env:
+    SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
+    MESSAGE: ${{ secrets.MESSAGE }}
+  run: |
+    umask 077
+    secrex send --message "$MESSAGE" --email-to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
+```
+
+**The recipient also needs the attachment password.** It is in `secrex.json`, together with the link, the password, and the revoke code. Give it to the recipient in a safe way before the job ends, and never print the file to the log. [More about CI](docs/CLI_GUIDE.md#use-in-ci)
+
 ## Open
 
 The recipient installs Secrex and runs:

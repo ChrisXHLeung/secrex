@@ -107,11 +107,12 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 
 | 选项 | 作用 |
 | --- | --- |
+| `--message '文字'` | 发送这段文字，不再询问。见[把文字写在命令里](#把文字写在命令里)。 |
 | `--message-file note.txt` | 发送这个文件里的文字，不再询问。编码必须是 UTF-8，最多 12,000 字节。 |
 | `--attach report.pdf` | 发送一个文件。可以重复写，最多 3 个，每个不超过 1 MiB。 |
 | `--title-file title.txt` | 加上标题，标题从文件读取。最多 120 个字符，且不超过 480 字节。 |
 | `--expires 1h` | 密信等待打开的时间：`15m`（15 分钟）、`1h`（1 小时）、`1d`（1 天）或 `7d`（7 天，默认）。 |
-| `--email-to name@example.com` | 把链接和密码放进加密附件，发到一个邮箱地址。只能用闭源 Server，并且需要已保存的 API token。 |
+| `--email-to name@example.com` | 把链接和密码放进加密附件，发到一个邮箱地址。只能用闭源 Server，并且需要 API token。 |
 | `--url-out link.txt` | 把分享链接存进新文件，不在屏幕上显示。 |
 | `--password-out pass.txt` | 把密码存进新文件，不在屏幕上显示。 |
 | `--revoke-out revoke.json` | 把撤回码存进新文件，不在屏幕上显示。这个文件可以直接用于 `secrex revoke --revoke-file`。 |
@@ -121,6 +122,43 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 `--url-out`、`--password-out` 和 `--revoke-out` 指定的文件不能已经存在。如果其中一个文件写入失败，命令会报错停止，但密信已经创建。没有用 `--email-to` 时，还没存下来的信息就找不回来了，请重新发送。
 
 使用 `--json` 时，输出包含 `url`、`id`、`expiresAt`（从 1970 年起的毫秒数）、`revocable`、`password` 和 `revokeCode`。已经存进文件的密码或撤回码不会出现在输出里。同时使用 `--email-to` 时，还有 `email`（`sent`、`failed` 或 `unconfirmed`）；只要邮件不是发送失败，还会有 `attachmentPassword`。
+
+### 把文字写在命令里
+
+```sh
+secrex send --message 'Guest Wi-Fi password: example-only-1234'
+```
+
+文字要加引号。Secrex 收到什么就发送什么，`\n` 仍是反斜杠和 `n` 两个字符。空内容会报错，`--message` 也不能和 `--message-file` 同时用。
+
+**这段文字会留在终端的历史记录里，命令运行时，同一台电脑上的其他程序也可能看到它。** 敏感内容请让 Secrex 来询问，或者通过 stdin 传入：
+
+```sh
+some-command | secrex send --message-file -
+```
+
+文字在到达 Secrex 之前，还可能被终端改掉。Git Bash 会把以 `/` 开头的参数改写成 Windows 路径，Windows PowerShell 5.1 会去掉参数里的双引号。用 `--message-file -` 可以避免参数被改写。
+
+密码、token 和撤回码始终不能写在命令里。
+
+## 在 CI 里使用
+
+[README 里的例子](../README.zh-CN.md#在-ci-里使用)在 GitHub Actions 里安装 Secrex，并用邮件发送一封密信。下面说明其中的做法，其他 CI 系统也适用：
+
+- **文字**：从 CI 系统的 secret 经环境变量传入，写成 `"$MESSAGE"`，引号不能省。不要在 `run` 里直接写 `${{ secrets.MESSAGE }}`：GitHub 会把文字原样放进脚本，其中的一部分可能被 shell 当成命令执行。
+- **Token**：`secrex send` 优先使用环境变量 `SECREX_TOKEN`，其次才用[已保存的 token](#api-token)。空的变量当作没有设置，token 前后的空格和换行会被忽略。格式不对会报错，不会改用已保存的 token，也不会以访客身份发送。其他命令不使用这个变量，`secrex token status` 也只显示已保存的 token。
+- **服务器**：`SECREX_TOKEN` 默认属于 `secrex.scaletag.top`。如果你的 token 属于其他服务器，请把 `SECREX_TOKEN_HOST` 设为那台服务器，写法和 `--host` 相同。发送到别的服务器时，不会使用这个 token，Secrex 会显示一句提示，然后使用为目标服务器保存的 token，没有就以访客身份发送。
+- **找到命令**：GitHub 的 Ubuntu runner 已经把 `~/.local/bin` 放在 `PATH` 里，所以安装后马上就能用 `secrex`，在同一个 step 里也可以。如果其他 runner 找不到它，在安装的 step 里加上这一行，从下一个 step 开始生效：
+
+  ```sh
+  echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+  ```
+
+**日志里会有什么。** 如果不用 `--json` 并存进文件，密码、撤回码和附件密码都会出现在日志里。例子把它们存进文件，因为有 `umask 077`，只有 runner 的用户能读。报错仍会出现在日志里，但不含这些值，只有一个例外：用了 `--email-to`，而文件写不进去（例如磁盘已满）时，Secrex 会把结果写到日志，以免丢失。遇到这种情况，请[撤回密信](#撤回密信)。
+
+**邮件发送失败时**，这个 step 会以退出码 `7` 失败，但密信已经创建，文件里有链接、密码和撤回码。如果文件里的 `email` 是 `unconfirmed`，请先问收件人有没有收到，再决定是否重发。
+
+**附件密码**是文件里的 `attachmentPassword`，没有它，收件人打不开附件。在 GitHub 提供的 runner 上，job 结束后这个文件就没有了，所以要在那之前用安全的方式把密码交给收件人，不要用邮件。不要把它打印出来，也不要把这个文件作为 artifact 上传。
 
 ## 发送文件
 
@@ -153,13 +191,13 @@ Secrex created the folder /home/sam/secrex-1234567890 for you. Delete it when yo
 
 **只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 开源 Server 不能发邮件。
 
-直接输入文字、`--message-file` 和 `--attach` 都可以配合 `--email-to` 使用：
+直接输入文字、`--message`、`--message-file` 和 `--attach` 都可以配合 `--email-to` 使用：
 
 ```sh
 secrex send --email-to sam@example.com --attach report.pdf
 ```
 
-- 要先[注册](../README.zh-CN.md#注册)：需要闭源 Server 的账户和已保存的 API token。
+- 要先[注册](../README.zh-CN.md#注册)：需要闭源 Server 的账户和 API token。
 - 收件人会收到主题为 `You received an encrypted Secrex share` 的邮件，附件是 `secrex-share.tar.gz.enc`。邮件里会显示你的账户邮箱。
 - 附件密码只显示一次。请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。
 - 邮件里没有撤回码，请自己留好。
@@ -307,6 +345,7 @@ secrex token delete   # 删除 token，恢复访客发送
 ```
 
 - token 只会发往保存时对应的服务器，而且只在发送时使用。
+- 在 CI 里请改用环境变量 `SECREX_TOKEN`，见[在 CI 里使用](#在-ci-里使用)。
 - token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。
 - 在终端里使用 Secrex 不需要你的账户密码，请不要在终端里输入。
 

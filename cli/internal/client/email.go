@@ -31,6 +31,8 @@ type EmailInput struct {
 	To         string
 	Attachment []byte
 	APIToken   string
+	// TokenName is what error messages call APIToken.
+	TokenName string
 }
 
 // Email asks the server to send the encrypted attachment. err explains any status but EmailSent.
@@ -89,7 +91,7 @@ func classifyEmailResponse(resp transport.Response) (EmailStatus, error) {
 	case resp.StatusCode == 400:
 		return fail(EmailFailed, "the server rejected the email address or attachment")
 	case resp.StatusCode == 401:
-		return fail(EmailFailed, "the saved API token is invalid or has been revoked")
+		return fail(EmailFailed, in.TokenName+" is invalid or has been revoked")
 	case resp.StatusCode == 404 && code == "Endpoint not found.":
 		// The open-source server has no email endpoint and answers unknown paths with this text.
 		return fail(EmailFailed, "this server does not support sending email")

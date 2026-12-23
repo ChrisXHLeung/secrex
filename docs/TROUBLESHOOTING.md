@@ -27,10 +27,15 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | `cannot set up the terminal for typing` | Save the text in a file and send it with `--message-file`. Nothing was sent. |
 | `The character at the cursor could not be read` | Nothing was sent yet. An older Windows console lost the character that the cursor was on, for example an emoji. Check the line that is shown again. To correct it, press Ctrl+C and start again. |
 | `one of the lines is too long to type or paste` | Save the text in a file and send it with `--message-file`. Nothing was sent. |
-| `provide --message-file <path\|-> and/or at least one --attach <path>` | Secrex can ask for the text only in a terminal, and not together with `--title-file -`. In a script, use `--message-file`. |
+| `provide --message-file <path\|-> and/or at least one --attach <path>` | Secrex can ask for the text only in a terminal, and not together with `--title-file -`. In a script, use `--message` or `--message-file`. |
 | `each attached file must be 1 MiB or smaller` | Send a smaller file. Secrex cannot split files. |
 | `failed to read message file` or `failed to read attachment file` | Check the file name, and that you are in the folder that contains the file. |
 | `the saved API token is invalid or has been revoked` | Nothing was sent. Run `secrex token set` with a valid token, or `secrex token delete` to send as a guest. |
+| `the API token in SECREX_TOKEN is invalid or has been revoked` | Nothing was sent. Set `SECREX_TOKEN` to a valid token. |
+| `invalid API token format in SECREX_TOKEN` | Nothing was sent. Copy the whole token into the variable; it starts with `sxt_`. |
+| `SECREX_TOKEN was not used` | The variable belongs to another server than the one you send to. See [Use in CI](CLI_GUIDE.md#use-in-ci). |
+| `the text given with --message is empty` | Nothing was sent. In CI, check that the variable with the text is set. |
+| `send does not accept positional arguments` | Nothing was sent. Put the text after `--message` in quotes. |
 | `the token file is corrupted` | Run `secrex token set` again, or `secrex token delete` to send as a guest. |
 | `Too many secrets are being created. Try again shortly.` | Wait a minute and send again. |
 | `Secrex is currently at capacity.` | The server is full for now. Try again later. |
@@ -41,7 +46,7 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In all the
 
 | What you see | What to do |
 | --- | --- |
-| `--email-to requires an API token` | Nothing was sent. Save a token with `secrex token set` first. |
+| `--email-to requires an API token` | Nothing was sent. Save a token with `secrex token set` first. In CI, check that `SECREX_TOKEN` is set and not empty. |
 | `this server does not support sending email` | You are using an open-source server, which cannot send email. Give the link and password to the recipient yourself, in two different ways. |
 | `the email was not sent` | Give the link and password to the recipient yourself, in two different ways. |
 | `the email limit has been reached` | The email was not sent. An account can send 10 emails in 24 hours. Give the link and password to the recipient yourself. |

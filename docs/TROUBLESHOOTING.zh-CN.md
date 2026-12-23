@@ -27,10 +27,15 @@
 | `cannot set up the terminal for typing` | 把文字存成文件，再用 `--message-file` 发送。密信没有发出。 |
 | `The character at the cursor could not be read` | 还没有发送。较旧的 Windows 控制台丢失了光标所在的那个字符，例如表情符号。请检查重新显示的这一行，要改正就按 Ctrl+C 重新开始。 |
 | `one of the lines is too long to type or paste` | 把文字存成文件，再用 `--message-file` 发送。密信没有发出。 |
-| `provide --message-file <path\|-> and/or at least one --attach <path>` | 只有在终端里，并且没有用 `--title-file -` 时，Secrex 才能询问文字。在脚本里请用 `--message-file`。 |
+| `provide --message-file <path\|-> and/or at least one --attach <path>` | 只有在终端里，并且没有用 `--title-file -` 时，Secrex 才能询问文字。在脚本里请用 `--message` 或 `--message-file`。 |
 | `each attached file must be 1 MiB or smaller` | 换一个小一些的文件。Secrex 不能拆分文件。 |
 | `failed to read message file` 或 `failed to read attachment file` | 检查文件名是否正确，以及当前是否在文件所在的文件夹里。 |
 | `the saved API token is invalid or has been revoked` | 密信没有发出。运行 `secrex token set` 保存有效的 token，或运行 `secrex token delete` 改用访客身份发送。 |
+| `the API token in SECREX_TOKEN is invalid or has been revoked` | 密信没有发出。请把 `SECREX_TOKEN` 设为有效的 token。 |
+| `invalid API token format in SECREX_TOKEN` | 密信没有发出。请把完整的 token 复制到变量里，它以 `sxt_` 开头。 |
+| `SECREX_TOKEN was not used` | 这个变量里的 token 不属于你要发送到的服务器。见[在 CI 里使用](CLI_GUIDE.zh-CN.md#在-ci-里使用)。 |
+| `the text given with --message is empty` | 密信没有发出。在 CI 里，请检查存放文字的变量有没有设置。 |
+| `send does not accept positional arguments` | 密信没有发出。`--message` 后面的文字要加引号。 |
 | `the token file is corrupted` | 重新运行 `secrex token set`，或运行 `secrex token delete` 改用访客身份发送。 |
 | `Too many secrets are being created. Try again shortly.` | 等一分钟再发送。 |
 | `Secrex is currently at capacity.` | 服务器暂时已满，请稍后再试。 |
@@ -41,7 +46,7 @@
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
-| `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。 |
+| `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。在 CI 里，请检查 `SECREX_TOKEN` 有没有设置，是不是空的。 |
 | `this server does not support sending email` | 你用的是开源 Server，它不能发邮件。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email limit has been reached` | 邮件没有发出。每个账户 24 小时内最多发 10 封。请自己把链接和密码告诉收件人。 |
