@@ -136,6 +136,12 @@ func runStty(in *os.File, args ...string) (string, error) {
 	return stdout.String(), err
 }
 
+// eraseWholeCharacters makes Backspace delete a whole UTF-8 character. Without iutf8, it deletes a single byte, and
+// the rest of the character stays in the input. Not every stty knows the setting, and typing works without it.
+func eraseWholeCharacters(in *os.File) {
+	_, _ = runStty(in, "iutf8")
+}
+
 // disableEchoStty turns echo off with the system stty, which also understands Git Bash terminals,
 // and checks that the change took effect.
 func disableEchoStty(in *os.File) (func(), error) {
@@ -155,6 +161,7 @@ func disableEchoStty(in *os.File) (func(), error) {
 			return r == ' ' || r == ';' || r == '\t' || r == '\r' || r == '\n'
 		}) {
 			if word == "-echo" {
+				eraseWholeCharacters(in)
 				return restore, nil
 			}
 		}

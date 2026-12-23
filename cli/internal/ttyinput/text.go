@@ -231,6 +231,7 @@ func openSttyText(in *os.File, out io.Writer, endKeys bool) (*textTerminal, erro
 		}
 		// Not every stty knows these, and typing works without them.
 		_, _ = runStty(in, "eol2", "undef")
+		eraseWholeCharacters(in)
 		// macOS shows ^D with echoctl. Linux never shows it, and keeps the setting of the user: without echoctl,
 		// arrow keys and pasted control characters would act on the screen, although they are part of the text.
 		if endKeys || runtime.GOOS == "darwin" {
