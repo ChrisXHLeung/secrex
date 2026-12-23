@@ -58,12 +58,14 @@ Secrex is ready. Run: secrex --help
 secrex send
 ```
 
-输入或粘贴文字，按两次 Ctrl+D 发送。不用先按回车，光标在这一行的什么位置都可以。随时可以按 Ctrl+C 取消，取消后不会创建密信。
+输入或粘贴文字，按两次 Ctrl+D 发送。不用先按回车。随时可以按 Ctrl+C 取消，取消后不会创建密信。
 
 按第一次 Ctrl+D 后，Secrex 显示 `Press Ctrl+D again to send.`，并把当前这一行再显示一遍。这时还没有发送：
 
 - 再按一次 Ctrl+D 就发送，没有时间限制。
 - 也可以接着输入。新的文字接在同一行后面，不会多出换行。之后要发送，重新按两次 Ctrl+D。
+
+在 Windows 上，方向键不能在这一行里移动光标，要修改只能用退格键。
 
 在 macOS、Linux、WSL 里，以及 Git Bash 的多数情况下，这一行在第一次 Ctrl+D 之前输入的部分不能再用退格键修改。如果有错，请按 Ctrl+C 重新开始。有些终端按 Ctrl+D 时会显示 `^D`，它不是内容的一部分。按住 Ctrl+D 不放，也算按了两次。
 

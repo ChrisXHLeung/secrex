@@ -17,7 +17,6 @@ const passwordTries = 3
 var textMessages = ttyinput.TextMessages{
 	Prompt: "Type or paste the text, then press Ctrl+D twice to send it or Ctrl+C to cancel.\n",
 	Again:  "Press Ctrl+D again to send.\n",
-	Lost:   "The character at the cursor could not be read. Check the line below, then press Ctrl+D twice to send.\n",
 }
 
 // passwordPrompt describes one hidden prompt and its messages.

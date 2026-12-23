@@ -1,11 +1,11 @@
 """Run a command in a real terminal (Unix pty or Windows ConPTY) and type into it.
 
 Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, steps: [{text|file, after, send|close}], redirect}.
-Each step waits for text on the screen (below the text `after`, if given) or for a file to exist, then types
-`send`, or closes the terminal (Unix only). `redirect` maps stdout or stderr to a file, like > and 2> in a shell.
+Each step waits for text on the screen (below the text `after`, if given) or for a file to exist (and to contain
+the text, if given), then types `send`, or closes the terminal (Unix only). `redirect` maps stdout or stderr to a file, like > and 2> in a shell.
 The result file receives {exit_code, echo_before, echo_after, settings_restored, left_over, screen}. left_over is
-the input that the command did not take, which a shell would run. Nothing is printed, because the screen may
-contain a leaked token; the caller checks it.
+the input that the command did not take, which a shell would run. On Windows, rows is what the screen shows at
+the end. Nothing is printed, because the screen may contain a leaked token; the caller checks it.
 """
 import codecs
 import json
@@ -22,22 +22,47 @@ WINDOWS = sys.platform == 'win32'
 CONTROL = 'echo-control'
 
 
+def console():
+    """Returns ctypes, wintypes, kernel32, and the handles for input and for the screen."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.GetStdHandle.restype = wintypes.HANDLE
+    kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.ReadConsoleOutputCharacterW.argtypes = [
+        wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes._COORD, ctypes.POINTER(wintypes.DWORD)]
+    return ctypes, wintypes, kernel32, kernel32.GetStdHandle(-10), kernel32.GetStdHandle(-11)
+
+
 def settings():
     """Returns all settings of the terminal in a form that can be compared, and whether echo is on."""
     if WINDOWS:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel32.GetStdHandle.restype = wintypes.HANDLE
-        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-        mode = wintypes.DWORD()
-        if not kernel32.GetConsoleMode(kernel32.GetStdHandle(-10), ctypes.byref(mode)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return mode.value, bool(mode.value & 4)
+        ctypes, wintypes, kernel32, *handles = console()
+        modes = []
+        for handle in handles:
+            mode = wintypes.DWORD()
+            if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            modes.append(mode.value)
+        return modes, bool(modes[0] & 4)
     import termios
     state = termios.tcgetattr(0)
     state[3] &= ~getattr(termios, 'PENDIN', 0)  # set by the system itself while it reads waiting input again
     return state, bool(state[3] & termios.ECHO)
+
+
+def screen_rows():
+    ctypes, wintypes, kernel32, _, screen = console()
+    size = os.get_terminal_size(1)
+    rows = []
+    for y in range(size.lines):
+        row = ctypes.create_unicode_buffer(size.columns + 1)
+        count = wintypes.DWORD()
+        if not kernel32.ReadConsoleOutputCharacterW(screen, row, size.columns, wintypes._COORD(0, y), ctypes.byref(count)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        rows.append(row[:count.value].rstrip(' \0'))
+    return rows
 
 
 def left_over():
@@ -73,8 +98,11 @@ def inner(spec):
     # A handler, unlike SIG_IGN, is not inherited by the command.
     signal.signal(signal.SIGINT, lambda *_: None)
     if WINDOWS:
-        import ctypes
-        ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+        ctypes, _, kernel32, _, screen = console()
+        kernel32.SetConsoleCtrlHandler(None, False)
+        # Escape sequences are on, as in PowerShell. A command that turns them off has to turn them on again.
+        if not kernel32.SetConsoleMode(screen, 7):
+            raise ctypes.WinError(ctypes.get_last_error())
     else:
         signal.signal(signal.SIGHUP, lambda *_: None)  # to report what the command did when the terminal closed
         # As terminal windows do, so that Backspace deletes a whole character.
@@ -90,6 +118,8 @@ def inner(spec):
         result['settings_restored'] = after == before
         time.sleep(1)  # let the terminal deliver the last output and input
         result['left_over'] = left_over()
+        if WINDOWS:
+            result['rows'] = screen_rows()
     save(spec['result'] + '.inner', result)
 
 
@@ -153,7 +183,10 @@ def outer(spec, spec_path):
 
     def reached(step):
         if 'file' in step:
-            return os.path.exists(step['file'])
+            if not os.path.exists(step['file']):
+                return False
+            with open(step['file'], 'rb') as f:
+                return step.get('text', '').encode() in f.read()
         text = screen()
         if 'after' in step:
             text = text.partition(step['after'])[2]

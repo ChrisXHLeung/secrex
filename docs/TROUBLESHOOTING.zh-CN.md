@@ -25,7 +25,6 @@
 | `secret text must be valid UTF-8` | 把文本文件重新存成 UTF-8 编码。在记事本里选**另存为**，把编码设为 UTF-8。 |
 | `secret text exceeds maximum allowed size (12,000 bytes)` | 缩短文字，或用 `--attach` 把它作为文件发送。 |
 | `cannot set up the terminal for typing` | 把文字存成文件，再用 `--message-file` 发送。密信没有发出。 |
-| `The character at the cursor could not be read` | 还没有发送。较旧的 Windows 控制台丢失了光标所在的那个字符，例如表情符号。请检查重新显示的这一行，要改正就按 Ctrl+C 重新开始。 |
 | `one of the lines is too long to type or paste` | 把文字存成文件，再用 `--message-file` 发送。密信没有发出。 |
 | `provide --message-file <path\|-> and/or at least one --attach <path>` | 只有在终端里，并且没有用 `--title-file -` 时，Secrex 才能询问文字。在脚本里请用 `--message` 或 `--message-file`。 |
 | `each attached file must be 1 MiB or smaller` | 换一个小一些的文件。Secrex 不能拆分文件。 |
