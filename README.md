@@ -2,11 +2,28 @@
 
 **[中文](README.zh-CN.md)**
 
-Send a password, a note, or a few small files that can be opened only once. Secrex is a command for the terminal, and it encrypts everything on your computer before uploading.
+Send a password, a note, or a few small files that can be opened only once. Everything is encrypted on your computer before it is uploaded, so the server cannot read it.
+
+This repository is open source ([MIT](LICENSE)) and has two parts:
+
+- **CLI** ([`cli/`](cli/)): the terminal command `secrex`, which encrypts, sends, and opens content.
+- **Server** ([`server/`](server/)): a basic relay for encrypted content that you can run yourself. It has no user registration, no web pages, and no admin interface.
+
+`secrex.scaletag.top` runs a different, **closed-source server**. Its code is not in this repository. It relays content in the same way and adds accounts, API tokens, a web page with your sent secrets, and email sending.
+
+| Feature | Open-source server (this repository) | Closed-source server (secrex.scaletag.top) |
+| --- | --- | --- |
+| Relay encrypted content: create, read once, end, cancel, delete on expiry | Yes | Yes |
+| Register an account | No | Yes |
+| API tokens | No | Yes |
+| See your sent secrets on a web page | No | Yes |
+| Email the recipient | No | Yes |
+
+**The same CLI works with both servers**, and it is fully compatible with every feature of the closed-source server. It connects to `secrex.scaletag.top` by default. To use a server you run yourself, add `--host` and its domain name to the command.
 
 ## Install
 
-The sender and the recipient both run this command. To update, run it again.
+The sender and the recipient both run this command, which installs the CLI from this repository. To update, run it again.
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
@@ -14,23 +31,12 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 
 Run it in Git Bash or WSL on Windows (x64), or in the terminal on Linux (x64) or a Mac with Apple silicon. If its last line says so, open a new terminal afterwards. [More about installing](docs/CLI_GUIDE.md#install)
 
-## Register
-
-Only the sender needs an account, and only to send by email or to see which secrets were read.
-
-1. Open <https://secrex.scaletag.top>, choose **Create account**, enter your email address, and press **Send link**.
-2. Open the link in the email and press **Set your password**. Then sign in.
-3. Open **API tokens**, enter a name, press **Create token**, and copy the token. It is shown only once.
-4. In your terminal, run this command, paste the token, and press Enter. The token stays invisible.
-
-   ```sh
-   secrex token set
-   ```
-
 ## Send
 
+You do not need an account. Run:
+
 ```sh
-secrex send --email-to sam@example.com
+secrex send
 ```
 
 Type or paste the text. Then press Enter, type a single dot on the new line, and press Enter again:
@@ -45,40 +51,81 @@ Expires at:  2030-01-01T10:00:00Z
 Password:    EXAMPLE-PASSWORD-NOT-REAL-00000000000000000
 Revoke code: EXAMPLE-ID-NOT-REAL-0A.EXAMPLE-REVOKE-CODE-NOT-REAL-00000000000000
 Secret ID:   EXAMPLE-ID-NOT-REAL-0A
-Email:       sent to sam@example.com
-Attachment password: EXAM-P1E0-N0TR-EA10-0000-0000-0000-0000
-Give the attachment password to the recipient by phone or chat. Do not send it by email.
 ```
 
-**Give Sam the attachment password by phone or chat**, never by email. Below these lines, Secrex also shows the command that Sam runs.
+**Give the other person the `Secret ID` and the `Password` in two different ways**, for example the ID by email and the password by chat. Below these lines, Secrex also shows the command that they run.
 
 ## Open
 
-Sam installs Secrex, saves the attachment from the email without unpacking it, and runs this in the same folder:
+The recipient installs Secrex and runs:
 
 ```sh
-secrex receive secrex-share.tar.gz.enc
+secrex receive EXAMPLE-ID-NOT-REAL-0A
 ```
 
-Sam enters the attachment password, which stays invisible, and sees the text:
+They enter the password, which stays invisible, and see the text:
 
 ```text
-Attachment password (input is hidden):
+Password (input is hidden):
 Guest Wi-Fi password: example-only-1234
 Decrypted secret (text: 40 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
 **This works only once**, so copy the text before closing the terminal. A mistyped password does not use it up.
 
-## Without email or an account
+## Run the open-source server yourself
 
-Run `secrex send` and type the text in the same way. Then give the other person the `Secret ID` and the `Password` in two different ways, for example the ID by email and the password by chat. They run this command and enter the password:
+You need a Linux server with Docker and a domain name. Follow [Self-Host Secrex](docs/SELF_HOSTING.md). Then the sender and the recipient both add `--host` to their commands:
 
 ```sh
-secrex receive EXAMPLE-ID-NOT-REAL-0A
+secrex send --host secrex.example.com
+secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-With [your own server](docs/SELF_HOSTING.md), add `--host secrex.example.com` to both commands. The open-source server has no accounts, API tokens, or email.
+## Only on the closed-source server (secrex.scaletag.top)
+
+The open-source server has none of the features in this section. Only the sender needs an account, never the recipient.
+
+### Register
+
+Register only if you want Secrex to send the email, or want to see which secrets were read.
+
+1. Open <https://secrex.scaletag.top>, choose **Create account**, enter your email address, and press **Send link**.
+2. Open the link in the email and press **Set your password**. Then sign in.
+3. Open **API tokens**, enter a name, press **Create token**, and copy the token. It is shown only once.
+4. In your terminal, run this command, paste the token, and press Enter. The token stays invisible.
+
+   ```sh
+   secrex token set
+   ```
+
+### Email the recipient
+
+After saving the token, run this command and type the text in the same way:
+
+```sh
+secrex send --email-to sam@example.com
+```
+
+The output then has these extra lines:
+
+```text
+Email:       sent to sam@example.com
+Attachment password: EXAM-P1E0-N0TR-EA10-0000-0000-0000-0000
+Give the attachment password to the recipient by phone or chat. Do not send it by email.
+```
+
+**Give Sam the attachment password by phone or chat**, never by email.
+
+Sam saves the attachment from the email without unpacking it, runs this in the same folder, and enters the attachment password:
+
+```sh
+secrex receive secrex-share.tar.gz.enc
+```
+
+### See your sent secrets
+
+Sign in at <https://secrex.scaletag.top> and open **Sent secrets**. The list shows whether each secret was read, but never its content. It has only the secrets you sent after saving a token.
 
 ## How it works
 
@@ -89,14 +136,14 @@ flowchart LR
     A -.->|password, by phone or chat| B
 ```
 
-Your computer creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
+This is the same with both servers. Your computer creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
 
-An email contains the ID and password in an attachment that is encrypted with a second password. That is why you pass on the attachment password yourself.
+**Email attachments (closed-source server only):** an email contains the ID and password in an attachment that is encrypted with a second password. That is why you pass on the attachment password yourself.
 
 ## More
 
 - [Send files](docs/CLI_GUIDE.md#send-files) · [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret) · [All options](docs/CLI_GUIDE.md)
 - [Common problems](docs/TROUBLESHOOTING.md) · [Security and privacy](docs/SECURITY_MODEL.md)
-- [Run your own server](docs/SELF_HOSTING.md) · [Development](docs/DEVELOPMENT.md) · [CLI reference for scripts](cli/README.md)
+- [Run the open-source server](docs/SELF_HOSTING.md) · [Development](docs/DEVELOPMENT.md) · [CLI reference for scripts](cli/README.md)
 
-License: [MIT](LICENSE)
+License: [MIT](LICENSE), for the CLI and the open-source server in this repository.

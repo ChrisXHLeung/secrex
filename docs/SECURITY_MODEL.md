@@ -2,7 +2,7 @@
 
 [中文](SECURITY_MODEL.zh-CN.md) · [Back to the README](../README.md)
 
-This page explains who can see a secret, how long it is kept, and when it can be lost. Technical details are in [Development](DEVELOPMENT.md#encryption-and-security-boundary).
+This page explains who can see a secret, how long it is kept, and when it can be lost. It applies to both the open-source server in this repository and the closed-source server at `secrex.scaletag.top`. Accounts, API tokens, the website, and email exist only on the closed-source server; those parts are marked. Technical details are in [Development](DEVELOPMENT.md#encryption-and-security-boundary).
 
 ## How it works
 
@@ -23,13 +23,13 @@ sequenceDiagram
 
 **Encryption happens on your computer.** `secrex send` creates a random password and encrypts the text, title, file names, and files before uploading them. `secrex receive` decrypts them on the recipient's computer.
 
-**The server cannot read the content.** It stores the encrypted content and a check value that lets it recognize the right password. It never receives the password itself. It does know the secret's ID, its size, when it was created, and whether it was opened, cancelled, or expired. If you use an API token, it also knows which account sent it.
+**The server cannot read the content.** It stores the encrypted content and a check value that lets it recognize the right password. It never receives the password itself. It does know the secret's ID, its size, when it was created, and whether it was opened, cancelled, or expired. If you use an API token (closed-source server only), it also knows which account sent it.
 
 **The link and the password do different jobs.** The link says which encrypted content to fetch. The password proves to the server that you may fetch it, and it decrypts the content. The link does not contain the password, so neither is enough alone. Anyone who has both can open the secret, so send them separately.
 
 **Why it opens only once.** The first person to ask with the right link and password starts a **reading session**, and the server refuses everyone else. For at most 5 minutes, that same session can fetch the content again, for example if a file could not be saved. Normally Secrex discards the session after showing the content, so you cannot open the secret again. The encrypted content is deleted soon after the session ends. Secrets that nobody opens are deleted after they expire. The limit applies to the server only: the recipient can still copy what they have read.
 
-**Why the email attachment has its own password.** The attachment contains both the link and the password. Without more protection, anyone who can see the email could open the secret. So your computer encrypts the attachment with a second random password, which is not in the email and is never sent to the server. That is why you give it to the recipient by phone or chat.
+**Why the email attachment has its own password (closed-source server only).** The attachment contains both the link and the password. Without more protection, anyone who can see the email could open the secret. So your computer encrypts the attachment with a second random password, which is not in the email and is never sent to the server. That is why you give it to the recipient by phone or chat.
 
 ## Who can read a secret
 
@@ -37,13 +37,19 @@ sequenceDiagram
 - **Not the server.** Text, title, file names, and files are encrypted on the sender's computer and decrypted on the recipient's. The server receives neither the password nor the attachment password.
 - **Not someone who has only the link (or the ID in it) or only the password.** A wrong password does not open the secret or use it up.
 
-With [email sending](CLI_GUIDE.md#send-by-email), the link and password travel together in the encrypted attachment. Whoever has both the email and the attachment password can open the secret.
+With [email sending](CLI_GUIDE.md#send-by-email) (closed-source server only), the link and password travel together in the encrypted attachment. Whoever has both the email and the attachment password can open the secret.
 
 ## What the server knows
 
+Both servers know:
+
 - The ID of each secret, when it was created, whether it was opened, cancelled, or expired, and when that happened. The server keeps this entry after it deletes the content.
 - The size of the encrypted content.
-- For secrets sent with an API token on the official server: which account and token sent them. Entries in **Sent secrets** are removed 90 days after the secret expires.
+
+The closed-source server also knows:
+
+- Your account's email address and the names of your API tokens.
+- For secrets sent with an API token: which account and token sent them. Entries in **Sent secrets** are removed 90 days after the secret expires.
 - For email: the recipient's address, which is passed to a mail service to deliver the email. The email shows the sender's account address.
 
 ## How many times it can be opened
@@ -82,6 +88,8 @@ The ID that the recipient types stays in the history of the terminal. It does no
 
 ## Your API token
 
+API tokens exist only on the closed-source server (`secrex.scaletag.top`).
+
 `secrex token set` stores the token unencrypted in a file in your user folder:
 
 | System | Folder |
@@ -92,4 +100,4 @@ The ID that the recipient types stays in the history of the terminal. It does no
 
 On macOS and Linux, only your user can open the file. On Windows, the permissions of your user folder apply.
 
-Someone who gets the token can send secrets and emails in your account's name. The token alone does not let them read a secret or sign in to your account. If it may have leaked, sign in on the website, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer.
+Someone who gets the token can send secrets and emails in your account's name. The token alone does not let them read a secret or sign in to your account. If it may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer.

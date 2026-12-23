@@ -2,7 +2,9 @@
 
 [中文](SELF_HOSTING.zh-CN.md)
 
-Run your own Secrex server on a Linux machine with Docker. Replace `secrex.example.com` with your domain in every command.
+Run the open-source server from this repository on a Linux machine with Docker. It only relays encrypted content: create, read once, end, cancel, and delete on expiry. It has no user registration, API tokens, email sending, web pages, or admin interface. Those are not settings you can turn on: `secrex.scaletag.top` has accounts, tokens, email, and a website because it runs a different, closed-source server.
+
+Replace `secrex.example.com` with your domain in every command.
 
 ## Before you start
 
@@ -71,7 +73,7 @@ If you use nginx instead, set `client_max_body_size 5m;`. Its default limit of 1
 
 ## 5. Use your server
 
-Install the CLI as described in the [CLI guide](CLI_GUIDE.md#install), then add `--host` to **every** command. Without it, the CLI uses `secrex.scaletag.top`.
+Install the CLI as described in the [CLI guide](CLI_GUIDE.md#install), then add `--host` to **every** command. Without it, the CLI uses the closed-source server at `secrex.scaletag.top`.
 
 ```sh
 secrex send --host secrex.example.com
@@ -91,7 +93,7 @@ Tell your recipients to use `--host` too. The command that `secrex send` shows f
 
 Anyone who can reach your server can create secrets on it. There are no user accounts. To keep it private, restrict access with a firewall or VPN.
 
-Accounts, API tokens, and sending by email (`--email-to`) are available only on the official server. Every other CLI feature works with yours.
+`secrex token` and `--email-to` are useful only with the closed-source server at `secrex.scaletag.top`. Every other CLI feature works with yours.
 
 ## Back up
 

@@ -1,8 +1,13 @@
 # `Secrex_cli` (`cli/`)
 
-Standalone, zero-dependency Go 1.22+ CLI client for `Secrex_server` (`secrex-v1` protocol).
+Standalone, zero-dependency Go 1.22+ CLI client for the `secrex-v1` protocol. It is open source and works with two servers:
 
-- **Default HTTPS endpoint**: `https://secrex.scaletag.top`
+- **Open-source server** (`Secrex_server` in [`server/`](../server/)), which you [run yourself](../docs/SELF_HOSTING.md). It only relays encrypted content: no accounts, API tokens, email, or website.
+- **Closed-source server** at `secrex.scaletag.top`. It relays content in the same way and adds accounts, API tokens, a website, and email sending. The CLI is fully compatible with it. Only `token` and `send --email-to` need this server.
+
+Which server is used:
+
+- **Default HTTPS endpoint**: `https://secrex.scaletag.top` (the closed-source server)
 - **Custom HTTPS servers**: Override with `--host <hostname>` (strictly HTTPS port `443`, valid DNS hostname; HTTP, non-443 ports, IP literals, `localhost`, userinfo, redirects, and arbitrary paths are rejected).
 
 ## Install
@@ -35,7 +40,7 @@ To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag o
 
 ```sh
 ./secrex send                                  # type the text
-./secrex send --email-to name@example.com      # the same, and email it
+./secrex send --email-to name@example.com      # the same, and email it (closed-source server only)
 ```
 
 Without `--message-file` and `--attach`, and with stdin on a terminal, `send` asks for the text. A line that holds only a dot (`.`, or `。`) finishes it. End of input (Ctrl+D, or Ctrl+Z on Windows) never sends anything, because it is not reliable in every terminal and looks the same as a closed one. Line endings become LF. If stdin is not a terminal, the command exits with `2` as before.
@@ -69,7 +74,7 @@ The summary on stdout ends with a `Secret ID:` line; with `--json`, the same val
 ./secrex send --message-file ./example-note.txt --email-to name@example.com --json
 ```
 
-- Needs the official server, which limits [how many emails an account can send](../docs/CLI_GUIDE.md#send-by-email). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including opening an attachment, work with both servers.
+- Works only with the closed-source server (`secrex.scaletag.top`), which limits [how many emails an account can send](../docs/CLI_GUIDE.md#send-by-email). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including opening an attachment, work with both servers.
 - Accepts one plain address and requires a saved API token for the host. Both are checked before anything is created.
 - The share URL and secret password are encrypted locally into `secrex-share.tar.gz.enc` (max 8 KiB). The server receives only that file and the recipient address, never the attachment password.
 - The attachment password is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
@@ -124,7 +129,7 @@ mkdir -m 0700 ./example-received
 - **Output streams**: only the text goes to stdout. Locations and messages go to stderr.
 - **Control characters**: if stdout is a terminal, control characters other than tab and line breaks, and bidirectional controls that change the display order, are shown as codes such as `\x1b` and `\u202e`, and a note on stderr says so. In files and pipes, the text is always exact.
 
-Open an emailed attachment in a script:
+Open an emailed attachment (sent through the closed-source server) in a script:
 
 ```sh
 ./secrex receive --attachment secrex-share.tar.gz.enc --stdout \
@@ -149,14 +154,16 @@ A wrong password or damaged attachment is detected before any network request, s
 
 ### 5. `token` — Manage the optional API token
 
+API tokens are a feature of the closed-source server (`secrex.scaletag.top`). The open-source server has no accounts and ignores tokens.
+
 ```sh
 ./secrex token set                                # hidden prompt
 ./secrex token set < ./example-token.txt          # or stdin
-./secrex token status --host secrex.example.com
+./secrex token status
 ./secrex token delete
 ```
 
-- **Getting a token**: see [Register](../README.md#register).
+- **Getting a token**: [register](../README.md#register) on the closed-source server.
 - **Guest by default**: without a saved token, `send` creates secrets as a guest.
 - **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send` (including `--email-to`) targets exactly that host. `receive`, `end`, and `revoke` never send a token.
 - **No fallback**: a rejected token (HTTP `401`) exits with `4`, and an unreadable or corrupted token file exits with `6`. Neither is retried as a guest.

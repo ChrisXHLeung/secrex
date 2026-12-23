@@ -2,7 +2,7 @@
 
 [中文](DEVELOPMENT.zh-CN.md) · [Back to the README](../README.md)
 
-Secrex has two parts: an API-only Node.js server (`Secrex_server` in `server/`) and a Go command-line client without third-party dependencies (`Secrex_cli` in `cli/`). To run a server, see [Self-Host Secrex](SELF_HOSTING.md). This page describes the server in this repository; the official server also has accounts, API tokens, and email sending.
+This repository has two parts: an API-only Node.js server (`Secrex_server` in `server/`) and a Go command-line client without third-party dependencies (`Secrex_cli` in `cli/`). To run a server, see [Self-Host Secrex](SELF_HOSTING.md). This page describes only the open-source server in this repository. `secrex.scaletag.top` runs a different, closed-source server that has the same secrets API and adds accounts, API tokens, a website, and email sending.
 
 ## Repository layout
 
@@ -115,10 +115,10 @@ Other request bodies are limited to 24 KB. Errors are JSON, `{ "error": "..." }`
 
 `Secrex_cli` needs Go 1.22 or later to build and `curl` to run. It uses only the Go standard library and calls `curl` directly over HTTPS on port `443`: TLS 1.2 or later, certificate verification on, redirects refused, `-q` as the first argument, and `CURL_HOME` removed. Request bodies go through stdin, or through a private temporary file when stdin carries an API token.
 
-- **Default server**: `https://secrex.scaletag.top`. Use `--host <your-https-domain>` for a self-hosted server.
+- **Default server**: `https://secrex.scaletag.top` (closed source). Use `--host <your-https-domain>` for a self-hosted server.
 - **Sensitive input**: messages, titles, passwords, share URLs, session tokens, and revoke codes are read from local files or stdin (`-`). In a terminal, `send` also asks for the text, and `receive` asks for passwords at a hidden prompt. API tokens come from a hidden prompt or stdin. None of these are accepted as arguments, except that `receive` accepts a secret ID or a share link without its `#fragment`.
 - **Output files** are created with `O_CREATE|O_EXCL|O_WRONLY` and mode `0600`. Existing files are never overwritten and symlinks are never followed.
-- **API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. The server in this repository ignores tokens and does not support `--email-to`. All other commands work with it.
+- **API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. Tokens and `--email-to` are features of the closed-source server. The server in this repository ignores tokens and cannot send email. All other commands work with both.
 
 Build it from the repository root:
 

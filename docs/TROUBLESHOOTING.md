@@ -2,7 +2,7 @@
 
 [中文](TROUBLESHOOTING.zh-CN.md) · [Back to the README](../README.md)
 
-Find the message you see, or part of it, and follow the advice next to it.
+Find the message you see, or part of it, and follow the advice next to it. API tokens and email exist only on the closed-source server (`secrex.scaletag.top`), not on the open-source server that you run yourself.
 
 ## Installing
 
@@ -35,12 +35,12 @@ Find the message you see, or part of it, and follow the advice next to it.
 
 ## Sending by email
 
-In all these cases except the first, the secret was created and its link and password are shown.
+Only the closed-source server (`secrex.scaletag.top`) can send email. In all these cases except the first, the secret was created and its link and password are shown.
 
 | What you see | What to do |
 | --- | --- |
 | `--email-to requires an API token` | Nothing was sent. Save a token with `secrex token set` first. |
-| `this server does not support sending email` | Only the official server can send email. Give the link and password to the recipient yourself, in two different ways. |
+| `this server does not support sending email` | You are using an open-source server, which cannot send email. Give the link and password to the recipient yourself, in two different ways. |
 | `the email was not sent` | Give the link and password to the recipient yourself, in two different ways. |
 | `the email limit has been reached` | The email was not sent. An account can send 10 emails in 24 hours. Give the link and password to the recipient yourself. |
 | `could not be confirmed whether the email was sent` | The email may already be on its way. Ask the recipient before sending again. |

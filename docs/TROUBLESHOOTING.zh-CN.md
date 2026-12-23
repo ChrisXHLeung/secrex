@@ -2,7 +2,7 @@
 
 [English](TROUBLESHOOTING.md) · [返回 README](../README.zh-CN.md)
 
-找到你看到的提示（或其中一部分），按右边的说明处理。
+找到你看到的提示（或其中一部分），按右边的说明处理。API token 和邮件只有闭源 Server（`secrex.scaletag.top`）才有，自己部署的开源 Server 没有。
 
 ## 安装
 
@@ -35,12 +35,12 @@
 
 ## 用邮件发送
 
-除第一种情况外，密信都已经创建，屏幕上会显示链接和密码。
+只有闭源 Server（`secrex.scaletag.top`）能发邮件。除第一种情况外，密信都已经创建，屏幕上会显示链接和密码。
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
 | `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。 |
-| `this server does not support sending email` | 只有官方服务器能发送邮件。请自己用两种不同的方式把链接和密码告诉收件人。 |
+| `this server does not support sending email` | 你用的是开源 Server，它不能发邮件。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email limit has been reached` | 邮件没有发出。每个账户 24 小时内最多发 10 封。请自己把链接和密码告诉收件人。 |
 | `could not be confirmed whether the email was sent` | 邮件可能已经发出。先问收件人有没有收到，再决定要不要重发。 |

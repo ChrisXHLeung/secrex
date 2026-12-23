@@ -2,7 +2,9 @@
 
 [English](SELF_HOSTING.md)
 
-用 Docker 在一台 Linux 服务器上运行自己的 Secrex。请把所有命令里的 `secrex.example.com` 换成你的域名。
+用 Docker 在一台 Linux 服务器上运行本仓库的开源 Server。它只中转加密内容：创建、读取一次、结束、撤回、到期删除。它没有用户注册、API token、邮件发送，也没有网页或管理界面，而且不能通过设置打开这些功能。`secrex.scaletag.top` 有账户、token、邮件和网站，是因为它运行的是另一套闭源 Server。
+
+请把所有命令里的 `secrex.example.com` 换成你的域名。
 
 ## 准备
 
@@ -71,7 +73,7 @@ curl https://secrex.example.com/readyz
 
 ## 5. 使用自己的服务器
 
-按[命令行指南](CLI_GUIDE.zh-CN.md#安装)安装 CLI，然后在**每条**命令里加上 `--host`。不加的话，CLI 会使用 `secrex.scaletag.top`。
+按[命令行指南](CLI_GUIDE.zh-CN.md#安装)安装 CLI，然后在**每条**命令里加上 `--host`。不加的话，CLI 会使用 `secrex.scaletag.top` 的闭源 Server。
 
 ```sh
 secrex send --host secrex.example.com
@@ -91,7 +93,7 @@ secrex revoke --host secrex.example.com --revoke-file revoke.txt
 
 自己部署的服务器没有用户账户，能访问你服务器的人都可以在上面创建内容。如果只想自己人用，请用防火墙或 VPN 限制访问。
 
-账户、API token 和邮件发送（`--email-to`）只有官方服务器提供，CLI 的其余功能都可以配合你的服务器使用。
+`secrex token` 和 `--email-to` 只对 `secrex.scaletag.top` 的闭源 Server 有用，CLI 的其余功能都可以配合你的服务器使用。
 
 ## 备份
 

@@ -6,6 +6,8 @@ This page has the details that the [README](../README.md) leaves out. Run the co
 
 [Install](#install) · [Send](#send) · [Send files](#send-files) · [Send by email](#send-by-email) · [Open a secret](#open-a-secret) · [Cancel a secret](#cancel-a-secret) · [API token](#api-token) · [Exit codes](#exit-codes)
 
+The same CLI works with two servers: the **open-source server** in this repository, which you [run yourself](SELF_HOSTING.md), and the **closed-source server** at `secrex.scaletag.top`, which is the default. Accounts, API tokens, the website, and email sending exist only on the closed-source server. Everything else works with both. To use your own server, add `--host` with its name to every command.
+
 For a short list of every option, run `secrex send --help`, `secrex receive --help`, `secrex end --help`, `secrex revoke --help`, or `secrex token --help`.
 
 ## Install
@@ -42,13 +44,13 @@ See also [What the installer does](#what-the-installer-does) and [Update and uni
 
 ## Send
 
-What you send, text or files, is called a **secret** here. You can send in three ways. The recipient never needs an account.
+What you send, text or files, is called a **secret** here. You can send in three ways. The first works with both servers, the other two only with the closed-source server (`secrex.scaletag.top`). The recipient never needs an account.
 
-| Way to send | Account needed | List of sent secrets | Secrex sends the email |
-| --- | --- | --- | --- |
-| Without an account | No | No | No |
-| With a saved [API token](#api-token) | Yes | Yes | No |
-| [By email](#send-by-email), with a saved API token | Yes | Yes | Yes |
+| Way to send | Server | Account needed | List of sent secrets | Secrex sends the email |
+| --- | --- | --- | --- | --- |
+| Without an account | Both | No | No | No |
+| With a saved [API token](#api-token) | Closed-source only | Yes | Yes | No |
+| [By email](#send-by-email), with a saved API token | Closed-source only | Yes | Yes | Yes |
 
 To type the text, run:
 
@@ -100,7 +102,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--attach report.pdf` | Sends a file. Repeat it for up to 3 files, each 1 MiB or smaller. |
 | `--title-file title.txt` | Adds a title, read from a file. At most 120 characters and 480 bytes. |
 | `--expires 1h` | How long the secret can wait to be opened: `15m`, `1h`, `1d`, or `7d` (the default). |
-| `--email-to name@example.com` | Emails the link and password in an encrypted attachment to one address. Needs a saved API token and the official server. |
+| `--email-to name@example.com` | Emails the link and password in an encrypted attachment to one address. Works only with the closed-source server and needs a saved API token. |
 | `--url-out link.txt` | Saves the share link in a new file instead of showing it. |
 | `--password-out pass.txt` | Saves the password in a new file instead of showing it. |
 | `--revoke-out revoke.json` | Saves the revoke code in a new file instead of showing it. The file works with `secrex revoke --revoke-file`. |
@@ -140,13 +142,15 @@ Secrex created the folder /home/sam/secrex-1234567890 for you. Delete it when yo
 
 ## Send by email
 
+**Only on the closed-source server (`secrex.scaletag.top`).** The open-source server cannot send email.
+
 `--email-to` works with typed text, `--message-file`, and `--attach`:
 
 ```sh
 secrex send --email-to sam@example.com --attach report.pdf
 ```
 
-- [Register](../README.md#register) first. This needs an account on the official server and a saved API token.
+- [Register](../README.md#register) first. This needs an account on the closed-source server and a saved API token.
 - The recipient gets an email with the subject `You received an encrypted Secrex share` and the attachment `secrex-share.tar.gz.enc`. The email shows your account's email address.
 - The attachment password is shown only once. Give it to the recipient by phone or chat, **never by email**.
 - The revoke code is not in the email. Keep it yourself.
@@ -158,7 +162,7 @@ The recipient runs one of these commands:
 
 | You have | Command |
 | --- | --- |
-| The email attachment | `secrex receive secrex-share.tar.gz.enc` |
+| The email attachment (closed-source server only) | `secrex receive secrex-share.tar.gz.enc` |
 | The ID | `secrex receive EXAMPLE-ID-NOT-REAL-0A` |
 | The share link | `secrex receive https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A` |
 
@@ -168,7 +172,7 @@ Secrex asks for the password, which stays invisible while you type or paste it. 
 
 **If the password is wrong**, you can type it again, 3 times in total. A wrong password does not use up the secret. For an ID or link, the server gives the same answer for a wrong password and for a secret that is no longer available, so Secrex cannot tell you which it is.
 
-**If the secret is on another server**, add `--host` with its name. An ID does not say which server it belongs to, so without `--host` Secrex always asks the official server:
+**If the secret is on another server**, add `--host` with its name. An ID does not say which server it belongs to, so without `--host` Secrex always asks the closed-source server `secrex.scaletag.top`:
 
 ```sh
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
@@ -280,7 +284,9 @@ You can cancel a secret only while nobody has opened it. The sender does this:
 
 ## API token
 
-An **API token** is a code that tells the server which account is sending. [Create one](../README.md#register) on the website; it starts with `sxt_`. After `secrex token set`, `secrex send` uses it by itself, with the same commands as before. Without a token, your secrets are sent as a guest.
+**Only on the closed-source server (`secrex.scaletag.top`).** The open-source server has no accounts, no website, and no API tokens, and it ignores a token that is sent to it.
+
+An **API token** is a code that tells the server which account is sending. [Create one](../README.md#register) on the closed-source server's website; it starts with `sxt_`. After `secrex token set`, `secrex send` uses it by itself, with the same commands as before. Without a token, your secrets are sent as a guest.
 
 To see your secrets, sign in on the website and open **Sent secrets**. The list shows whether they were read, but never their content. An entry is removed 90 days after its secret expires.
 
@@ -295,7 +301,7 @@ secrex token delete   # delete it and send as a guest again
 - The token is stored unencrypted [in your user folder](SECURITY_MODEL.md#your-api-token). If it may have leaked, press **Revoke** next to it on the **API tokens** page. `secrex token delete` alone does not stop it from working.
 - Secrex never needs your account password in the terminal. Do not enter it there.
 
-Secrex keeps one token per server. For a server other than the official one, add `--host` to `secrex token set`, `secrex token status`, and `secrex token delete`. The open-source server has no accounts and ignores tokens.
+Secrex keeps one token per server name. Without `--host`, `secrex token set`, `secrex token status`, and `secrex token delete` are about `secrex.scaletag.top`.
 
 If the terminal cannot hide what you type, `secrex token set` stops. Save the token in a file with an editor instead, then run:
 

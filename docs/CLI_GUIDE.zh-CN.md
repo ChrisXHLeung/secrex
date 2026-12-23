@@ -6,6 +6,8 @@
 
 [安装](#安装) · [发送](#发送) · [发送文件](#发送文件) · [发邮件给收件人](#发邮件给收件人) · [打开密信](#打开密信) · [撤回密信](#撤回密信) · [API token](#api-token) · [退出码](#退出码)
 
+同一个 CLI 可以连接两种 Server：本仓库里的**开源 Server**，由你[自己部署](SELF_HOSTING.zh-CN.md)；以及 `secrex.scaletag.top` 上的**闭源 Server**，这是默认的。账户、API token、网站和邮件发送只有闭源 Server 才有，其余功能两种都能用。要用自己部署的 Server，每条命令都要加上 `--host` 和它的域名。
+
 想看简短的选项列表，可以运行 `secrex send --help`、`secrex receive --help`、`secrex end --help`、`secrex revoke --help` 或 `secrex token --help`。
 
 ## 安装
@@ -42,13 +44,13 @@ Secrex is ready. Run: secrex --help
 
 ## 发送
 
-下文把你发送的内容（文字或文件）统称为**密信**。发送有三种方式。不管哪种，收件人都不用注册。
+下文把你发送的内容（文字或文件）统称为**密信**。发送有三种方式。第一种两种 Server 都能用，后两种只能用闭源 Server（`secrex.scaletag.top`）。不管哪种，收件人都不用注册。
 
-| 发送方式 | 要注册吗 | 能查发送记录吗 | Secrex 替你发邮件吗 |
-| --- | --- | --- | --- |
-| 不注册直接发 | 不用 | 不能 | 不会 |
-| 保存 [API token](#api-token) 后发送 | 要 | 能 | 不会 |
-| 保存 API token 后[用邮件发](#发邮件给收件人) | 要 | 能 | 会 |
+| 发送方式 | 适用的 Server | 要注册吗 | 能查发送记录吗 | Secrex 替你发邮件吗 |
+| --- | --- | --- | --- | --- |
+| 不注册直接发 | 两种都行 | 不用 | 不能 | 不会 |
+| 保存 [API token](#api-token) 后发送 | 只有闭源 Server | 要 | 能 | 不会 |
+| 保存 API token 后[用邮件发](#发邮件给收件人) | 只有闭源 Server | 要 | 能 | 会 |
 
 要直接输入文字，运行：
 
@@ -100,7 +102,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--attach report.pdf` | 发送一个文件。可以重复写，最多 3 个，每个不超过 1 MiB。 |
 | `--title-file title.txt` | 加上标题，标题从文件读取。最多 120 个字符，且不超过 480 字节。 |
 | `--expires 1h` | 密信等待打开的时间：`15m`（15 分钟）、`1h`（1 小时）、`1d`（1 天）或 `7d`（7 天，默认）。 |
-| `--email-to name@example.com` | 把链接和密码放进加密附件，发到一个邮箱地址。需要已保存的 API token 和官方服务器。 |
+| `--email-to name@example.com` | 把链接和密码放进加密附件，发到一个邮箱地址。只能用闭源 Server，并且需要已保存的 API token。 |
 | `--url-out link.txt` | 把分享链接存进新文件，不在屏幕上显示。 |
 | `--password-out pass.txt` | 把密码存进新文件，不在屏幕上显示。 |
 | `--revoke-out revoke.json` | 把撤回码存进新文件，不在屏幕上显示。这个文件可以直接用于 `secrex revoke --revoke-file`。 |
@@ -140,13 +142,15 @@ Secrex created the folder /home/sam/secrex-1234567890 for you. Delete it when yo
 
 ## 发邮件给收件人
 
+**只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 开源 Server 不能发邮件。
+
 直接输入文字、`--message-file` 和 `--attach` 都可以配合 `--email-to` 使用：
 
 ```sh
 secrex send --email-to sam@example.com --attach report.pdf
 ```
 
-- 要先[注册](../README.zh-CN.md#注册)：需要官方服务器的账户和已保存的 API token。
+- 要先[注册](../README.zh-CN.md#注册)：需要闭源 Server 的账户和已保存的 API token。
 - 收件人会收到主题为 `You received an encrypted Secrex share` 的邮件，附件是 `secrex-share.tar.gz.enc`。邮件里会显示你的账户邮箱。
 - 附件密码只显示一次。请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。
 - 邮件里没有撤回码，请自己留好。
@@ -158,7 +162,7 @@ secrex send --email-to sam@example.com --attach report.pdf
 
 | 你拿到的是 | 命令 |
 | --- | --- |
-| 邮件附件 | `secrex receive secrex-share.tar.gz.enc` |
+| 邮件附件（只有闭源 Server 才有） | `secrex receive secrex-share.tar.gz.enc` |
 | ID | `secrex receive EXAMPLE-ID-NOT-REAL-0A` |
 | 分享链接 | `secrex receive https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A` |
 
@@ -168,7 +172,7 @@ Secrex 会询问密码，输入或粘贴时屏幕上不会显示。然后它会�
 
 **密码输错了**可以重新输入，一共 3 次。输错不会用掉密信。用 ID 或链接打开时，不管是密码错还是密信已经不可用，服务器的回答都一样，所以 Secrex 无法告诉你是哪一种。
 
-**密信在别的服务器上**时，要加上 `--host` 和服务器的域名。从 ID 看不出它属于哪个服务器，不写 `--host` 就一律向官方服务器查询：
+**密信在别的服务器上**时，要加上 `--host` 和服务器的域名。从 ID 看不出它属于哪个服务器，不写 `--host` 就一律向闭源 Server `secrex.scaletag.top` 查询：
 
 ```sh
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
@@ -280,7 +284,9 @@ error: part of the secret could not be saved, as listed above. It was not destro
 
 ## API token
 
-**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送。请在网站上[创建](../README.zh-CN.md#注册)。运行 `secrex token set` 保存之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
+**只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 开源 Server 没有账户、网站和 API token，收到 token 也会忽略。
+
+**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送。请在闭源 Server 的网站上[创建](../README.zh-CN.md#注册)。运行 `secrex token set` 保存之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
 
 要查看记录，请登录网站，打开**发送记录**。那里能看到密信有没有被读过，但看不到内容。密信过期 90 天后，对应的记录会被清除。
 
@@ -295,7 +301,7 @@ secrex token delete   # 删除 token，恢复访客发送
 - token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。
 - 在终端里使用 Secrex 不需要你的账户密码，请不要在终端里输入。
 
-Secrex 为每个服务器各保存一个 token。对于官方服务器以外的服务器，`secrex token set`、`secrex token status` 和 `secrex token delete` 都要加上 `--host`。开源服务端没有账户，会忽略 token。
+Secrex 为每个服务器域名各保存一个 token。不加 `--host` 时，`secrex token set`、`secrex token status` 和 `secrex token delete` 操作的都是 `secrex.scaletag.top` 的 token。
 
 如果终端无法隐藏输入的内容，`secrex token set` 会停止。这时用编辑器把 token 存成文件，再运行：
 
