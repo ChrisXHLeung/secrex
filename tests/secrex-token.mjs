@@ -1,5 +1,5 @@
-// CI checks for the CLI API token, --message, --email-to, typed input and receive, run against a mock server
-// on loopback (Linux, Windows and macOS).
+// CI checks for the CLI: API token, preset keys, GitHub Actions OIDC, --message, --email-to, typed input and receive,
+// run against a mock server on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -13,11 +13,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { delimiter, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { gzipSync } from 'node:zlib';
-import {
-  chosenHeader, decrypt, decryptChosen, encrypt, encryptChosen, entry, fileName, newPassword, passwordBytes, passwordCheck, readTarGz,
-  sealSecret, tarGz,
-} from './attachment.mjs';
+import { claimOf, openText, presetKeyCheck, sealSecret } from './secret.mjs';
 
 if (process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
 const windows = process.platform === 'win32';
@@ -40,22 +36,32 @@ const tokenA = newToken();
 const tokenB = newToken();
 const unknownToken = newToken();
 const revokedToken = newToken();
-const fixedToken = `sxt_${'A'.repeat(43)}`; // for values that must be the same in every implementation
-const accepted = new Set([tokenA, tokenB, fixedToken]);
 
-// ---- Reporting. No log line may contain a token, password, password check value or revoke code. ----
-const attachmentPassword = /\b[0-9A-Z]{4}(?:-[0-9A-Z]{4}){7}\b/gi;
-const chosenPasswords = new Set();
-// Every attachment password that a test chooses goes through here, also one that the CLI must refuse.
-function choose(password) {
-  for (const form of [password, JSON.stringify(password).slice(1, -1)]) chosenPasswords.add(form);
-  return password;
+// GitHub Actions OIDC. The mock server also stands in for GitHub, under the host name C.
+const oidcRule = 'sxg_0123456789abcdef'; // the one in docs/CI.md
+const identityPath = '/runner/idtoken?api-version=2.0';
+const requestToken = `ghs-ci.${randomBytes(48).toString('base64url')}`;
+const shortToken = `sxs_${randomBytes(32).toString('base64url')}`;
+// Every part is long enough to be recognized and hidden in the log.
+const identityToken = [
+  JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: randomBytes(20).toString('hex') }),
+  JSON.stringify({ iss: 'https://token.actions.githubusercontent.com', sub: 'repo:owner/repo:ref:refs/heads/main' }),
+  randomBytes(256),
+].map(part => Buffer.from(part).toString('base64url')).join('.');
+const accepted = new Set([tokenA, tokenB, shortToken]);
+
+// ---- Reporting. No log line may contain a token, JWT, key, password, key check value or revoke code. ----
+const knownKeys = new Set();
+// Every key that a test chooses goes through here, also one that the CLI must refuse.
+function choose(key) {
+  for (const form of [key, JSON.stringify(key).slice(1, -1)]) knownKeys.add(form);
+  return key;
 }
-const newChosen = () => choose(`Ci_${randomBytes(9).toString('base64url')} ~${randomBytes(9).toString('base64url')}`);
-const hideChosen = text => [...chosenPasswords].sort((a, b) => b.length - a.length)
-  .reduce((hidden, password) => hidden.replaceAll(password, '[REDACTED]'), text);
+const newKey = () => choose(`Ci_${randomBytes(9).toString('base64url')} ~${randomBytes(9).toString('base64url')}`);
+const hideKeys = text => [...knownKeys].filter(key => key !== '').sort((a, b) => b.length - a.length)
+  .reduce((hidden, key) => hidden.replaceAll(key, '[REDACTED]'), text);
 // Invisible characters that JSON leaves as they are become codes, so that the log can be read.
-const redact = value => hideChosen(String(value)).replace(attachmentPassword, '[REDACTED]').replace(/[\w-]{43,}/g, '[REDACTED]')
+const redact = value => hideKeys(String(value)).replace(/[\w-]{43,}/g, '[REDACTED]')
   .replace(/[\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 let item = 'setup';
 let failed = 0;
@@ -75,8 +81,8 @@ async function group(name, fn) {
   console.log(`\n== ${name}`);
   mode = 'normal';
   emailReply = [200, { status: 'sent' }];
-  createReply = undefined;
-  chosen = undefined;
+  replies = {};
+  accountKeys = [];
   try {
     await fn();
   } catch (error) {
@@ -88,12 +94,14 @@ async function group(name, fn) {
 // ---- Mock server ----
 const requests = [];
 const shares = new Map();
+const createdIds = new Set(); // by the CLI
 let mode = 'normal';
 let emailReply; // [status, json], 'hang' or 'drop'
-let createReply; // [status, json] instead of the normal answer
-let chosen; // the attachment password that the command under test was given
+let replies; // [status, json] or 'drop' instead of the normal answer, by action
+let accountKeys; // the preset keys of the account
 let watchedTmp = null; // the CLI's temporary directory, inspected while a request is in flight
 const arrived = join(root, 'request-arrived');
+const accountSalt = 'A'.repeat(43);
 
 function tempFiles(dir) {
   return readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -117,22 +125,21 @@ function authLabel(header) {
   if (header === `Bearer ${tokenB}`) return 'token B';
   if (header === `Bearer ${unknownToken}`) return 'unknown token';
   if (header === `Bearer ${revokedToken}`) return 'revoked token';
-  if (header === `Bearer ${fixedToken}`) return 'fixed token';
+  if (header === `Bearer ${requestToken}`) return 'GitHub request token';
+  if (header === `Bearer ${shortToken}`) return 'short token';
   return 'unexpected value';
 }
 
 // Calculated by Node.js, not by the CLI. It is slow, so each value is kept.
 const checkValues = new Map();
-function checkValue(password, token) {
-  const key = `${token} ${password}`;
-  if (!checkValues.has(key)) checkValues.set(key, passwordCheck(password, token));
+function checkValue(key) {
+  if (!checkValues.has(key)) checkValues.set(key, presetKeyCheck(key, accountSalt));
   return checkValues.get(key);
 }
 
-function checkLabel(header, auth = '') {
+function checkLabel(header) {
   if (header === undefined) return 'absent';
-  if (header === 'none') return 'none';
-  return chosen !== undefined && header === checkValue(chosen, auth.replace(/^Bearer /, '')) ? 'correct' : 'wrong value';
+  return accountKeys.some(key => checkValue(key) === header) ? 'correct' : 'wrong value';
 }
 const checkLabels = () => requests.map(({ check_label }) => check_label);
 
@@ -152,9 +159,15 @@ function strictShare(share, action, body) {
   return true;
 }
 
-function answer(action, id, auth, body) {
+function answer({ action, check_label }, id, auth, body) {
+  if (replies[action]) return replies[action];
   if (action === 'email') return emailReply;
-  if (action !== 'create') {
+  if (action === 'identity') return auth === `Bearer ${requestToken}` ? [200, { count: 1, value: identityToken }] : [401, {}];
+  if (action === 'oidc') {
+    const { ruleId, token } = JSON.parse(body);
+    return ruleId === oidcRule && token === identityToken ? [200, { token: shortToken }] : [401, { error: 'oidc_rejected' }];
+  }
+  if (['claim', 'end', 'revoke'].includes(action)) {
     const share = shares.get(id);
     if (action === 'claim' && share?.reply) return share.reply;
     if (share?.strict && !strictShare(share, action, body)) return [404, { error: unavailable }];
@@ -166,16 +179,31 @@ function answer(action, id, auth, body) {
     return [204];
   }
   if (mode === 'error') return [500, { error: 'mock failure' }];
-  if (createReply) return createReply;
   if (auth !== undefined && !accepted.has(auth.replace(/^Bearer /, ''))) return [401, { error: 'invalid_token' }];
+  if (action === 'salt') {
+    return auth === undefined ? [401, { error: 'invalid_token' }] : [200, { salt: accountSalt, count: accountKeys.length }];
+  }
+  if (action !== 'create') return [500, { error: 'unexpected request' }];
+  if (check_label !== 'absent' && (auth === undefined || check_label !== 'correct')) return [403, { error: 'preset_key_mismatch' }];
   const payload = JSON.parse(body);
   const expiresAt = Date.now() + 900_000;
   shares.set(payload.id, { payload, expiresAt });
+  createdIds.add(payload.id);
   return [201, { id: payload.id, revocable: true, expiresAt }];
 }
 
 // Served in place of the real installer, which installs the last release.
 const mockInstaller = () => `mkdir -p "$HOME/.local/bin" && cp '${bin}' "$HOME/.local/bin/secrex"\n`;
+
+function route({ method, url, headers }) {
+  if (method === 'GET') {
+    if (headers.host === C && url.startsWith('/runner/idtoken')) return ['identity'];
+    return [url === '/api/secrex/preset-keys/salt' ? 'salt' : 'unexpected path'];
+  }
+  if (url === '/api/auth/github-oidc') return ['oidc'];
+  const match = /^\/api\/secrex\/(?:([\w-]+)\/(claim|end|revoke|email))?$/.exec(url);
+  return match ? [match[2] ?? 'create', match[1]] : ['unexpected path'];
+}
 
 function handle(req, res) {
   if (req.method === 'GET' && req.url === '/cli/install.sh') {
@@ -186,12 +214,11 @@ function handle(req, res) {
   req.on('data', chunk => chunks.push(chunk));
   req.on('end', () => {
     const body = Buffer.concat(chunks);
-    const match = /^\/api\/secrex\/(?:([\w-]+)\/(claim|end|revoke|email))?$/.exec(req.url);
-    const action = match ? match[2] ?? 'create' : 'unexpected path';
+    const [action, id] = route(req);
     const record = {
       action, host: req.headers.host, auth: authLabel(req.headers.authorization), bytes: body.length,
-      check_label: checkLabel(req.headers['x-secrex-attachment-check'], req.headers.authorization),
-      check_value: req.headers['x-secrex-attachment-check'],
+      check_label: checkLabel(req.headers['x-secrex-key-check']), url: req.url,
+      origin: req.headers.origin, content_type: req.headers['content-type'],
       temp: 'not inspected', body,
       raw: Buffer.concat([Buffer.from(`${req.url}\n${req.rawHeaders.join('\n')}\n`), body]),
     };
@@ -199,7 +226,8 @@ function handle(req, res) {
       record.temp = describeTemp(body);
     } catch { /* stays 'not inspected' and fails the check */ }
     requests.push(record);
-    if ((action === 'email' && emailReply === 'drop') || (action === 'claim' && shares.get(match[1])?.reply === 'drop')) {
+    if (replies[action] === 'drop' || (action === 'email' && emailReply === 'drop')
+      || (action === 'claim' && shares.get(id)?.reply === 'drop')) {
       req.socket.destroy();
       return;
     }
@@ -210,7 +238,7 @@ function handle(req, res) {
     let status = 500;
     let json;
     try {
-      [status, json] = answer(action, match?.[1], req.headers.authorization, body);
+      [status, json] = answer(record, id, req.headers.authorization, body);
     } catch { /* reported as an unexpected 500 */ }
     record.status = status;
     res.writeHead(status, { 'content-type': 'application/json' }).end(json && JSON.stringify(json));
@@ -608,13 +636,17 @@ const outputs = name => ['--url-out', `${name}.url`, '--password-out', `${name}.
 const receive = (name, extra) =>
   ['receive', ...at(A), '--url-file', `${name}.url`, '--password-file', `${name}.pw`, '--out', `${name}.out`, ...extra];
 const recordFile = join(root, 'curl.json');
-const recording = home => ({
-  env: { PATH: recorder + delimiter + home.env.PATH, CURL_RECORD: recordFile, REAL_CURL: findCurl() },
-});
+// Records every curl command from now on.
+function recording(home) {
+  rmSync(recordFile, { force: true });
+  return { env: { PATH: recorder + delimiter + home.env.PATH, CURL_RECORD: recordFile, REAL_CURL: findCurl() } };
+}
+const recorded = () => read(recordFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 
+const curlLimits = ['-q', '-sS', '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '0', '--tlsv1.2',
+  '--connect-timeout', '15', '--max-time', '60'];
 function curlArgs(host, bodyArgs) {
-  return ['-q', '-sS', '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '0', '--tlsv1.2',
-    '--connect-timeout', '15', '--max-time', '60', '-X', 'POST', '-H', `Origin: https://${host}`,
+  return [...curlLimits, '-X', 'POST', '-H', `Origin: https://${host}`,
     '-H', 'Content-Type: application/json', '-H', 'Accept: application/json', '-H', 'Cache-Control: no-store',
     '-H', 'X-Secrex-Revoke-Verifier: <verifier>', ...bodyArgs, '-w', '\n%{http_code}', '--',
     `https://${host}/api/secrex/`];
@@ -632,8 +664,10 @@ async function sendWithToken() {
   check('temporary body during and after success', { during: inFlightBody, after: [] },
     { during: requests[0]?.temp, after: readdirSync(home.tmp) });
   check('body is close to the limit', { over_4_MB: true }, { over_4_MB: requests[0]?.bytes > 4_000_000 });
-  const record = JSON.parse(read(recordFile));
-  check('curl arguments', curlArgs(A, ['-K', '-', '--data-binary', '@body.json']), recordedArgs(record));
+  const records = recorded();
+  const [record] = records;
+  check('curl arguments', { commands: 1, args: curlArgs(A, ['-K', '-', '--data-binary', '@body.json']), key_check: ['absent'] },
+    { commands: records.length, args: recordedArgs(record), key_check: checkLabels() });
   check('token hidden from the process', { in_arguments: false, in_environment: false }, {
     in_arguments: record.args.some(arg => arg.includes(tokenA)), in_environment: record.env.some(kv => kv.includes(tokenA)),
   });
@@ -653,7 +687,7 @@ async function guest() {
   check('send.guest', { ...created(A, 'none'), temporary_files: [] },
     { ...sent(result), temporary_files: requests[0]?.temp }, result);
   // The exact arguments used before API tokens were added.
-  check('curl arguments unchanged', curlArgs(A, ['--data-binary', '@-']), recordedArgs(JSON.parse(read(recordFile))));
+  check('curl arguments unchanged', [curlArgs(A, ['--data-binary', '@-'])], recorded().map(recordedArgs));
 }
 
 async function otherCommands() {
@@ -733,7 +767,7 @@ async function chineseProfile() {
 function normalize(text) {
   const [id, { expiresAt } = {}] = [...shares].at(-1) ?? [];
   if (!id) return text;
-  return text.replace(attachmentPassword, '<attachment password>').replaceAll(`https://${A}/secrex/${id}`, '<url>').replaceAll(id, '<id>')
+  return text.replaceAll(`https://${A}/secrex/${id}`, '<url>').replaceAll(id, '<id>')
     .replaceAll(new Date(expiresAt).toISOString().replace(/\.\d+Z$/, 'Z'), '<expiry>')
     .replaceAll(String(expiresAt), '"<expiry ms>"').replace(/(?<![\w-])[\w-]{43}(?![\w-])/g, '<secret>');
 }
@@ -760,53 +794,62 @@ async function sendOutput() {
     exit_code: result.exit_code,
     fields: result.exit_code === 0 ? Object.entries(JSON.parse(normalize(result.stdout))) : [],
   }, result);
+
+  result = await send(home, A, [...outputs('json-files'), '--json']);
+  check('--json with output files', {
+    exit_code: 0, fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true]],
+    modes: windows ? [] : ['600', '600', '600'], password_shown: false,
+  }, {
+    exit_code: result.exit_code, fields: result.exit_code === 0 ? Object.entries(JSON.parse(normalize(result.stdout))) : [],
+    modes: windows ? [] : ['url', 'pw', 'rev'].map(end => (statSync(join(work, `json-files.${end}`)).mode & 0o777).toString(8)),
+    password_shown: leaks(result, read(join(work, 'json-files.pw'), 'utf8').trim()),
+  }, result);
 }
 
-// ---- --email-to and receive --attachment ----
+// ---- --email-to ----
 const recipient = 'recipient@example.com';
 const emailTo = ['--email-to', recipient];
 const shareLines = ['Share URL:   <url>', 'Expires at:  <expiry>', 'Password:    <secret>', 'Revoke code: <id>.<secret>',
   'Secret ID:   <id>'];
-const passwordLines = ['Attachment password: <attachment password>',
-  'Give the attachment password to the recipient by phone or chat. Do not send it by email.'];
-// Shown instead if the sender chose the password.
-const chosenLines = ['Attachment password: the one you provided',
-  'If the recipient does not have it yet, pass it on by phone or chat. Do not send it by email.'];
+const passwordLines = ['Give the password to the recipient by phone or chat. Do not send it by email.'];
+// Shown instead if the sender provided the key.
+const keyShareLines = shareLines.with(2, 'Key: the one you provided');
+const keyLines = ['If the recipient does not have the key yet, pass it on by phone or chat. Do not send it by email.'];
 const createdAndEmailed = code => [['create', A, 'token A', 201], ['email', A, 'token A', code]];
 const lines = text => normalize(text).split('\n');
+const needsAccount = (what, host = A) => `error: ${what} requires an API token, but none is saved for ${host}; no secret was created; `
+  + (host === defaultHost ? "run 'secrex token set' first, set SECREX_TOKEN, or use --oidc-rule in GitHub Actions\n"
+    : `run 'secrex token set --host ${host}' first, set SECREX_TOKEN together with SECREX_TOKEN_HOST=${host}, or use --oidc-rule in `
+      + 'GitHub Actions\n');
 
 // The secret values a sender sees, taken from the text output.
 function shown(stdout) {
   const value = label => new RegExp(`^${label}: +(\\S+)$`, 'm').exec(stdout)?.[1] ?? '';
-  return {
-    url: value('Share URL'), password: value('Password'), revoke: value('Revoke code').split('.')[1] ?? '',
-    attachment: value('Attachment password'),
-  };
+  return { password: value('Password'), revoke: value('Revoke code').split('.')[1] ?? '' };
 }
 
-const contains = (data, secret) => {
+// Finds a value also in its usual encodings.
+function contains(data, secret) {
   if (!secret) throw Error('Nothing to search for');
-  return data.includes(secret);
-};
-function containsAttachmentPassword(data, password) {
-  const bytes = passwordBytes(password);
-  return [password, password.replaceAll('-', ''), password.toLowerCase(), bytes, bytes.toString('hex'),
-    bytes.toString('base64'), Buffer.from(password).toString('base64')].some(form => data.includes(form));
+  const bytes = Buffer.from(secret);
+  return [secret, ...['hex', 'base64', 'base64url'].map(encoding => bytes.toString(encoding))].some(form => data.includes(form));
 }
+const containsAny = (data, secrets) => secrets.some(secret => contains(data, secret));
+const actionsWith = secret => requests.filter(({ raw }) => contains(raw, secret)).map(({ action }) => action);
+const processData = () => recorded().flatMap(({ args, env }) => [...args, ...env]).join('\n');
+const commandUrls = () => recorded().map(({ args }) => args.at(-1));
+const requestedUrls = () => requests.map(({ host, url }) => `https://${host}${url}`);
+const savedFiles = home => [join(home.tmp, '..'), work].flatMap(tempFiles).map(path => read(path));
 
 async function emailRefused() {
   const none = makeHome('email-none');
   const other = await homeWith('email-other', tokenB, B);
   const home = await homeWith('email-refused', tokenA);
-  const missing = `error: --email-to requires an API token, but none is saved for ${A}; `
-    + `run 'secrex token set --host ${A}' first, or set SECREX_TOKEN together with SECREX_TOKEN_HOST=${A}\n`;
-  const missingDefault = `error: --email-to requires an API token, but none is saved for ${defaultHost}; `
-    + "run 'secrex token set' first, or set SECREX_TOKEN\n";
   const invalid = 'error: --email-to requires one plain email address, such as name@example.com\n';
   for (const [name, from, args, stderr, host = A] of [
-    ['no token', none, emailTo, missing],
-    ['no token, default host', none, emailTo, missingDefault, null],
-    ['token of another host', other, emailTo, missing],
+    ['no token', none, emailTo, needsAccount('--email-to')],
+    ['no token, default host', none, emailTo, needsAccount('--email-to', defaultHost), null],
+    ['token of another host', other, emailTo, needsAccount('--email-to')],
     ['two recipients', home, [...emailTo, ...emailTo], 'error: --email-to accepts only one recipient\n'],
     ['empty address', home, ['--email-to', ''], invalid],
     ['no domain', home, ['--email-to', 'recipient'], invalid],
@@ -822,74 +865,42 @@ async function emailRefused() {
   }
 }
 
-let emailed; // { file, password, url } of the attachment created by the CLI
-
 async function emailSent() {
   const home = await homeWith('email', tokenA);
   let result = await send(home, A, emailTo, recording(home));
   check('sent, text output', {
-    exit_code: 0, requests: createdAndEmailed(200), check_headers: ['none', 'none'], stderr: '',
+    exit_code: 0, requests: createdAndEmailed(200), check_headers: ['absent', 'absent'], stderr: '',
     stdout: [...shareLines, `Email:       sent to ${recipient}`, ...passwordLines, ''],
   }, { ...sent(result), check_headers: checkLabels(), stderr: result.stderr, stdout: lines(result.stdout) }, result);
 
   const secrets = shown(result.stdout);
-  const request = requests.find(({ action }) => action === 'email');
-  const body = JSON.parse(request.body);
-  const attachment = Buffer.from(body.attachment, 'base64');
-  check('email request body', {
-    fields: ['attachment', 'to'], to: recipient, standard_base64: true, max_8_KiB: true, format: 'SECREXA1',
+  const email = requests.find(({ action }) => action === 'email');
+  check('the email request holds only the recipient', { body: { to: recipient }, temporary: inFlightBody },
+    { body: JSON.parse(email.body), temporary: email.temp });
+  const both = [secrets.password, secrets.revoke];
+  check('password and revoke code appear only on stdout', {
+    commands: requestedUrls(), on_stdout: true, in_requests: false, in_process: false, on_stderr: false, on_disk: false, temporary_files: [],
   }, {
-    fields: Object.keys(body).sort(), to: body.to, standard_base64: attachment.toString('base64') === body.attachment,
-    max_8_KiB: attachment.length <= 8192, format: attachment.toString('latin1', 0, 8),
+    commands: commandUrls(), on_stdout: both.every(secret => contains(result.stdout, secret)),
+    in_requests: requests.some(({ raw }) => containsAny(raw, both)), in_process: containsAny(processData(), [...both, tokenA]),
+    on_stderr: containsAny(result.stderr, both), on_disk: savedFiles(home).some(data => containsAny(data, both)),
+    temporary_files: readdirSync(home.tmp),
   });
-
-  // Decrypted here by an independent implementation, with the password shown to the sender.
-  const archive = decrypt(attachment, secrets.attachment);
-  const entries = readTarGz(archive);
-  check('attachment contents', {
-    entries: [{ name: fileName, type: '0', lines: ['Secrex share v1', 'URL: <url>', 'Password: <secret>', ''] }],
-    url_matches: true, password_matches: true, has_revoke_code: false,
-  }, {
-    entries: entries.map(({ name, type, text }) => ({ name, type, lines: lines(text) })),
-    url_matches: contains(entries[0].text, secrets.url), password_matches: contains(entries[0].text, secrets.password),
-    has_revoke_code: entries.some(({ text }) => contains(text, secrets.revoke)),
-  });
-
-  const curl = JSON.parse(read(recordFile));
-  const processData = curl.args.concat(curl.env).join('\n');
-  const files = [join(root, 'email'), work].flatMap(tempFiles).map(path => read(path));
-  files.push(read(recordFile));
-  const leaked = data => containsAttachmentPassword(data, secrets.attachment);
-  check('attachment password appears only on stdout', {
-    recorded_the_email_request: true, on_stdout: true, in_requests: false, in_curl_arguments_or_environment: false,
-    on_disk: false, on_stderr: false, temporary_files: [],
-  }, {
-    recorded_the_email_request: curl.args.at(-1).endsWith('/email'), on_stdout: leaked(result.stdout),
-    in_requests: requests.some(({ raw }) => leaked(raw)), in_curl_arguments_or_environment: leaked(processData),
-    on_disk: files.some(leaked), on_stderr: leaked(result.stderr), temporary_files: readdirSync(home.tmp),
-  });
-  check('temporary file while emailing holds only the request body', inFlightBody, request.temp);
-  check('other secrets stay out of the requests and the process',
-    { password_in_requests: false, revoke_code_in_requests: false, token_password_or_revoke_code_in_process: false }, {
-      password_in_requests: requests.some(({ raw }) => contains(raw, secrets.password)),
-      revoke_code_in_requests: requests.some(({ raw }) => contains(raw, secrets.revoke)),
-      token_password_or_revoke_code_in_process:
-        [tokenA, secrets.password, secrets.revoke].some(secret => contains(processData, secret)),
-    });
-  emailed = { file: attachment, password: secrets.attachment, url: secrets.url };
 
   result = await send(home, A, [...emailTo, '--json']);
   check('sent, --json', {
     exit_code: 0, requests: createdAndEmailed(200), stderr: '',
     fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['password', '<secret>'],
-      ['revokeCode', '<id>.<secret>'], ['email', 'sent'], ['attachmentPassword', '<attachment password>']],
+      ['revokeCode', '<id>.<secret>'], ['email', 'sent']],
   }, { ...sent(result), stderr: result.stderr, fields: Object.entries(JSON.parse(normalize(result.stdout))) }, result);
 }
 
+const yourself = 'give the ID and the key to the recipient yourself in two different ways';
+
 async function emailNotSent() {
   const home = await homeWith('email-failed', tokenA);
-  const notSent = cause => [['Email:       not sent'], 'error: the secret was created, but the email was not sent: '
-    + `${cause}; share the URL and password yourself through two different channels\n`];
+  const notSent = cause => [['Email:       not sent'],
+    `error: the secret was created, but the email was not sent: ${cause}; ${yourself}\n`];
   const unconfirmed = cause => [
     [`Email:       unconfirmed (it may or may not have been sent to ${recipient})`, ...passwordLines],
     'error: the secret was created, but it could not be confirmed whether the email was sent: '
@@ -897,14 +908,12 @@ async function emailNotSent() {
   const server = (code, text) => `server error (HTTP ${code}): ${text}`;
   for (const [name, reply, [emailLines, stderr]] of [
     ['202', [202, { status: 'unconfirmed' }], unconfirmed('the mail service did not confirm the message')],
-    ['400', [400, { error: 'invalid_request' }],
-      notSent(server(400, 'the server rejected the email address or attachment'))],
+    ['400', [400, { error: 'invalid_request' }], notSent(server(400, 'the server rejected the email address'))],
     ['401', [401, { error: 'invalid_token' }], notSent(server(401, 'the saved API token is invalid or has been revoked'))],
     ['404 not_found', [404, { error: 'not_found' }],
       notSent(server(404, 'the secret is no longer available to your account'))],
     ['404 no such endpoint', [404, { error: 'Endpoint not found.' }],
       notSent(server(404, 'this server does not support sending email'))],
-    ['413', [413, { error: 'too_large' }], notSent(server(413, 'the attachment is too large'))],
     ['429', [429, { error: 'rate_limited' }], notSent(server(429, 'the email limit has been reached; try again later'))],
     ['503 email_failed', [503, { error: 'email_failed' }],
       notSent(server(503, 'the mail service did not accept the message'))],
@@ -957,120 +966,7 @@ async function emailNotSent() {
   }, result);
 }
 
-const opening = (file, extra = []) =>
-  ['receive', ...at(A), '--attachment', file, '--attachment-password-file', 'attachment.pw', ...extra];
-const workFiles = () => tempFiles(work).sort();
-
-// Writes the attachment and its password, runs receive, and reports what it did.
-async function openWith(home, data, password, out) {
-  writeFileSync(join(work, 'share.enc'), data);
-  writeFileSync(join(work, 'attachment.pw'), password);
-  const before = workFiles();
-  const result = await run(home, opening('share.enc', ['--out', `${out}.txt`, '--session-out', `${out}.session`]));
-  return { result, new_files: workFiles().filter(path => !before.includes(path)).length };
-}
-const refused = (exit_code, stderr) => ({ exit_code, requests: [], stdout: '', stderr, new_files: 0 });
-const refusal = ({ result, new_files }) =>
-  ({ ...sent(result), stdout: result.stdout, stderr: result.stderr, new_files });
-
-async function receiveAttachment() {
-  if (!emailed) throw Error('No attachment from the previous group');
-  const home = makeHome('recipient');
-  const { file, password } = emailed;
-  const changed = index => {
-    const copy = Buffer.from(file);
-    copy[index < 0 ? copy.length + index : index] ^= 1;
-    return copy;
-  };
-  const source = '; the password came from --attachment-password-file\n';
-  const wrong = `error: cannot open the attachment: the attachment password is wrong or the file is damaged${source}`;
-  const invalid = 'error: this file is not a valid Secrex attachment\n';
-  const badPassword = `error: invalid attachment password format (expected 32 letters and digits in groups of 4)${source}`;
-  for (const [name, data, typed, code, stderr] of [
-    ['wrong password', file, newPassword(), 5, wrong],
-    ['malformed password', file, password.slice(0, -1), 2, badPassword],
-    ['changed salt', changed(8), password, 5, wrong], ['changed nonce', changed(24), password, 5, wrong],
-    ['changed ciphertext', changed(40), password, 5, wrong], ['changed tag', changed(-1), password, 5, wrong],
-    ['cut off', file.subarray(0, -1), password, 5, wrong],
-    ['one byte appended', Buffer.concat([file, Buffer.alloc(1)]), password, 5, wrong],
-    ['wrong magic', changed(0), password, 5, invalid], ['empty', Buffer.alloc(0), password, 5, invalid],
-    ['over 8 KiB', Buffer.concat([file, Buffer.alloc(8192)]), password, 5, invalid],
-  ]) {
-    const outcome = await openWith(home, data, typed, `refused-${name.replaceAll(' ', '-')}`);
-    check(name, refused(code, stderr), refusal(outcome), outcome.result);
-  }
-
-  const { result, new_files } = await openWith(home, file, `${password}\r\n`, 'opened');
-  const text = name => (existsSync(join(work, name)) ? read(join(work, name), 'utf8') : 'missing');
-  const claimed = { exit_code: 0, requests: [['claim', A, 'none', 200]] };
-  check('correct password', { ...claimed, new_files: 2, text: '密信 message\r\n' },
-    { ...sent(result), new_files, text: text('opened.txt') }, result);
-  const loose = await run(home, ['receive', ...at(A), '--attachment', 'share.enc', '--attachment-password-file', '-', '--stdout'],
-    { input: password.toLowerCase().replaceAll('-', ' ') });
-  check('lower case with spaces, from stdin', { ...claimed, stdout: '密信 message\r\n' },
-    { ...sent(loose), stdout: loose.stdout }, loose);
-  const fromVariable = await run(home, ['receive', ...at(A), '--attachment', 'share.enc', '--stdout'],
-    { env: { SECREX_ATTACHMENT_PASSWORD: password.toLowerCase().replaceAll('-', ' ') } });
-  check('lower case with spaces, from SECREX_ATTACHMENT_PASSWORD', { ...claimed, stdout: '密信 message\r\n' },
-    { ...sent(fromVariable), stdout: fromVariable.stdout }, fromVariable);
-
-  const typed = await terminal(home, ['receive', ...at(A), '--attachment', 'share.enc', '--out', 'typed.txt'],
-    [{ text: 'Attachment password (input is hidden)', send: `${password}\r` }]);
-  check('hidden prompt', { ...claimed, password_visible: false, echo_after: true, text: '密信 message\r\n' }, {
-    ...sent(typed), echo_after: typed.echo_after, text: text('typed.txt'),
-    password_visible: password.split('-').slice(0, 7).some((part, i, all) => typed.screen.includes(`${part}-${all[i + 1]}`)),
-  }, typed);
-
-  const elsewhere = await run(home, ['receive', '--host', B, '--attachment', 'share.enc', '--attachment-password-file',
-    'attachment.pw', '--stdout']);
-  check('attachment for another host', { exit_code: 2, requests: [], stdout: '' },
-    { ...sent(elsewhere), stdout: elsewhere.stdout }, elsewhere);
-}
-
-async function unsafeAttachments() {
-  const home = makeHome('unsafe');
-  const share = await send(home, A, outputs('unsafe'));
-  if (share.exit_code !== 0) throw Error(`setup: send exited with ${share.exit_code}: ${share.stderr}`);
-  const content = name => read(join(work, `unsafe.${name}`), 'utf8').trim();
-  const [url, secret] = [content('url'), content('pw')];
-  const text = `Secrex share v1\nURL: ${url}\nPassword: ${secret}\n`;
-  const good = entry(fileName, text);
-  const link = (type, name = fileName) => entry(name, '', { type, link: 'unsafe.rev' });
-  const pax = value => entry('PaxHeader', `${String(value.length + 9)} path=${value}\n`, { type: 'x' });
-
-  // Control: the archives below are refused for their contents, not because this encoder is wrong.
-  const password = newPassword();
-  const control = await openWith(home, encrypt(tarGz(good), password), password, 'control');
-  check('control: a correct archive made by this test opens',
-    { exit_code: 0, requests: [['claim', A, 'none', 200]], new_files: 2 },
-    { ...sent(control.result), new_files: control.new_files }, control.result);
-
-  for (const [name, archive] of [
-    ['path traversal', tarGz(entry(`../${fileName}`, text))],
-    ['path traversal with backslash', tarGz(entry(`..\\${fileName}`, text))],
-    ['absolute path', tarGz(entry(`/tmp/${fileName}`, text))],
-    ['subdirectory', tarGz(entry(`dir/${fileName}`, text))],
-    ['path traversal in a PAX header', tarGz(pax(`../${fileName}`), good)],
-    ['path traversal in a GNU long name', tarGz(entry('././@LongLink', `../${fileName}\0`, { type: 'L' }), good)],
-    ['symlink', tarGz(link('2'))], ['hard link', tarGz(link('1'))], ['directory', tarGz(link('5'))],
-    ['second file', tarGz(good, entry('extra.txt', 'extra'))], ['second file first', tarGz(entry('extra.txt', 'extra'), good)],
-    ['same file twice', tarGz(good, good)], ['symlink after the file', tarGz(good, link('2', 'extra'))],
-    ['text over 1 KiB', tarGz(entry(fileName, text + 'x'.repeat(1024)))],
-    ['decompression bomb', tarGz(good, Buffer.alloc(4 * 1024 * 1024))],
-    ['size beyond the archive', gzipSync(entry(fileName, text, { size: 1023 }))],
-    ['data after the end of the tar', tarGz(good, Buffer.alloc(1024), Buffer.alloc(512, 1))],
-    ['data after the gzip stream', Buffer.concat([tarGz(good), Buffer.from('extra')])],
-    ['second gzip stream', Buffer.concat([tarGz(good), tarGz(good)])],
-    ['empty archive', tarGz()], ['not an archive', Buffer.from(text)],
-    ['extra line in the text', tarGz(entry(fileName, `${text}Revoke code: none\n`))],
-    ['plain HTTP link', tarGz(entry(fileName, text.replace('https:', 'http:')))],
-  ]) {
-    const data = encrypt(archive, password);
-    if (data.length > 8192) throw Error(`${name}: ${data.length} bytes would be refused for its size alone`);
-    const outcome = await openWith(home, data, password, `unsafe-${name.replaceAll(' ', '-')}`);
-    check(name, refused(5, 'error: the attachment contents are not in the expected format\n'), refusal(outcome), outcome.result);
-  }
-}
+const refusedClaims = count => Array(count).fill(['claim', A, 'none', 404]);
 
 async function unsavedOutput() {
   const home = await homeWith('unsaved', tokenA);
@@ -1091,41 +987,30 @@ async function unsavedOutput() {
 // /dev/full stands in for a full disk.
 async function lostJson() {
   const home = await homeWith('lost-json', tokenA);
-  const cannotOpen = 'its attachment cannot be opened without the lost attachment password';
-  for (const [name, reply, email] of [
-    ['email sent', [200, { status: 'sent' }], `the email was sent, but ${cannotOpen}`],
-    ['email unconfirmed', [202, { status: 'unconfirmed' }], 'it could not be confirmed whether the email was sent: '
-      + `the mail service did not confirm the message; if it arrives, ${cannotOpen}`],
-    ['email not sent', [503, { error: 'email_failed' }],
-      'the email was not sent: server error (HTTP 503): the mail service did not accept the message'],
+  const key = newKey();
+  accountKeys = [key];
+  const lost = values => `error: the secret was created, but the JSON output could not be written, so the ${values} are lost, `
+    + 'except for values saved with --url-out, --password-out, or --revoke-out; ';
+  const cannotOpen = 'the secret cannot be opened without the lost password; send the secret again';
+  const canOpen = 'the recipient can open the secret with the key that you still have';
+  const unconfirmed = 'it could not be confirmed whether the email was sent: the mail service did not confirm the message; if it arrives, ';
+  const notSent = 'the email was not sent: server error (HTTP 503): the mail service did not accept the message; send the secret again';
+  for (const [name, reply, withPassword, withKey] of [
+    ['email sent', [200, { status: 'sent' }], `the email was sent, and ${cannotOpen}`, `the email was sent, and ${canOpen}`],
+    ['email unconfirmed', [202, { status: 'unconfirmed' }], unconfirmed + cannotOpen,
+      `${unconfirmed}${canOpen}, so check with the recipient before sending the secret again`],
+    ['email not sent', [503, { error: 'email_failed' }], notSent, notSent],
   ]) {
     emailReply = reply;
-    const result = await send(home, A, [...emailTo, '--json'], { stdout: '/dev/full' });
+    let result = await send(home, A, [...emailTo, '--json'], { stdout: '/dev/full' });
     // The exact text also proves that no secret value is in it.
-    check(`${name}, stderr is a pipe`, {
-      exit_code: 7, requests: createdAndEmailed(reply[0]),
-      stderr: 'error: the secret was created, but the JSON output could not be written, so the link, password, revoke code, and '
-        + 'attachment password are lost, except for values saved with --url-out, --password-out, or --revoke-out; '
-        + `${email}; send the secret again\n`,
-    }, { ...sent(result), stderr: result.stderr }, result);
-  }
-
-  // The sender still has a chosen password, so the message must not call it lost.
-  chosen = newChosen();
-  const canOpen = 'the recipient can open its attachment with the attachment password that you provided';
-  for (const [name, reply, email] of [
-    ['email sent', [200, { status: 'sent' }], `the email was sent, and ${canOpen}`],
-    ['email unconfirmed', [202, { status: 'unconfirmed' }], 'it could not be confirmed whether the email was sent: the mail service did '
-      + `not confirm the message; if it arrives, ${canOpen}, so check with the recipient before sending the secret again`],
-    ['email not sent', [503, { error: 'email_failed' }],
-      'the email was not sent: server error (HTTP 503): the mail service did not accept the message; send the secret again'],
-  ]) {
-    emailReply = reply;
-    const result = await send(home, A, [...emailTo, '--json'], { stdout: '/dev/full', env: { SECREX_ATTACHMENT_PASSWORD: chosen } });
-    check(`${name}, chosen attachment password`, {
-      exit_code: 7, requests: createdAndEmailed(reply[0]),
-      stderr: 'error: the secret was created, but the JSON output could not be written, so the link, password, and revoke code are lost, '
-        + `except for values saved with --url-out, --password-out, or --revoke-out; ${email}\n`,
+    check(`${name}, random password`,
+      { exit_code: 7, requests: createdAndEmailed(reply[0]), stderr: `${lost('link, password, and revoke code')}${withPassword}\n` },
+      { ...sent(result), stderr: result.stderr }, result);
+    result = await send(home, A, [...emailTo, '--json'], { stdout: '/dev/full', env: keyEnv(key) });
+    check(`${name}, preset key`, {
+      exit_code: 7, requests: [['salt', A, 'token A', 200], ...createdAndEmailed(reply[0])],
+      stderr: `${lost('link and revoke code')}${withKey}\n`,
     }, { ...sent(result), stderr: result.stderr }, result);
   }
 
@@ -1133,7 +1018,6 @@ async function lostJson() {
   const result = await terminal(home, ['send', ...at(A), '--message-file', 'message', ...emailTo, '--json'], [], {},
     { redirect: { stdout: '/dev/full' } });
   const expected = ['"url": "<url>"', '"password": "<secret>"', '"revokeCode": "<id>.<secret>"',
-    '"attachmentPassword": "<attachment password>"',
     'error: failed to write JSON output to stdout; it was written to stderr instead'];
   check('stderr is a terminal', { exit_code: 7, requests: createdAndEmailed(200), shown: expected },
     { ...sent(result), shown: shownOn(result, expected) }, result);
@@ -1144,8 +1028,7 @@ let cases = 0;
 
 // Puts a secret on the mock server and gives it an empty folder of its own to be received in.
 // These shares are strict: like the real server, they accept only the first session, until it ends.
-// With chosenPassword, the attachment has that password and may have other settings than usual.
-function place(secret, { chosenPassword, settings } = {}) {
+function place(secret) {
   const { id, claim, password, payload } = sealSecret(secret);
   const share = { payload, claim, expiresAt: Date.now() + 300_000, strict: true };
   shares.set(id, share);
@@ -1155,17 +1038,14 @@ function place(secret, { chosenPassword, settings } = {}) {
   mkdirSync(cwd, { recursive: true });
   mkdirSync(inputs);
   const url = `https://${A}/secrex/${id}`;
-  const filePassword = chosenPassword ?? newPassword();
-  const archive = tarGz(entry(fileName, `Secrex share v1\nURL: ${url}\nPassword: ${password}\n`));
-  const data = chosenPassword ? encryptChosen(archive, chosenPassword, settings) : encrypt(archive, filePassword);
   const write = (name, data) => {
     writeFileSync(join(inputs, name), data);
     return join(inputs, name);
   };
+  const keyFile = write('pw', password);
   return {
-    share, dir, cwd, id, url, password, filePassword, data,
-    link: ['--url-file', write('url', url), '--password-file', write('pw', password)],
-    attachment: ['--attachment', write('secrex-share.tar.gz.enc', data), '--attachment-password-file', write('attachment.pw', filePassword)],
+    share, dir, cwd, id, url, password, keyFile,
+    link: ['--url-file', write('url', url), '--password-file', keyFile], argument: [id, '--key-file', keyFile],
   };
 }
 
@@ -1227,7 +1107,7 @@ const summary = (files, end) => `Decrypted secret (text: ${Buffer.byteLength(bod
 
 async function automaticFolder() {
   const home = makeHome('automatic');
-  for (const from of ['link', 'attachment']) {
+  for (const from of ['link', 'argument']) {
     const item = place(full);
     const result = await receiveIn(home, item, ['--stdout'], { from });
     check(`only --stdout, from ${from}`, {
@@ -1239,7 +1119,7 @@ async function automaticFolder() {
     }, { ...sent(result), stdout: result.stdout, stderr: messages(result, item, home), files: tree(item.dir) }, result);
   }
 
-  for (const from of ['link', 'attachment']) {
+  for (const from of ['link', 'argument']) {
     const item = place(full);
     let atEnd;
     item.share.onEnd = () => { atEnd = tree(item.dir); };
@@ -1344,7 +1224,7 @@ async function refusedBeforeClaiming() {
   const cannotUse = /^error: cannot (use|write to) --attachments-dir: /;
   for (const [name, args, prepare, message, { exit_code = 6, files = {}, from = 'link' } = {}] of [
     ['current folder not writable', ['--stdout'], item => lock(item.cwd), cannotSave],
-    ['current folder not writable, from attachment', ['--stdout'], item => lock(item.cwd), cannotSave, { from: 'attachment' }],
+    ['current folder not writable, from argument', ['--stdout'], item => lock(item.cwd), cannotSave, { from: 'argument' }],
     ['--attachments-dir missing', ['--stdout', '--attachments-dir', 'missing'], () => {}, cannotUse],
     ['--attachments-dir not writable', ['--stdout', '--attachments-dir', 'locked'], locked, cannotUse],
     ['--attachments-dir is a symlink', ['--stdout', '--attachments-dir', 'link'],
@@ -1376,14 +1256,14 @@ async function refusedBeforeClaiming() {
   }, { ...sent(result), files: tree(item.dir) }, result);
 
   item = place(full);
-  writeFileSync(item.attachment[3], newPassword());
-  result = await receiveIn(home, item, ['--stdout'], { from: 'attachment' });
-  check('wrong attachment password creates no folder', { exit_code: 5, requests: [], stdout: '', files: {} },
+  writeFileSync(item.keyFile, newSharePassword());
+  result = await receiveIn(home, item, ['--stdout'], { from: 'argument' });
+  check('wrong key creates no folder', { exit_code: 4, requests: refusedClaims(1), stdout: '', files: {} },
     { ...sent(result), stdout: result.stdout, files: tree(item.dir) }, result);
 }
 
 const again = path => 'error: part of the secret could not be saved, as listed above. It was not destroyed on the server. '
-  + 'Until <expiry> you can receive it again: use the same link or attachment and password, add --session-file with the path '
+  + 'Until <expiry> you can receive it again: use the same ID or link and key, add --session-file with the path '
   + `${path}, and choose output paths that do not exist yet`;
 
 // Follows the printed instructions from another folder. The mock accepts only the original session.
@@ -1410,7 +1290,7 @@ async function partlySaved() {
   let home = makeHome('partly-out');
   let item = place(secret);
   item.share.onClaim = () => writeFileSync(join(item.cwd, 'text.txt'), 'other', { mode: 0o644 });
-  let result = await receiveIn(home, item, ['--out', 'text.txt', '--title-out', 'title.txt', '--end'], { from: 'attachment' });
+  let result = await receiveIn(home, item, ['--out', 'text.txt', '--title-out', 'title.txt', '--end'], { from: 'argument' });
   check(name, {
     ...failure, stdout: '',
     stderr: [savedFile, folderNotice, 'Title: saved to title.txt', 'Text: NOT SAVED: <reason>', again(`${auto}/secrex-session.json`), ''],
@@ -1647,56 +1527,45 @@ async function sendWithoutTerminal() {
     { ...sent(result), shown: shownOn(result, [noContent, typing]) }, result);
 }
 
+const keyPrompt = 'Extraction key or password (input is hidden):';
+
 async function beforeTextPrompt() {
   const home = makeHome('before-prompt');
   writeFileSync(join(work, 'long-title'), 'x'.repeat(121));
   mkdirSync(join(work, 'locked'));
   lock(join(work, 'locked'));
-  for (const [name, args, exit_code, message] of [
+  const withToken = await homeWith('before-prompt-token', tokenA);
+  for (const [name, args, exit_code, message, from = home, env = {}] of [
     ['--email-to without a token', emailTo, 2, `error: --email-to requires an API token, but none is saved for ${A}`],
     ['title too long', ['--title-file', 'long-title'], 2, 'title exceeds'],
     ['output file not writable', ['--url-out', join('locked', 'typed.url')], 6, 'error: cannot write output file'],
+    ['SECREX_KEY as a guest', [], 2, 'error: the key in SECREX_KEY is a preset key, which requires an API token', home, keyEnv(newKey())],
+    ['SECREX_KEY cannot be used', [], 2, 'error: the key in SECREX_KEY cannot be a preset key: it is shorter than 16 characters; '
+      + 'no secret was created', withToken, keyEnv(choose('fifteen letters'))],
+    ['--key-file - without a text', ['--key-file', '-'], 2, 'error: --key-file - uses stdin, so the text cannot come from there; use '
+      + '--message-file <path>, --message, or --attach as well; no secret was created', withToken],
   ]) {
-    const result = await terminal(home, ['send', ...at(A), ...args], []);
+    const result = await terminal(from, ['send', ...at(A), ...args], [], env);
     check(name, { exit_code, requests: [], shown: [message] },
-      { ...sent(result), shown: shownOn(result, [message, typing]) }, result);
-  }
-
-  const withToken = await homeWith('before-prompt-token', tokenA);
-  for (const [name, args, env, message] of [
-    ['SECREX_ATTACHMENT_PASSWORD cannot be used', [], { SECREX_ATTACHMENT_PASSWORD: choose('fifteen letters') },
-      'error: the attachment password in SECREX_ATTACHMENT_PASSWORD cannot be used: it is shorter than 16 characters; no secret was created'],
-    ['--attachment-password-file - without a text', ['--attachment-password-file', '-'], {},
-      'error: --attachment-password-file - uses stdin, so the text cannot be typed; use --message-file <path>, --message, or --attach as '
-        + 'well; no secret was created'],
-  ]) {
-    const result = await terminal(withToken, ['send', ...at(A), ...emailTo, ...args], [], env);
-    check(name, { exit_code: 2, requests: [], shown: [message] },
-      { ...sent(result), shown: shownOn(result, [message, typing]) }, result);
+      { ...sent(result), shown: shownOn(result, [message, typing, keyPrompt]) }, result);
   }
 }
 
-const sharePrompt = 'Password (input is hidden):';
-const attachmentPrompt = 'Attachment password (input is hidden):';
 const receiveTyped = (home, item, args, steps) => terminal(home, ['receive', ...args], steps, {}, { cwd: item.cwd });
 const passwordFile = item => item.link.slice(2);
-const attachmentFile = item => item.attachment[1];
-const attachmentPasswordFile = item => item.attachment.slice(2);
 const newSharePassword = () => randomBytes(32).toString('base64url');
-const passwordShown = (result, item) =>
-  [item.password, item.filePassword].some(password => (result.stdout + result.stderr).includes(password.slice(0, 20)));
+const passwordShown = (result, item) => (result.stdout + result.stderr).includes(item.password.slice(0, 20));
 
 async function oneArgument() {
   const home = makeHome('one-argument');
   const saved = { [autoFolder]: folder, [`${autoFolder}secrex-title.txt`]: f('The title'),
     [`${autoFolder}report.txt`]: f('first'), [`${autoFolder}notes.txt`]: f('second') };
-  for (const [name, args, prompt, password] of [
-    ['ID', item => [item.id, ...at(A)], sharePrompt, item => item.password],
-    ['share link', item => [item.url, ...at(A)], sharePrompt, item => item.password],
-    ['attachment', item => [attachmentFile(item), ...at(A)], attachmentPrompt, item => item.filePassword],
+  for (const [name, args] of [
+    ['ID', item => [item.id, ...at(A)]],
+    ['share link', item => [item.url, ...at(A)]],
   ]) {
     const item = place(full);
-    const result = await receiveTyped(home, item, args(item), [{ text: prompt, send: `${password(item)}\r` }]);
+    const result = await receiveTyped(home, item, args(item), [{ text: keyPrompt, send: `${item.password}\r` }]);
     check(name, { exit_code: 0, requests: claimed, shown: [bodyText], password_shown: false, echo_after: true, files: saved }, {
       ...sent(result), shown: shownOn(result, [bodyText]), password_shown: passwordShown(result, item),
       echo_after: result.echo_after, files: tree(item.dir),
@@ -1713,9 +1582,8 @@ async function oneArgument() {
   }, { ...sent(result), stdout: result.stdout, files: tree(item.dir) }, result);
 
   item = place(full);
-  result = await run(home, ['receive', attachmentFile(item), ...at(A), ...attachmentPasswordFile(item), '--session-out', 'session.json'],
-    { cwd: item.cwd });
-  check('attachment with only --session-out', {
+  result = await run(home, ['receive', item.url, ...at(A), ...passwordFile(item), '--session-out', 'session.json'], { cwd: item.cwd });
+  check('share link with only --session-out', {
     exit_code: 0, requests: claimed, stdout: '',
     files: { ...saved, 'cwd/session.json': f('<session>'), [`${autoFolder}secrex-text.txt`]: f(bodyText) },
   }, { ...sent(result), stdout: result.stdout, files: tree(item.dir, item.share) }, result);
@@ -1724,6 +1592,7 @@ async function oneArgument() {
 async function argumentForms() {
   const home = makeHome('argument-forms');
   const dashed = () => Buffer.concat([Buffer.from([0xf8]), randomBytes(15)]); // the ID starts with "-"
+  const twoDashes = () => Buffer.concat([Buffer.from([0xfb, 0xe0]), randomBytes(14)]); // the ID starts with "--"
   const opened = [['claim', A, 'none', 200]];
   for (const [name, args, { requests: expected = opened, prepare = () => {}, idBytes } = {}] of [
     ['flags before the ID', item => [...at(A), ...passwordFile(item), item.id]],
@@ -1731,10 +1600,10 @@ async function argumentForms() {
     ['no --host', item => [item.id, ...passwordFile(item)], { requests: [['claim', defaultHost, 'none', 200]] }],
     ['ID starting with "-"', item => [item.id, ...at(A), ...passwordFile(item)], { idBytes: dashed() }],
     ['ID starting with "-", after --', item => [...at(A), ...passwordFile(item), '--', item.id], { idBytes: dashed() }],
+    ['ID starting with "--"', item => [item.id, ...at(A), ...passwordFile(item)], { idBytes: twoDashes() }],
+    ['ID starting with "--", after the flags', item => [...at(A), ...passwordFile(item), item.id], { idBytes: twoDashes() }],
     ['file with the name of the ID', item => [item.id, ...at(A), ...passwordFile(item)],
-      { prepare: item => writeFileSync(join(item.cwd, item.id), 'not an attachment') }],
-    ['./ and the name of the ID', item => [`./${item.id}`, ...at(A), ...attachmentPasswordFile(item)],
-      { prepare: item => writeFileSync(join(item.cwd, item.id), read(attachmentFile(item))) }],
+      { prepare: item => writeFileSync(join(item.cwd, item.id), 'not a secret') }],
   ]) {
     const item = place({ text: bodyText, idBytes });
     prepare(item);
@@ -1749,37 +1618,36 @@ async function argumentForms() {
   check('with --session-file', { exit_code: 0, requests: opened, stdout: bodyText }, { ...sent(result), stdout: result.stdout }, result);
 }
 
+const unknownArgument = 'error: the argument is not a complete secret ID or share link; use secrex receive <ID> or secrex receive '
+  + '<share link>; the key is not an argument, you are asked for it\n';
+
 async function refusedArguments() {
   const home = makeHome('refused-arguments');
-  const unknown = 'error: the argument is not a complete secret ID or share link, and there is no file with that name; use one of '
-    + 'these: secrex receive <ID>, secrex receive <share link>, or secrex receive secrex-share.tar.gz.enc; the password is not an '
-    + 'argument, you are asked for it\n';
-  const combined = 'error: an ID, share link, or attachment file given as an argument cannot be combined with --url-file or --attachment\n';
-  for (const [name, args, stderr, exit_code = 2] of [
-    ['no such file', () => ['missing.enc', ...at(A)], unknown],
-    ['-', () => ['-', ...at(A)], unknown],
-    ['empty', () => ['', ...at(A)], unknown],
-    ['folder', item => [item.dir, ...at(A)], 'error: failed to read the attachment\n', 6],
-    ['two arguments', item => [item.id, ...at(A), item.url], 'error: receive accepts only one ID, share link, or attachment file\n'],
-    ['with --url-file', item => [item.id, ...at(A), ...item.link], combined],
-    ['with --attachment', item => [item.id, ...at(A), ...item.attachment], combined],
+  const badFlags = "error: invalid flags for receive (run 'secrex receive --help' for usage)\n";
+  for (const [name, args, stderr] of [
+    ['name of an old attachment', () => ['secrex-share.tar.gz.enc', ...at(A)], unknownArgument],
+    ['-', () => ['-', ...at(A)], unknownArgument],
+    ['empty', () => ['', ...at(A)], unknownArgument],
+    ['folder', item => [item.dir, ...at(A)], unknownArgument],
+    ['two arguments', item => [item.id, ...at(A), item.url], 'error: receive accepts only one ID or share link\n'],
+    ['with --url-file', item => [item.id, ...at(A), ...item.link],
+      'error: an ID or share link given as an argument cannot be combined with --url-file\n'],
     ['link with the password', item => [`${item.url}#${item.password}`, ...at(A)],
       'error: a link with a password (the part from # on) is not accepted as an argument, because arguments stay in the shell '
-      + 'history; leave out that part and type the password when asked, or save the whole link in a file and use --url-file <path>\n'],
+      + 'history; leave out that part and type it when asked, or save the whole link in a file and use --url-file <path>\n'],
     ['link and --host differ', item => [item.url, ...at(B)], 'error: --host does not match the share URL host\n'],
     ['link to another server without --host', item => [item.url],
       `error: share URL host does not match default host (${defaultHost}); pass --host <hostname> to target another HTTPS Secrex server\n`],
-    ['share password', () => [`A${newSharePassword().slice(1)}`, ...at(A)], unknown],
-    ['share password starting with "-"', () => [`-${newSharePassword().slice(1)}`, ...at(A)],
-      "error: invalid flags for receive (run 'secrex receive --help' for usage)\n"],
-    ['attachment password', item => [item.filePassword, ...at(A)], unknown],
+    ['share password', () => [`A${newSharePassword().slice(1)}`, ...at(A)], unknownArgument],
+    ['share password starting with "-"', () => [`-${newSharePassword().slice(1)}`, ...at(A)], badFlags],
+    ['chosen password', () => [newKey(), ...at(A)], unknownArgument],
+    ['misspelled flag as long as an ID', item => ['--abcdefghijklmnopqrsg', item.id, ...at(A)], badFlags],
   ]) {
     const item = place(full);
     const typed = args(item);
     const result = await run(home, ['receive', ...typed], { cwd: item.cwd });
-    // Only the arguments that hold a password are long enough to count here.
-    const secrets = [item.password, item.filePassword, ...typed.filter(arg => /password/.test(name) && arg.length > 30)];
-    check(name, { exit_code, requests: [], stdout: '', stderr, password_shown: false }, {
+    const secrets = [item.password, ...typed.filter(arg => /password/.test(name) && arg !== A && arg !== '--host')];
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, password_shown: false }, {
       ...sent(result), stdout: result.stdout, stderr: result.stderr, password_shown: secrets.some(secret => leaks(result, secret)),
     }, result);
   }
@@ -1787,62 +1655,62 @@ async function refusedArguments() {
 
 const tryAgain = left => `Try again, or press Ctrl+C to stop (${left} left).`;
 const [twoLeft, oneLeft] = [tryAgain('2 tries'), tryAgain('1 try')];
-// Types the passwords at the first, second and third prompt.
-const typePasswords = (prompt, passwords) => passwords.map((password, i) =>
-  ({ text: prompt, ...(i > 0 && { after: ['(2 tries left)', '(1 try left)'][i - 1] }), send: `${password}\r` }));
-const refusedClaims = count => Array(count).fill(['claim', A, 'none', 404]);
+// Types the keys at the first, second and third prompt.
+const typeKeys = keys => keys.map((key, i) =>
+  ({ text: keyPrompt, ...(i > 0 && { after: ['(2 tries left)', '(1 try left)'][i - 1] }), send: `${key}\r` }));
 
-// Runs the cases of one prompt: [name, passwords typed, expected exit code, requests, messages in order].
-async function passwordCases(home, prompt, argument, cases, placeOptions = () => ({})) {
+async function typedKey() {
+  const home = makeHome('typed-key');
+  const wrong = 'Either the ID or key is wrong, or the secret is no longer available because it was opened or cancelled, or has '
+    + 'expired. The server does not say which.';
+  const nothing = 'No key was entered. Nothing was sent to the server.';
+  const reply = answered => item => { item.share.reply = answered; };
+  const right = item => [item.password];
+  // [name, keys typed, expected exit code, requests, messages in order, preparation, secret, more arguments]
+  const cases = [
+    ['wrong, then right', item => [newSharePassword(), item.password], 0, [...refusedClaims(1), ...claimed], [wrong, twoLeft, bodyText]],
+    ['wrong three times', () => [newSharePassword(), 'too-short', newSharePassword()], 4, refusedClaims(3),
+      [wrong, twoLeft, oneLeft, `error: server error (HTTP 404): ${unavailable}`]],
+    ['chosen key: wrong, then right', item => [newKey(), item.password], 0, [...refusedClaims(1), ...claimed], [wrong, twoLeft, bodyText],
+      undefined, { key: newKey() }],
+    ['--key-file - in a terminal: wrong, then right', item => [newKey(), item.password], 0, [...refusedClaims(1), ...claimed],
+      [wrong, twoLeft, bodyText], undefined, { key: newKey() }, ['--key-file', '-']],
+    ['empty, then right', item => ['', item.password], 0, claimed, [nothing, twoLeft, bodyText]],
+    ['empty three times', () => ['', '', ''], 2, [], [nothing, twoLeft, oneLeft, 'error: no key was entered; the secret was not opened']],
+    // The secret may have been opened, so there is no other try.
+    ['another 404', right, 4, refusedClaims(1), ['error: server error (HTTP 404): Secret not found.'],
+      reply([404, { error: 'Secret not found.' }])],
+    ['429', right, 4, [['claim', A, 'none', 429]], ['error: server error (HTTP 429): Too many requests.'],
+      reply([429, { error: 'Too many requests.' }])],
+    ['500', right, 4, [['claim', A, 'none', 500]], ['error: server error (HTTP 500): Not working.'], reply([500, { error: 'Not working.' }])],
+    ['connection dropped', right, 3, [['claim', A, 'none', undefined]], ['error: network transport error:'], reply('drop')],
+  ];
   const all = [...new Set(cases.flatMap(([, , , , messages]) => messages))];
-  for (const [name, passwords, exit_code, expected, messages, prepare = () => {}] of cases) {
-    const item = place({ text: bodyText }, placeOptions());
+  for (const [name, keys, exit_code, expected, messages, prepare = () => {}, secret = {}, args = []] of cases) {
+    const item = place({ text: bodyText, ...secret });
     prepare(item);
-    const result = await receiveTyped(home, item, [argument(item), ...at(A)], typePasswords(prompt, passwords(item)));
+    const result = await receiveTyped(home, item, [item.id, ...at(A), ...args], typeKeys(keys(item)));
     check(name, { exit_code, requests: expected, shown: all.filter(text => messages.includes(text)), password_shown: false,
       echo_after: true }, { ...sent(result), shown: shownOn(result, all), password_shown: passwordShown(result, item),
       echo_after: result.echo_after }, result);
   }
-}
 
-async function typedSharePassword() {
-  const wrong = 'Either the ID or password is wrong, or the secret is no longer available because it was opened or cancelled, or has '
-    + 'expired. The server does not say which.';
-  const incomplete = 'This is not a complete password, which has 43 characters. Nothing was sent to the server.';
-  const reply = answered => item => { item.share.reply = answered; };
-  const once = item => [item.password];
-  await passwordCases(makeHome('typed-password'), sharePrompt, item => item.id, [
-    ['wrong, then right', item => [newSharePassword(), item.password], 0, [...refusedClaims(1), ...claimed], [wrong, twoLeft, bodyText]],
-    ['wrong three times', () => [newSharePassword(), newSharePassword(), newSharePassword()], 4, refusedClaims(3),
-      [wrong, twoLeft, oneLeft, `error: server error (HTTP 404): ${unavailable}`]],
-    ['incomplete three times', () => ['too-short', '', 'too-short'], 2, [],
-      [incomplete, twoLeft, oneLeft, 'error: invalid share password format']],
-    // The secret may have been opened, so there is no other try.
-    ['another 404', once, 4, refusedClaims(1), ['error: server error (HTTP 404): Not found.'], reply([404, { error: 'Not found.' }])],
-    ['429', once, 4, [['claim', A, 'none', 429]], ['error: server error (HTTP 429): busy'], reply([429, { error: 'busy' }])],
-    ['500', once, 4, [['claim', A, 'none', 500]], ['error: server error (HTTP 500): broken'], reply([500, { error: 'broken' }])],
-    ['connection dropped', once, 3, [['claim', A, 'none', undefined]], ['error: network transport error:'], reply('drop')],
-  ]);
-}
-
-async function typedAttachmentPassword() {
-  const wrong = 'The attachment password is wrong, or the file is damaged. The secret has not been used up.';
-  const incomplete = 'This is not a complete attachment password, which has 32 letters and digits.';
-  await passwordCases(makeHome('typed-attachment'), attachmentPrompt, attachmentFile, [
-    ['wrong, then right', item => [newPassword(), item.filePassword], 0, claimed, [wrong, twoLeft, bodyText]],
-    ['wrong three times', () => [newPassword(), newPassword(), newPassword()], 5, [], [wrong, twoLeft, oneLeft,
-      'error: cannot open the attachment: the attachment password is wrong or the file is damaged']],
-    ['incomplete three times', () => ['ABCD', '', 'ABCD'], 2, [], [incomplete, twoLeft, oneLeft,
-      'error: invalid attachment password format (expected 32 letters and digits in groups of 4)']],
-  ]);
-
-  const tooShort = 'This cannot be the attachment password: it is shorter than 16 characters.';
-  await passwordCases(makeHome('typed-chosen'), attachmentPrompt, attachmentFile, [
-    ['chosen password: wrong, then right', item => [newChosen(), item.filePassword], 0, claimed, [wrong, twoLeft, bodyText]],
-    ['chosen password: too short, then right', item => ['ABCD', item.filePassword], 0, claimed, [tooShort, twoLeft, bodyText]],
-    ['chosen password: too short three times', () => ['ABCD', '', 'ABCD'], 2, [],
-      [tooShort, twoLeft, oneLeft, 'error: invalid attachment password: it is shorter than 16 characters']],
-  ], () => ({ chosenPassword: newChosen() }));
+  const sender = await homeWith('typed-key-sender', tokenA);
+  const args = ['send', ...at(A), '--message-file', 'message', '--key-file', '-'];
+  const key = newKey();
+  accountKeys = [key];
+  let result = await terminal(sender, args, [{ text: keyPrompt, send: `${key}\r` }]);
+  check('send --key-file - in a terminal', {
+    exit_code: 0, requests: [['salt', A, 'token A', 200], ['create', A, 'token A', 201]], check_headers: ['absent', 'correct'],
+    shown: ['Key: the one you provided'], key_shown: false, echo_after: true,
+  }, {
+    ...sent(result), check_headers: checkLabels(), shown: shownOn(result, ['Key: the one you provided', 'Password:']),
+    key_shown: leaks(result, key.slice(0, 12)), echo_after: result.echo_after,
+  }, result);
+  result = await terminal(sender, args, [{ text: keyPrompt, send: 'abc' }, { text: keyPrompt, send: '\x03' }]);
+  const canceled = 'error: input canceled; no secret was created';
+  check('send --key-file -, Ctrl+C', { exit_code: 2, requests: [], shown: [canceled], echo_after: true },
+    { ...sent(result), shown: shownOn(result, [canceled]), echo_after: result.echo_after }, result);
 }
 
 async function stoppedPrompt() {
@@ -1853,24 +1721,21 @@ async function stoppedPrompt() {
     [windows ? 'Ctrl+Z' : 'Ctrl+D', [windows ? '\x1a\r' : '\x04'], 'error: input ended; the secret was not opened'],
   ]) {
     const item = place(full);
-    const result = await receiveTyped(home, item, [item.id, ...at(A)], sends.map(send => ({ text: sharePrompt, send })));
+    const result = await receiveTyped(home, item, [item.id, ...at(A)], sends.map(send => ({ text: keyPrompt, send })));
     check(name, { exit_code: 2, requests: [], shown: [message], echo_before: true, echo_after: true, files: {} }, {
       ...sent(result), shown: shownOn(result, [message]), echo_before: result.echo_before, echo_after: result.echo_after,
       files: tree(item.dir),
     }, result);
   }
 
-  const impossible = (what, flag) => `error: cannot ask for the ${what} because stdin is not a terminal; use ${flag} <path|->\n`;
-  const share = impossible('password', '--password-file');
-  for (const [name, argument, stdin, stderr] of [
-    ['open pipe, ID', item => item.id, 'open pipe', share],
-    ['open pipe, attachment', attachmentFile, 'open pipe', impossible('attachment password', '--attachment-password-file')],
-    ['null device, ID', item => item.id, 'null device',
-      windows ? share : 'error: cannot hide typed input in this terminal; use --password-file <path|-> instead\n'],
+  const impossible = 'error: cannot ask for the key because stdin is not a terminal; use --key-file <path|-> or SECREX_KEY\n';
+  for (const [stdin, stderr] of [
+    ['open pipe', impossible],
+    ['null device', windows ? impossible : 'error: cannot hide typed input in this terminal; use --key-file <path> or SECREX_KEY instead\n'],
   ]) {
     const item = place(full);
-    const result = await run(home, ['receive', argument(item), ...at(A)], { cwd: item.cwd, stdin });
-    check(name, { exit_code: 2, requests: [], stdout: '', stderr, files: {} },
+    const result = await run(home, ['receive', item.id, ...at(A)], { cwd: item.cwd, stdin });
+    check(stdin, { exit_code: 2, requests: [], stdout: '', stderr, files: {} },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr, files: tree(item.dir) }, result);
   }
 }
@@ -1879,39 +1744,43 @@ async function handover() {
   const guestHome = makeHome('handover-guest');
   const home = await homeWith('handover', tokenA);
   const keep = 'Keep the revoke code for yourself. It cancels the secret as long as nobody has opened it.';
-  const give = password => 'Give the recipient these two things in different ways, for example the ID by email and the password by chat: '
-    + `ID: <id> Password: ${password} The recipient installs or updates Secrex, runs this command, and enters the password when asked:`;
-  const byEmail = 'saves the attachment, runs this command in the same folder, and enters the attachment password when asked:';
+  const give = (kind, value) => `Give the recipient these two things in different ways, for example the ID by email and the ${kind} by chat: `
+    + `ID: <id> ${kind === 'key' ? 'Key' : 'Password'}: ${value} The recipient installs or updates Secrex, runs this command, and enters `
+    + `the ${kind} when asked:`;
+  const tells = kind => `tells the recipient to install Secrex, run this command, and enter the ${kind} when asked:`;
   // Each command is searched together with the line below it, so that a missing or unexpected --host is noticed.
   const text = {
-    give: give('<secret>'), giveSaved: give('saved in handover.pw'),
+    give: give('password', '<secret>'), giveSaved: give('password', 'saved in handover.pw'), giveKey: give('key', 'the one you provided'),
     receive: `secrex receive <id> --host ${A} ${keep}`, receiveDefault: `secrex receive <id> ${keep}`,
     notEmailed: 'The recipient did not get an email.',
-    emailed: `The recipient installs or updates Secrex, ${byEmail}`,
-    unconfirmed: `If the email arrives, the recipient installs or updates Secrex, ${byEmail}`,
-    open: `secrex receive secrex-share.tar.gz.enc --host ${A} ${keep}`,
-    provided: chosenLines.join(' '),
+    emailed: `The email ${tells('password')}`, emailedKey: `The email ${tells('key')}`,
+    unconfirmed: `If the email arrives, it ${tells('password')}`, unconfirmedKey: `If the email arrives, it ${tells('key')}`,
+    byPhone: passwordLines[0], keyByPhone: keyLines[0],
   };
   const shown = result => shownOn(result, Object.values(text));
   const message = ['--message-file', 'message'];
-  chosen = newChosen();
-  const chosenEnv = { SECREX_ATTACHMENT_PASSWORD: chosen };
-  for (const [name, from, args, exit_code, expected, reply, env] of [
+  const key = newKey();
+  accountKeys = [key];
+  const unconfirmed = [202, { status: 'unconfirmed' }];
+  const failed = [503, { error: 'email_failed' }];
+  for (const [name, from, args, exit_code, expected, reply = [200, { status: 'sent' }], env = {}] of [
     ['no email', guestHome, at(A), 0, [text.give, text.receive]],
     ['no email, default host', guestHome, [], 0, [text.give, text.receiveDefault]],
     ['--password-out', guestHome, [...at(A), '--password-out', 'handover.pw'], 0, [text.giveSaved, text.receive]],
     ['--json', guestHome, [...at(A), '--json'], 0, []],
-    ['email sent', home, [...at(A), ...emailTo], 0, [text.emailed, text.open]],
-    ['email unconfirmed', home, [...at(A), ...emailTo], 7, [text.unconfirmed, text.open], [202, { status: 'unconfirmed' }]],
-    ['email not sent', home, [...at(A), ...emailTo], 7, [text.give, text.receive, text.notEmailed], [503, { error: 'email_failed' }]],
-    ['email sent, chosen attachment password', home, [...at(A), ...emailTo], 0, [text.emailed, text.open, text.provided], undefined,
-      chosenEnv],
-    ['email unconfirmed, chosen attachment password', home, [...at(A), ...emailTo], 7, [text.unconfirmed, text.open, text.provided],
-      [202, { status: 'unconfirmed' }], chosenEnv],
+    ['no email, preset key', home, at(A), 0, [text.giveKey, text.receive], undefined, keyEnv(key)],
+    ['email sent', home, [...at(A), ...emailTo], 0, [text.receive, text.emailed, text.byPhone]],
+    ['email unconfirmed', home, [...at(A), ...emailTo], 7, [text.receive, text.unconfirmed, text.byPhone], unconfirmed],
+    ['email not sent', home, [...at(A), ...emailTo], 7, [text.give, text.receive, text.notEmailed], failed],
+    ['email sent, preset key', home, [...at(A), ...emailTo], 0, [text.receive, text.emailedKey, text.keyByPhone], undefined, keyEnv(key)],
+    ['email unconfirmed, preset key', home, [...at(A), ...emailTo], 7, [text.receive, text.unconfirmedKey, text.keyByPhone], unconfirmed,
+      keyEnv(key)],
+    ['email not sent, preset key', home, [...at(A), ...emailTo], 7, [text.giveKey, text.receive, text.notEmailed], failed, keyEnv(key)],
   ]) {
-    emailReply = reply ?? [200, { status: 'sent' }];
+    emailReply = reply;
     const result = await terminal(from, ['send', ...message, ...args], [], env);
-    check(name, { exit_code, shown: expected }, { exit_code: result.exit_code, shown: shown(result) }, result);
+    check(name, { exit_code, shown: expected, key_shown: false },
+      { exit_code: result.exit_code, shown: shown(result), key_shown: leaks(result, key.slice(0, 12)) }, result);
   }
 
   for (const [stream, content] of [['stdout', [...shareLines, '']], ['stderr', ['']]]) {
@@ -1922,352 +1791,465 @@ async function handover() {
   }
 }
 
-// ---- Attachment passwords chosen by the sender ----
-const fromFile = 'the attachment password from --attachment-password-file';
-const fromVariable = 'the attachment password in SECREX_ATTACHMENT_PASSWORD';
+// ---- Preset keys ----
+const keyEnv = key => ({ SECREX_KEY: key });
+const keyOutputs = name => ['--url-out', `${name}.url`, '--revoke-out', `${name}.rev`];
+const saltAnd = (...others) => [['salt', A, 'token A', 200], ...others];
+const messageText = '密信 message\r\n'; // what setup() writes to the message file
 let inputCount = 0;
-// Writes a password outside the folders that are searched for leaks.
-function passwordInput(data) {
+// Writes a key outside the folders that are searched for leaks.
+function keyInput(data) {
   mkdirSync(join(root, 'inputs'), { recursive: true });
-  const path = join(root, 'inputs', `password-${++inputCount}`);
+  const path = join(root, 'inputs', `key-${++inputCount}`);
   writeFileSync(path, data);
-  return ['--attachment-password-file', path];
+  return ['--key-file', path];
 }
-const variable = password => ({ SECREX_ATTACHMENT_PASSWORD: password });
-const emailedFile = () =>
-  Buffer.from(JSON.parse(requests.find(({ action }) => action === 'email')?.body ?? '{}').attachment ?? '', 'base64');
-// Opens an attachment without the CLI.
-function textInside(data, password) {
-  try {
-    return readTarGz(decryptChosen(data, password)).map(({ text }) => text).join('\n---\n');
-  } catch {
-    return 'cannot be opened';
-  }
-}
-const shareText = ['Secrex share v1', 'URL: <url>', 'Password: <secret>', ''];
+const createBody = () => JSON.parse(requests.find(({ action }) => action === 'create')?.body ?? '{}');
 
-let chosenEmailed; // { file, password } of an attachment created by the CLI
-
-async function chosenSent() {
-  const home = await homeWith('chosen', tokenA);
-  const headers = [];
-  for (const [name, input] of [
-    // The variable holds another valid password, which must not be used.
-    ['--attachment-password-file before the variable, LF', password => ({ args: passwordInput(`${password}\n`), env: variable(newChosen()) })],
-    ['SECREX_ATTACHMENT_PASSWORD, CRLF', password => ({ args: [], env: variable(`${password}\r\n`) })],
+async function presetKeySent() {
+  const home = await homeWith('preset', tokenA);
+  const createdOnly = saltAnd(['create', A, 'token A', 201]);
+  const andEmailed = saltAnd(...createdAndEmailed(200));
+  const emailLines = [`Email:       sent to ${recipient}`, ...keyLines];
+  for (const [name, input, expected, added] of [
+    // The variable holds another valid key, which must not be used.
+    ['--key-file before SECREX_KEY, LF', key => ({ args: keyInput(`${key}\n`), env: keyEnv(newKey()) }), createdOnly, []],
+    ['--key-file, CRLF, with --email-to', key => ({ args: [...keyInput(`${key}\r\n`), ...emailTo] }), andEmailed, emailLines],
+    ['--key-file - from a pipe', key => ({ args: ['--key-file', '-'], input: `${key}\n` }), createdOnly, []],
+    ['SECREX_KEY, with --email-to', key => ({ args: emailTo, env: keyEnv(key) }), andEmailed, emailLines],
   ]) {
-    chosen = newChosen();
-    const { args, env } = input(chosen);
+    const key = newKey();
+    accountKeys = [key];
+    const { args, env, input: typed } = input(key);
     const record = recording(home);
-    const result = await send(home, A, [...emailTo, ...args], { env: { ...record.env, ...env } });
-    const file = emailedFile();
-    const { salt, nonce, ...settings } = chosenHeader(file);
-    headers.push({ salt, nonce });
-    const text = textInside(file, chosen);
-    const values = shown(result.stdout);
+    const result = await send(home, A, args, { env: { ...record.env, ...env }, input: typed });
     check(name, {
-      exit_code: 0, requests: createdAndEmailed(200), check_headers: ['correct', 'correct'], stderr: '',
-      stdout: [...shareLines, `Email:       sent to ${recipient}`, ...chosenLines, ''],
-      settings: { magic: 'SECREXA2', memory: 65536, time: 3, threads: 4 }, text: shareText, url_matches: true, password_matches: true,
+      exit_code: 0, requests: expected, check_headers: expected.map(([action]) => (action === 'create' ? 'correct' : 'absent')), stderr: '',
+      stdout: [...keyShareLines, ...added, ''], text: messageText,
     }, {
-      ...sent(result), check_headers: checkLabels(), stderr: result.stderr, stdout: lines(result.stdout), settings, text: lines(text),
-      url_matches: contains(text, values.url), password_matches: contains(text, values.password),
+      ...sent(result), check_headers: checkLabels(), stderr: result.stderr, stdout: lines(result.stdout), text: openText(createBody(), key),
     }, result);
 
-    const passwordForms = [chosen, Buffer.from(chosen).toString('hex'), Buffer.from(chosen).toString('base64')];
-    const hasPassword = data => passwordForms.some(form => data.includes(form));
-    const hasSecret = data => hasPassword(data) || data.includes(checkValue(chosen, tokenA));
-    const curl = JSON.parse(read(recordFile));
-    const files = [join(root, 'chosen'), work].flatMap(tempFiles).map(path => read(path));
-    check(`${name}: password and check value stay secret`, {
-      recorded_the_email_request: true, password_in_requests: false, in_curl_arguments: false, in_curl_environment: false, on_stdout: false,
-      on_stderr: false, on_disk: false, during: inFlightBody, temporary_files: [],
+    const value = checkValue(key);
+    check(`${name}: key, check value and token stay secret`, {
+      commands: requestedUrls(), key_sent_with: [], check_value_sent_with: ['create'], in_process: false, on_stdout: false, on_stderr: false,
+      on_disk: false, during: expected.map(([action]) => (action === 'salt' ? [] : inFlightBody)), temporary_files: [],
     }, {
-      recorded_the_email_request: curl.args.at(-1).endsWith('/email'), password_in_requests: requests.some(({ raw }) => hasPassword(raw)),
-      in_curl_arguments: curl.args.some(hasSecret), in_curl_environment: curl.env.some(hasSecret), on_stdout: hasSecret(result.stdout),
-      on_stderr: hasSecret(result.stderr), on_disk: files.some(hasSecret), during: requests.at(-1)?.temp,
-      temporary_files: readdirSync(home.tmp),
+      commands: commandUrls(), key_sent_with: actionsWith(key), check_value_sent_with: actionsWith(value),
+      in_process: containsAny(processData(), [key, value, tokenA]), on_stdout: containsAny(result.stdout, [key, value, tokenA]),
+      on_stderr: containsAny(result.stderr, [key, value, tokenA]), on_disk: savedFiles(home).some(data => containsAny(data, [key, value])),
+      during: requests.map(({ temp }) => temp), temporary_files: readdirSync(home.tmp),
     });
-    chosenEmailed = { file, password: chosen };
   }
-  check('salt and nonce are new for every email', { salt: false, nonce: false },
-    { salt: headers[0].salt.equals(headers[1].salt), nonce: headers[0].nonce.equals(headers[1].nonce) });
 
-  const result = await send(home, A, [...emailTo, '--json'], { env: variable(chosen) });
+  const key = newKey();
+  accountKeys = [key];
+  const options = recording(home);
+  let result = await send(home, A, [...emailTo, '--json'], { env: { ...options.env, ...keyEnv(key) } });
   check('--json', {
-    exit_code: 0, requests: createdAndEmailed(200), stderr: '',
-    fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['password', '<secret>'],
-      ['revokeCode', '<id>.<secret>'], ['email', 'sent'], ['attachmentPasswordProvided', true]],
+    exit_code: 0, requests: andEmailed, stderr: '',
+    fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['revokeCode', '<id>.<secret>'],
+      ['keyProvided', true], ['email', 'sent']],
   }, { ...sent(result), stderr: result.stderr, fields: Object.entries(JSON.parse(normalize(result.stdout))) }, result);
+  check('request and curl arguments for the salt', {
+    url: '/api/secrex/preset-keys/salt', bytes: 0, args: [...curlLimits, '-H', `Origin: https://${A}`, '-H', 'Accept: application/json',
+      '-H', 'Cache-Control: no-store', '-K', '-', '-w', '\n%{http_code}', '--', `https://${A}/api/secrex/preset-keys/salt`],
+  }, { url: requests[0]?.url, bytes: requests[0]?.bytes, args: recorded()[0].args });
+
+  accountKeys = [newKey(), key];
+  result = await send(home, A, [], { env: keyEnv(key) });
+  check('the second of two preset keys', { exit_code: 0, requests: createdOnly, check_headers: ['absent', 'correct'] },
+    { ...sent(result), check_headers: checkLabels() }, result);
 }
 
-// The first three passwords are the ones that the tests of the website use with the same token.
-async function acceptedPasswords() {
-  const home = await homeWith('accepted-passwords', fixedToken);
-  const fingerprint = value => createHash('sha256').update(value ?? '').digest('hex').slice(0, 16);
+// Keys at the limits of the rules.
+async function acceptedKeys() {
+  const home = await homeWith('accepted-keys', tokenA);
   const printable = String.fromCharCode(...Array.from({ length: 94 }, (_, i) => 0x21 + i));
-  for (const [name, password, input] of [
-    ['fixed password 1', 'Example-Only_Pass word~42', password => ({ env: variable(password) })],
-    ['fixed password 2, 16 characters', 'abcdefghijklmnop', password => ({ env: variable(password) })],
-    ['fixed password 3, 256 characters', 'abcdefghijklmnopq'.repeat(16).slice(0, 256), password => ({ args: passwordInput(password) })],
-    ['every allowed character', `${printable.slice(0, 40)} ${printable.slice(40)}`, password => ({ args: passwordInput(password) })],
-    ['9 characters repeated, from stdin', 'abcdefghi'.repeat(2),
-      password => ({ args: ['--attachment-password-file', '-'], input: password })],
+  for (const [name, key, fromFile] of [
+    ['fixed key 1', 'Example-Only_Pass word~42'],
+    ['fixed key 2, 16 characters', 'abcdefghijklmnop'],
+    ['fixed key 3, 256 characters', 'abcdefghijklmnopq'.repeat(16).slice(0, 256), true],
+    ['every allowed character', `${printable.slice(0, 40)} ${printable.slice(40)}`, true],
+    ['9 characters repeated', 'abcdefghi'.repeat(2)],
   ]) {
-    chosen = choose(password);
-    const { args = [], ...options } = input(password);
-    const result = await send(home, A, [...emailTo, ...args], options);
-    // The log shows only a short hash of the check value.
+    accountKeys = [choose(key)];
+    const result = await send(home, A, fromFile ? keyInput(key) : [], { env: fromFile ? {} : keyEnv(key) });
+    const body = createBody();
     check(name, {
-      exit_code: 0, requests: [['create', A, 'fixed token', 201], ['email', A, 'fixed token', 200]], check_headers: ['correct', 'correct'],
-      check_value_fingerprint: fingerprint(checkValue(password, fixedToken)), text: shareText,
-    }, {
-      ...sent(result), check_headers: checkLabels(), check_value_fingerprint: fingerprint(requests[0]?.check_value),
-      text: lines(textInside(emailedFile(), password)),
-    }, result);
+      exit_code: 0, requests: saltAnd(['create', A, 'token A', 201]), check_headers: ['absent', 'correct'], text: messageText,
+    }, { ...sent(result), check_headers: checkLabels(), text: openText(body, key) }, result);
   }
 }
 
-async function chosenRefused() {
-  const home = await homeWith('chosen-refused', tokenA);
-  const valid = newChosen();
+// The ID is part of the salt, so the same key must give unrelated values for every secret.
+async function sameKeyTwice() {
+  const home = await homeWith('same-key', tokenA);
+  const key = newKey();
+  accountKeys = [key];
+  const bodies = [];
+  for (const name of ['same-1', 'same-2']) {
+    const result = await send(home, A, keyOutputs(name), { env: keyEnv(key) });
+    if (result.exit_code !== 0) throw Error(`setup: send exited with ${result.exit_code}: ${result.stderr}`);
+    bodies.push(createBody());
+  }
+  const [first, second] = bodies;
+  check('two secrets with the same key', {
+    fields: ['body', 'bodyNonce', 'claim', 'expiresInMinutes', 'id', 'wrapNonce', 'wrapped'], same: [], claims_as_calculated: [true, true],
+    opened: [messageText, messageText], opened_with_keys_of_the_other_id: ['cannot be opened', 'cannot be opened'],
+  }, {
+    fields: Object.keys(first).sort(),
+    same: ['id', 'claim', 'body', 'bodyNonce', 'wrapped', 'wrapNonce'].filter(field => first[field] === second[field]),
+    claims_as_calculated: bodies.map(({ id, claim }) => claim === claimOf(id, key)), opened: bodies.map(body => openText(body, key)),
+    opened_with_keys_of_the_other_id: [openText(first, key, second.id), openText(second, key, first.id)],
+  });
+
+  const claims = [];
+  for (const [i, name] of ['same-1', 'same-2'].entries()) {
+    const result = await run(home, ['receive', ...at(A), '--url-file', `${name}.url`, '--stdout'], { env: keyEnv(key) });
+    claims.push(JSON.parse(requests[0]?.body ?? '{}').claim === bodies[i].claim);
+    check(`${name} is opened with the same key`, { exit_code: 0, requests: claimed, stdout: messageText },
+      { ...sent(result), stdout: result.stdout }, result);
+  }
+  check('receive derives the claim that send registered', [true, true], claims);
+
+  // Made by the independent implementation from fixed values. The mock server accepts only the right claim.
+  const item = place({ text: bodyText, key: choose('Example-Only_Pass word~42'), idBytes: Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex') });
+  const result = await run(home, ['receive', item.id, ...at(A)], { cwd: item.cwd, env: keyEnv(item.password) });
+  check('fixed ID and key', { exit_code: 0, requests: claimed, stdout: bodyText, id: 'AAECAwQFBgcICQoLDA0ODw' },
+    { ...sent(result), stdout: result.stdout, id: item.id }, result);
+}
+
+const fromKeyFile = 'the key from --key-file';
+const fromKeyEnv = 'the key in SECREX_KEY';
+const nothingCreated = 'no secret was created';
+
+async function presetKeyRefused() {
+  const home = await homeWith('preset-refused', tokenA);
+  const none = makeHome('preset-refused-guest');
+  const valid = newKey();
+  accountKeys = [valid];
   const reasons = {
     character: 'it contains a character that is not allowed; only English letters, digits, spaces, and ASCII symbols are',
     short: 'it is shorter than 16 characters', long: 'it is longer than 256 characters', edge: 'it starts or ends with a space',
     repeated: 'it only repeats the same 1 to 8 characters',
   };
-  const cannot = (source, reason) => `error: ${source} cannot be used: ${reasons[reason]}; no secret was created\n`;
-  const file = (password, reason) => [passwordInput(choose(password)), {}, cannot(fromFile, reason)];
-  const env = (password, reason) => [[], { env: variable(choose(password)) }, cannot(fromVariable, reason)];
-  const unreadable = 'error: failed to read attachment password file; no secret was created\n';
+  const cannot = (source, reason) => `error: ${source} cannot be a preset key: ${reasons[reason]}; ${nothingCreated}\n`;
+  const file = (key, reason) => [keyInput(choose(key)), {}, cannot(fromKeyFile, reason)];
+  const env = (key, reason) => [[], { env: keyEnv(choose(key)) }, cannot(fromKeyEnv, reason)];
+  const unreadable = `error: failed to read the key file; ${nothingCreated}\n`;
   const twice = "error: at most one input flag may read from stdin ('-')\n";
-  const stdin = ['--attachment-password-file', '-'];
-  for (const [name, [args, options, stderr], exit_code = 2, to = emailTo] of [
+  const random = source => `error: --password-out is only for the random password and cannot be used together with ${source}; ${nothingCreated}\n`;
+  const stdin = ['--key-file', '-'];
+  for (const [name, [args, options, stderr], exit_code = 2, from = home, host = A] of [
     ['15 characters', env('abcdefghijklmno', 'short')],
     ['257 characters', file('abcdefghijklmnopq'.repeat(16).slice(0, 257), 'long')],
-    ['over 4,096 bytes', file('abcdefghijklmnopq'.repeat(300), 'long')],
+    ['over 4,096 bytes', [keyInput(choose('abcdefghijklmnopq'.repeat(300))), {}, `error: ${fromKeyFile} is too long; ${nothingCreated}\n`]],
     ['space at the start', env(` ${valid}`, 'edge')],
     ['space at the end', file(`${valid} `, 'edge')],
     ['U+001F', env(`${valid}\x1f`, 'character')],
     ['U+007F', file(`${valid}\x7f`, 'character')],
     ['é', env(`${valid}é`, 'character')],
-    ['two line breaks at the end', file(`${valid}\n\n`, 'character')],
+    ['two line breaks at the end of the file', file(`${valid}\n\n`, 'character')],
+    ['line break at the end of SECREX_KEY', env(`${valid}\n`, 'character')],
     ['one character repeated', file('a'.repeat(16), 'repeated')],
     ['8 characters repeated', env('abcdefgh'.repeat(2), 'repeated')],
     ['8 characters repeated, the last time in part', file(`${'abcdefgh'.repeat(2)}abc`, 'repeated')],
-    ['variable with only a line break', [[], { env: variable('\n') }, cannot(fromVariable, 'short')]],
-    ['empty file', [passwordInput(''), {}, `error: ${fromFile} is empty; no secret was created\n`]],
+    ['empty SECREX_KEY', [[], { env: keyEnv('') }, `error: ${fromKeyEnv} is empty; ${nothingCreated}; set it to a key, or unset it\n`]],
     // A valid variable must not be used instead.
-    ['missing file', [['--attachment-password-file', 'missing.pw'], { env: variable(valid) }, unreadable], 6],
-    ['empty path', [['--attachment-password-file', ''], { env: variable(valid) }, unreadable], 6],
-    ['without --email-to', [passwordInput(valid), {}, 'error: --attachment-password-file requires --email-to; no secret was created\n'],
-      2, []],
+    ['empty file', [keyInput(''), { env: keyEnv(valid) }, `error: ${fromKeyFile} is empty; ${nothingCreated}\n`]],
+    ['missing file', [['--key-file', 'missing.key'], { env: keyEnv(valid) }, unreadable], 6],
+    ['empty path', [['--key-file', ''], { env: keyEnv(valid) }, unreadable], 6],
+    ['--key-file with --password-out', [[...keyInput(valid), '--password-out', 'refused.pw'], {}, random(fromKeyFile)]],
+    ['SECREX_KEY with --password-out', [['--password-out', 'refused.pw'], { env: keyEnv(valid) }, random(fromKeyEnv)]],
     ['stdin also for the title', [[...stdin, '--title-file', '-'], { input: valid }, twice]],
     ['stdin also for the text', [[...stdin, '--message-file', '-'], { input: valid }, twice]],
+    ['guest with SECREX_KEY', [[], { env: keyEnv(valid) }, needsAccount(`${fromKeyEnv} is a preset key, which`)], 2, none],
+    ['guest with --key-file', [keyInput(valid), {}, needsAccount(`${fromKeyFile} is a preset key, which`)], 2, none],
+    ['guest on the default host', [[], { env: keyEnv(valid) }, needsAccount(`${fromKeyEnv} is a preset key, which`, defaultHost)], 2, none,
+      null],
   ]) {
-    const output = `chosen-refused-${++inputCount}`;
-    const result = await send(home, A, [...outputs(output), ...to, ...args], options);
-    // The exact text also proves that the password is not in it.
-    check(name, { exit_code, requests: [], stdout: '', stderr, output_files: false },
-      { ...sent(result), stdout: result.stdout, stderr: result.stderr, output_files: existsSync(join(work, `${output}.url`)) }, result);
+    const output = `preset-refused-${++inputCount}`;
+    const result = await send(from, host, [...keyOutputs(output), ...args], options);
+    // The exact text also proves that the key is not in it.
+    check(name, { exit_code, requests: [], stdout: '', stderr, output_files: false }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr,
+      output_files: existsSync(join(work, `${output}.url`)) || existsSync(join(work, 'refused.pw')),
+    }, result);
   }
-
-  const result = await send(home, A, [], { env: variable('unusable') });
-  check('without --email-to, the variable is ignored', { ...created(A, 'token A'), check_headers: ['absent'], stderr: '' },
-    { ...sent(result), check_headers: checkLabels(), stderr: result.stderr }, result);
 }
 
-async function chosenNotSent() {
-  const home = await homeWith('chosen-failed', tokenA);
-  const none = makeHome('chosen-failed-variable');
-  chosen = newChosen();
-  const env = variable(chosen);
-  const mismatch = [403, { error: 'attachment_password_mismatch' }];
-  const nothing = 'no secret was created and no email was sent';
-  const differs = (source, token) => `${source} is not the one set for ${token}; ${nothing}; use the password that was set for this token `
-    + 'on the website, or create a new token';
-
-  createReply = mismatch;
-  for (const [name, from, args, options, label, message] of [
-    ['403 when creating, password from a file', home, passwordInput(chosen), {}, 'correct', differs(fromFile, 'the saved API token')],
-    ['403 when creating, password and token from variables', none, [], { env: { ...env, ...envToken(tokenA, A) } }, 'correct',
-      differs(fromVariable, 'the API token in SECREX_TOKEN')],
-    ['403 when creating, no password', home, [], {}, 'none', 'an attachment password was set on the website for the saved API token, but '
-      + `none was provided; ${nothing}; provide the same password with SECREX_ATTACHMENT_PASSWORD or --attachment-password-file`],
+async function presetKeyNotAccepted() {
+  const home = await homeWith('preset-failed', tokenA);
+  const none = makeHome('preset-failed-variable');
+  const key = newKey();
+  const notChecked = cause => `could not check the preset key: ${cause}; ${nothingCreated}`;
+  const wrongKey = source => `server error (HTTP 403): ${source} is not one of the preset keys of your account; ${nothingCreated}; check it, `
+    + 'or add it on the website';
+  const rejected = `server error (HTTP 401): the saved API token is invalid or has been revoked, so ${nothingCreated}; save a valid token `
+    + `with 'secrex token set --host ${A}', or send as a guest after 'secrex token delete --host ${A}'`;
+  const salt = (status, count = 1) => [200, { salt: status, count }];
+  const invalidSalt = notChecked('invalid preset key response from server');
+  const atSalt = status => [['salt', A, 'token A', status]];
+  const atCreate = status => saltAnd(['create', A, 'token A', status]);
+  for (const [name, answers, exit_code, expected, message, { keys = [key], from = home, args = [], env = keyEnv(key) } = {}] of [
+    ['a server without preset keys', { salt: [404, { error: 'Endpoint not found.' }] }, 4, atSalt(404),
+      notChecked('server error (HTTP 404): this server does not support preset keys')],
+    ['an account without preset keys', {}, 4, atSalt(200),
+      `your account has no preset keys; ${nothingCreated}; add this key on the website first, or send without a key of your own`, { keys: [] }],
+    ['another key, from SECREX_KEY', {}, 4, atCreate(403), wrongKey(fromKeyEnv), { keys: [newKey()] }],
+    ['another key, from a file', {}, 4, atCreate(403), wrongKey(fromKeyFile), { keys: [newKey()], args: keyInput(key), env: {} }],
+    ['another key, with --email-to', {}, 4, atCreate(403), wrongKey(fromKeyEnv), { keys: [newKey()], args: emailTo }],
+    ['another key, token from SECREX_TOKEN', {}, 4, atCreate(403), wrongKey(fromKeyEnv),
+      { keys: [newKey()], from: none, env: { ...keyEnv(key), ...envToken(tokenA, A) } }],
+    ['too many wrong keys', { create: [429, { error: 'preset_key_limit' }] }, 4, atCreate(429),
+      `server error (HTTP 429): too many attempts with a key that is not one of your preset keys; check the key, wait a while, and try again; ${nothingCreated}`],
+    ['check value refused as invalid', { create: [400, { error: 'invalid_key_check' }] }, 4, atCreate(400),
+      'server error (HTTP 400): invalid Secrex request (invalid_key_check)'],
+    ['token rejected', { salt: [401, { error: 'invalid_token' }] }, 4, atSalt(401), rejected],
+    ['malformed salt', { salt: salt('short') }, 3, atSalt(200), invalidSalt],
+    ['negative count', { salt: salt(accountSalt, -1) }, 3, atSalt(200), invalidSalt],
+    ['server error', { salt: [500, { error: 'mock failure' }] }, 4, atSalt(500), notChecked('server error (HTTP 500): mock failure')],
+    ['redirect', { salt: [307, {}] }, 3, atSalt(307), notChecked('network transport error: HTTP redirects are forbidden (HTTP 307)')],
+    ['connection dropped', { salt: 'drop' }, 3, atSalt(undefined), notChecked('network transport error: curl failed with exit code <n>')],
   ]) {
-    const output = `chosen-failed-${++inputCount}`;
-    const result = await send(from, A, [...outputs(output), ...emailTo, ...args], options);
-    check(name, {
-      exit_code: 4, requests: [['create', A, 'token A', 403]], check_headers: [label], stdout: '',
-      stderr: `error: server error (HTTP 403): ${message}\n`, output_files: false, temporary_files: [],
-    }, {
-      ...sent(result), check_headers: checkLabels(), stdout: result.stdout, stderr: result.stderr,
+    replies = answers;
+    accountKeys = keys;
+    const output = `preset-failed-${++inputCount}`;
+    const result = await send(from, A, [...keyOutputs(output), ...args], { env });
+    check(name, { exit_code, requests: expected, stdout: '', stderr: `error: ${message}\n`, output_files: false, temporary_files: [] }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr.replace(/exit code \d+/, 'exit code <n>'),
       output_files: existsSync(join(work, `${output}.url`)), temporary_files: readdirSync(from.tmp),
     }, result);
   }
+}
 
-  createReply = undefined;
-  const notSent = cause => 'error: the secret was created, but the email was not sent: server error '
-    + `${cause}; share the URL and password yourself through two different channels\n`;
-  const failedLines = ['Email:       not sent'];
-  for (const [name, reply, options, label, emailLines, stderr] of [
-    ['403 when emailing', mismatch, { env }, 'correct', failedLines,
-      notSent('(HTTP 403): the attachment password is not the one set for the saved API token')],
-    ['403 when emailing, random password', mismatch, {}, 'none', failedLines,
-      notSent('(HTTP 403): an attachment password is set for the saved API token, but this email used a random one')],
-    ['429 because the server is busy', [429, { error: 'Secrex is busy. Try again shortly.' }], { env }, 'correct', failedLines,
-      notSent('(HTTP 429): the server is busy')],
-    ['202', [202, { status: 'unconfirmed' }], { env }, 'correct',
-      [`Email:       unconfirmed (it may or may not have been sent to ${recipient})`, ...chosenLines],
-      'error: the secret was created, but it could not be confirmed whether the email was sent: the mail service did not confirm the '
-        + 'message; it may already have been sent, so check with the recipient before sending it again\n'],
+async function receiveWithKey() {
+  const home = makeHome('receive-key');
+  const key = newKey();
+  const wrong = `error: server error (HTTP 404): ${unavailable}`;
+  const notOpened = 'the secret was not opened';
+  const stdinUsed = 'error: cannot ask for the key, because stdin is already in use; use --key-file <path> or SECREX_KEY\n';
+  const withKey = source => `error: the share URL already contains the password; do not provide ${source} as well\n`;
+  const file = (item, text) => {
+    const path = join(item.dir, 'link');
+    writeFileSync(path, text);
+    return ['--url-file', path, '--stdout'];
+  };
+  const id = item => [item.id];
+  const good = { exit_code: 0, requests: claimed, stdout: bodyText };
+  const bad = (stderr, exit_code = 2, requests_ = []) => ({ exit_code, requests: requests_, stdout: '', stderr });
+  const refusedOnce = stderr => bad(stderr, 4, refusedClaims(1));
+  const nonAscii = choose('密钥 with é and 😀');
+  for (const [name, args, options, expected, secretKey = key] of [
+    ['--key-file, LF', item => [item.id, ...keyInput(`${key}\n`)], {}, good],
+    ['--key-file, CRLF', item => [item.id, ...keyInput(`${key}\r\n`)], {}, good],
+    ['--key-file before SECREX_KEY', item => [item.id, ...keyInput(key)], { env: keyEnv(newKey()) }, good],
+    ['--key-file - from a pipe', item => [item.id, '--key-file', '-'], { input: `${key}\n` }, good],
+    ['--password-file as another name', item => [item.id, '--password-file', keyInput(key)[1]], {}, good],
+    ['SECREX_KEY', id, { env: keyEnv(key) }, good],
+    ['SECREX_KEY with a key that send would refuse', id, { env: keyEnv(nonAscii) }, good, nonAscii],
+    ['--url-file - with SECREX_KEY', () => ['--url-file', '-', '--stdout'], { env: keyEnv(key), input: item => item.url }, good],
+    ['link with the password in a file', item => file(item, `${item.url}#${item.password}`), {}, good, newSharePassword()],
+    ['wrong key in a file', item => [item.id, ...keyInput(newKey())], {}, refusedOnce(`${wrong}\n`)],
+    ['two line breaks at the end of the file', item => [item.id, ...keyInput(`${key}\n\n`)], {}, refusedOnce(`${wrong}\n`)],
+    ['wrong SECREX_KEY', id, { env: keyEnv(newKey()) },
+      refusedOnce(`${wrong} The key came from SECREX_KEY; unset it to type the key instead.\n`)],
+    ['line break at the end of SECREX_KEY', id, { env: keyEnv(`${key}\n`) },
+      refusedOnce(`${wrong} The key came from SECREX_KEY; unset it to type the key instead.\n`)],
+    ['empty SECREX_KEY', id, { env: keyEnv('') }, bad(`error: ${fromKeyEnv} is empty; ${notOpened}; set it to a key, or unset it\n`)],
+    ['empty file', item => [item.id, ...keyInput('')], { env: keyEnv(key) }, bad(`error: ${fromKeyFile} is empty; ${notOpened}\n`)],
+    ['file over 4,096 bytes', item => [item.id, ...keyInput('x'.repeat(4097))], {}, bad(`error: ${fromKeyFile} is too long; ${notOpened}\n`)],
+    ['missing file', item => [item.id, '--key-file', 'missing.key'], { env: keyEnv(key) },
+      bad(`error: failed to read the key file; ${notOpened}\n`, 6)],
+    ['--key-file and --password-file', item => [item.id, ...keyInput(key), '--password-file', keyInput(key)[1]], {},
+      bad('error: --password-file is another name for --key-file; use only one of them\n')],
+    ['link with the password and SECREX_KEY', item => file(item, `${item.url}#${item.password}`), { env: keyEnv(key) },
+      bad(withKey(fromKeyEnv)), newSharePassword()],
+    ['link with the password and --key-file', item => [...file(item, `${item.url}#${item.password}`), ...keyInput(key)], {},
+      bad(withKey(fromKeyFile)), newSharePassword()],
+    ['--url-file - without a key', () => ['--url-file', '-', '--stdout'], { input: item => item.url }, bad(stdinUsed)],
   ]) {
-    emailReply = reply;
-    const result = await send(home, A, emailTo, options);
+    const item = place({ text: bodyText, key: secretKey });
+    const { input, ...others } = options;
+    const result = await run(home, ['receive', ...at(A), ...args(item)],
+      { cwd: item.cwd, ...others, input: typeof input === 'function' ? input(item) : input });
+    const actual = { ...sent(result), stdout: result.stdout, ...('stderr' in expected && { stderr: result.stderr }) };
+    check(name, { ...expected, key_shown: false }, { ...actual, key_shown: [key, item.password].some(secret => leaks(result, secret)) }, result);
+  }
+
+  const item = place({ text: bodyText, key });
+  const open = (args, options) => run(home, ['receive', item.id, ...at(A), '--stdout', ...args], { cwd: item.cwd, env: keyEnv(key), ...options });
+  await open(['--session-out', 'session.json']);
+  const result = await open(['--session-file', '-'], { input: read(join(item.cwd, 'session.json')) });
+  check('SECREX_KEY with --session-file -', good, { ...sent(result), stdout: result.stdout }, result);
+}
+
+async function refusedFlags() {
+  const home = await homeWith('refused-flags', tokenA);
+  const marker = choose('confidential-key-words');
+  const key = 'error: --key is not accepted, because arguments stay in the shell history and other processes may see them; use '
+    + '--key-file <path|-> or SECREX_KEY\n';
+  const removed = 'was removed, because emails have no attachment anymore;';
+  const passwordFlag = `error: --attachment-password-file ${removed} use --key-file <path|-> for an extraction key\n`;
+  const attachmentFlag = `error: --attachment ${removed} use the ID in the email: secrex receive <ID>\n`;
+  const variable = `error: SECREX_ATTACHMENT_PASSWORD is no longer used, because emails have no attachment anymore; unset it, and use `
+    + 'SECREX_KEY for an extraction key\n';
+  const item = place({ text: bodyText });
+  const sending = ['send', ...at(A), '--message-file', 'message'];
+  const receiving = ['receive', ...at(A), ...item.argument];
+  for (const [name, args, stderr, env] of [
+    ['send --key <key>', [...sending, '--key', marker], key],
+    ['send --key=<key>', [...sending, `--key=${marker}`], key],
+    ['send -key <key>', [...sending, '-key', marker], key],
+    ['send --key without a value', [...sending, '--key'], key],
+    ['receive --key <key>', [...receiving, '--key', marker], key],
+    ['receive --key=<key>', [...receiving, `--key=${marker}`], key],
+    ['receive --key <ID>', ['receive', ...at(A), '--key', item.id], key],
+    ['receive -- --key', ['receive', ...at(A), '--', '--key'], unknownArgument],
+    ['send --attachment-password-file <path>', [...sending, '--attachment-password-file', marker], passwordFlag],
+    ['send --attachment-password-file=<path>', [...sending, `--attachment-password-file=${marker}`], passwordFlag],
+    ['receive --attachment-password-file <path>', [...receiving, '--attachment-password-file', marker], passwordFlag],
+    ['receive --attachment <path>', [...receiving, '--attachment', marker], attachmentFlag],
+    ['receive --attachment=<path>', [...receiving, `--attachment=${marker}`], attachmentFlag],
+    ['send with SECREX_ATTACHMENT_PASSWORD', sending, variable, { SECREX_ATTACHMENT_PASSWORD: marker }],
+    ['send with an empty SECREX_ATTACHMENT_PASSWORD', sending, variable, { SECREX_ATTACHMENT_PASSWORD: '' }],
+    ['receive with SECREX_ATTACHMENT_PASSWORD', receiving, variable, { SECREX_ATTACHMENT_PASSWORD: marker }],
+    ['receive with an empty SECREX_ATTACHMENT_PASSWORD', receiving, variable, { SECREX_ATTACHMENT_PASSWORD: '' }],
+  ]) {
+    const result = await run(home, args, { env });
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, value_shown: false },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr, value_shown: leaks(result, marker) }, result);
+  }
+}
+
+// ---- GitHub Actions OIDC ----
+const oidcEnv = (others = {}) => ({
+  ACTIONS_ID_TOKEN_REQUEST_URL: `https://${C}${identityPath}`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: requestToken, SECREX_OIDC_RULE: oidcRule,
+  ...others,
+});
+const signedIn = (host, ...others) => [['identity', C, 'GitHub request token', 200], ['oidc', host, 'none', 200], ...others];
+
+async function oidcSent() {
+  const none = makeHome('oidc');
+  const saved = await homeWith('oidc-saved', tokenB);
+  const key = newKey();
+  accountKeys = [key];
+  const createdOnly = signedIn(A, ['create', A, 'short token', 201]);
+  for (const [name, home, args, env, expected, url = `${identityPath}&audience=`] of [
+    ['SECREX_OIDC_RULE', none, [], {}, createdOnly],
+    ['--oidc-rule before SECREX_OIDC_RULE and a saved token', saved, ['--oidc-rule', oidcRule], { SECREX_OIDC_RULE: 'sxg_00' }, createdOnly],
+    ['an empty SECREX_TOKEN counts as not set', none, [], { SECREX_TOKEN: '' }, createdOnly],
+    ['address without a query', none, [], { ACTIONS_ID_TOKEN_REQUEST_URL: `https://${C}/runner/idtoken` }, createdOnly,
+      '/runner/idtoken?audience='],
+    ['with SECREX_KEY and --email-to', none, emailTo, keyEnv(key), signedIn(A, ['salt', A, 'short token', 200],
+      ['create', A, 'short token', 201], ['email', A, 'short token', 200])],
+  ]) {
+    const { env: recordEnv } = recording(home);
+    const result = await send(home, A, args, { env: { ...recordEnv, ...oidcEnv(env) } });
+    const [identity, exchange] = requests;
+    const body = JSON.parse(exchange?.body.toString() || '{}');
     check(name, {
-      exit_code: 7, requests: createdAndEmailed(reply[0]), check_headers: [label, label], stdout: [...shareLines, ...emailLines, ''], stderr,
-    }, { ...sent(result), check_headers: checkLabels(), stdout: lines(result.stdout), stderr: result.stderr }, result);
-  }
+      exit_code: 0, requests: expected, stderr: '', identity_url: `${url}${encodeURIComponent(`https://${A}`)}`,
+      exchange: { origin: `https://${A}`, content_type: 'application/json', fields: ['ruleId', 'token'], rule: oidcRule, identity_token: true },
+    }, {
+      ...sent(result), stderr: result.stderr, identity_url: identity?.url,
+      exchange: { origin: exchange?.origin, content_type: exchange?.content_type, fields: Object.keys(body).sort(), rule: body.ruleId,
+        identity_token: body.token === identityToken },
+    }, result);
 
-  emailReply = mismatch;
-  const result = await send(home, A, [...emailTo, '--json'], { env });
-  const { email, attachmentPasswordProvided, ...others } = JSON.parse(result.stdout);
-  check('403 when emailing, --json', { exit_code: 7, email: 'failed', attachmentPasswordProvided: true, has_attachment_password: false },
-    { exit_code: result.exit_code, email, attachmentPasswordProvided, has_attachment_password: 'attachmentPassword' in others }, result);
+    const secrets = [requestToken, identityToken, shortToken];
+    check(`${name}: every token goes only where it belongs`, {
+      commands: requestedUrls(), request_token: ['identity'], identity_token: ['oidc'],
+      short_token: expected.slice(2).map(([action]) => action), saved_token: [], in_process: false, shown: false, on_disk: false,
+      during: expected.map(([action]) => (['create', 'email'].includes(action) ? inFlightBody : [])), temporary_files: [],
+    }, {
+      commands: commandUrls(), request_token: actionsWith(requestToken), identity_token: actionsWith(identityToken),
+      short_token: actionsWith(shortToken), saved_token: actionsWith(tokenB), in_process: containsAny(processData(), secrets),
+      shown: containsAny(result.stdout + result.stderr, secrets), on_disk: savedFiles(home).some(data => containsAny(data, secrets)),
+      during: requests.map(({ temp }) => temp), temporary_files: readdirSync(home.tmp),
+    });
+  }
 }
 
-async function receiveChosen() {
-  const home = makeHome('chosen-recipient');
-  const secret = { text: bodyText };
-  const password = newChosen();
-  const { data } = place(secret, { chosenPassword: password });
-  const changed = (index, ...bytes) => {
-    const copy = Buffer.from(data);
-    copy.set(bytes, index);
-    return copy;
-  };
-  const flip = index => changed(index, data[index] ^ 1);
-  const source = '; the password came from --attachment-password-file\n';
-  const wrong = `error: cannot open the attachment: the attachment password is wrong or the file is damaged${source}`;
-  const unsupported = 'error: the format of this attachment is not supported; update Secrex and try again, or ask the sender to send it again\n';
-  for (const [name, file, typed, code, stderr] of [
-    ['wrong password', data, newChosen(), 5, wrong],
-    ['password in lower case', data, choose(password.toLowerCase()), 5, wrong],
-    ['password that cannot be right', data, 'ABCD', 2, `error: invalid attachment password: it is shorter than 16 characters${source}`],
-    ['another format', flip(7), password, 5, 'error: this file is not a valid Secrex attachment\n'],
-    ['changed memory', changed(8, 0, 1, 0, 1), password, 5, wrong], ['changed time', changed(12, 4), password, 5, wrong],
-    ['changed threads', changed(13, 3), password, 5, wrong], ['changed salt', flip(14), password, 5, wrong],
-    ['changed nonce', flip(30), password, 5, wrong], ['changed ciphertext', flip(42), password, 5, wrong],
-    ['changed tag', flip(data.length - 1), password, 5, wrong],
-    ['memory 65535', changed(8, 0, 0, 255, 255), password, 5, unsupported], ['memory 262145', changed(8, 0, 4, 0, 1), password, 5, unsupported],
-    ['time 2', changed(12, 2), password, 5, unsupported], ['time 11', changed(12, 11), password, 5, unsupported],
-    ['no threads', changed(13, 0), password, 5, unsupported], ['5 threads', changed(13, 5), password, 5, unsupported],
+async function oidcRefused() {
+  const none = makeHome('oidc-refused');
+  const saved = await homeWith('oidc-refused-saved', tokenB);
+  const both = source => `${source} and SECREX_TOKEN cannot be used together; keep only one of them; ${nothingCreated}`;
+  const invalid = source => `invalid rule ID in ${source} (expected sxg_ followed by hexadecimal digits); ${nothingCreated}`;
+  const noPermission = 'SECREX_OIDC_RULE works only in a GitHub Actions job that may request an identity token, but '
+    + `ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN is not set; add 'permissions: id-token: write' to the job; ${nothingCreated}`;
+  const failed = cause => `GitHub Actions OIDC failed: could not get an identity token from GitHub Actions: ${cause}; ${nothingCreated}`;
+  const noHttps = failed('the address for GitHub Actions identity tokens must be an https URL');
+  const badToken = failed('the GitHub Actions request token has an invalid format');
+  const address = url => ({ ACTIONS_ID_TOKEN_REQUEST_URL: url });
+  const rule = value => ({ SECREX_OIDC_RULE: value });
+  for (const [name, args, env, message, exit_code = 2] of [
+    ['SECREX_OIDC_RULE with SECREX_TOKEN', [], { SECREX_TOKEN: tokenA }, both('SECREX_OIDC_RULE')],
+    ['--oidc-rule with SECREX_TOKEN', ['--oidc-rule', oidcRule], { SECREX_TOKEN: tokenA }, both('--oidc-rule')],
+    ['empty SECREX_OIDC_RULE', [], rule(''), invalid('SECREX_OIDC_RULE')],
+    ['empty --oidc-rule', ['--oidc-rule', ''], {}, invalid('--oidc-rule')],
+    ['another prefix', [], rule('sxt_0123'), invalid('SECREX_OIDC_RULE')],
+    ['only the prefix', [], rule('sxg_'), invalid('SECREX_OIDC_RULE')],
+    ['upper-case digits', ['--oidc-rule', 'sxg_ABCDEF'], {}, invalid('--oidc-rule')],
+    ['line break after the rule', [], rule(`${oidcRule}\n`), invalid('SECREX_OIDC_RULE')],
+    ['no request address', [], address(undefined), noPermission],
+    ['no request token', [], { ACTIONS_ID_TOKEN_REQUEST_TOKEN: undefined }, noPermission],
+    ['http address', [], address(`http://${C}${identityPath}`), noHttps, 3],
+    ['file address', [], address('file:///etc/hosts?x=y'), noHttps, 3],
+    ['address with a user name', [], address(`https://user@${C}${identityPath}`), noHttps, 3],
+    ['request token with a quote', [], { ACTIONS_ID_TOKEN_REQUEST_TOKEN: `${requestToken}"` }, badToken, 3],
+    ['request token with a line break', [], { ACTIONS_ID_TOKEN_REQUEST_TOKEN: `${requestToken}\nurl = x` }, badToken, 3],
   ]) {
-    const outcome = await openWith(home, file, typed, `chosen-${name.replaceAll(' ', '-')}`);
-    check(name, refused(code, stderr), refusal(outcome), outcome.result);
+    // Neither the saved token nor a guest may be used instead.
+    const home = name.includes('SECREX_TOKEN') ? none : saved;
+    const output = `oidc-refused-${++inputCount}`;
+    const result = await send(home, A, [...outputs(output), ...args], { env: oidcEnv(env) });
+    check(name, { exit_code, requests: [], stdout: '', stderr: `error: ${message}\n`, output_files: false }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr, output_files: existsSync(join(work, `${output}.url`)),
+    }, result);
   }
-
-  // These also have the lowest and highest settings that are accepted.
-  const fixed = { salt: Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex'), nonce: Buffer.from('101112131415161718191a1b', 'hex') };
-  const fixedPassword = choose('Example-Only_Pass word~42');
-  const opened = { exit_code: 0, requests: claimed, stdout: bodyText };
-  const open = (item, args, options) => run(home, ['receive', ...at(A), ...args, '--stdout'], { cwd: item.cwd, ...options });
-  for (const [name, options, args, env] of [
-    ['fixed values, 65536 KiB, time 3, 4 threads', { chosenPassword: fixedPassword, settings: fixed }, item => item.attachment],
-    ['fixed values, 262144 KiB, time 10, 1 thread',
-      { chosenPassword: fixedPassword, settings: { ...fixed, memory: 262144, time: 10, threads: 1 } }, item => item.attachment],
-    ['--attachment-password-file before the variable', { chosenPassword: password }, item => item.attachment, () => variable(newChosen())],
-    ['from the variable, CRLF', { chosenPassword: password }, item => item.attachment.slice(0, 2), () => variable(`${password}\r\n`)],
-  ]) {
-    const item = place(secret, options);
-    const result = await open(item, args(item), { env: env?.() });
-    check(name, opened, { ...sent(result), stdout: result.stdout }, result);
-  }
-
-  let item = place(secret, { chosenPassword: password });
-  let result = await open(item, item.attachment.slice(0, 2), { env: variable(newChosen()) });
-  check('wrong variable', {
-    exit_code: 5, requests: [], stdout: '', stderr: 'error: cannot open the attachment: the attachment password is wrong or the file is damaged; '
-      + 'the password came from SECREX_ATTACHMENT_PASSWORD; unset it to type the password instead\n',
-  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
-
-  item = place(secret, { chosenPassword: password });
-  await open(item, [...item.attachment, '--session-out', 'session.json']);
-  result = await open(item, [...item.attachment.slice(0, 2), '--session-file', '-'],
-    { env: variable(password), input: read(join(item.cwd, 'session.json')) });
-  check('from the variable, with --session-file -', opened, { ...sent(result), stdout: result.stdout }, result);
 }
 
-// The last release that knows only random passwords.
-async function olderRelease() {
-  if (!emailed || !chosenEmailed) throw Error('No attachments from the previous groups');
-  const tag = 'secrex-b3d89739ace2';
-  const dir = join(root, 'older');
-  mkdirSync(dir);
-  const archive = join(dir, 'archive.tar.gz');
-  execFileSync(findCurl(), ['-q', '-fsSL', '--retry', '3', '--proto', '=https', '--proto-redir', '=https', '--max-time', '120', '-o', archive,
-    `https://github.com/ChrisXHLeung/secrex/releases/download/${tag}/secrex_${tag}_linux_amd64.tar.gz`]);
-  const digest = createHash('sha256').update(read(archive)).digest('hex');
-  if (digest !== 'c91f6929f2e07a8130133f920c8cd7c0b308b6f8a9b437804efe076a36c69e9c') throw Error('Unexpected release archive');
-  execFileSync('tar', ['-xzf', archive, '-C', dir, 'secrex']);
-  const older = { command: join(dir, 'secrex') };
-
-  const home = makeHome('older-recipient');
-  const open = (name, { file, password }, options) => {
-    writeFileSync(join(dir, `${name}.enc`), file);
-    return run(home, ['receive', join(dir, `${name}.enc`), ...at(A), ...passwordInput(password)], options);
-  };
-  const opened = { exit_code: 0, requests: claimed, stdout: '密信 message\r\n' };
-  let result = await open('chosen', chosenEmailed, older);
-  check(`${tag} refuses an attachment with a chosen password`,
-    { exit_code: 5, requests: [], stdout: '', stderr: 'error: this file is not a valid Secrex attachment\n' },
-    { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
-  result = await open('chosen', chosenEmailed);
-  check('this version then opens the same attachment', opened, { ...sent(result), stdout: result.stdout }, result);
-  result = await open('random', emailed, older);
-  check(`${tag} opens an attachment with a random password from this version`, opened, { ...sent(result), stdout: result.stdout }, result);
-
-  const sender = await homeWith('older-sender', tokenA);
-  const mailed = await send(sender, A, emailTo, older);
-  const file = emailedFile();
-  check(`${tag} emails an attachment`, { exit_code: 0, requests: createdAndEmailed(200), format: 'SECREXA1' },
-    { ...sent(mailed), format: file.toString('latin1', 0, 8) }, mailed);
-  result = await open('older', { file, password: shown(mailed.stdout).attachment });
-  check(`this version opens an attachment from ${tag}`, opened, { ...sent(result), stdout: result.stdout }, result);
-}
-
-// Only measured, because the time depends on the runner. A wrong password makes no request, so what a chosen
-// password takes longer than a random one is Argon2id. When sending, PBKDF2 for the check value is added.
-async function derivationTime() {
-  const home = await homeWith('time', tokenA);
-  const item = (options) => place({ text: bodyText }, options);
-  const openWrong = (options, password) => {
-    const { data } = item(options);
-    return async () => (await openWith(home, data, password, 'time')).result;
-  };
-  const chosenPassword = newChosen();
-  const codes = {};
-  for (const [name, action] of [
-    ['open, random password', openWrong({}, newPassword())],
-    ['open, Argon2id 65536 KiB, time 3, 4 threads', openWrong({ chosenPassword }, newChosen())],
-    ['open, Argon2id 262144 KiB, time 10, 1 thread',
-      openWrong({ chosenPassword, settings: { memory: 262144, time: 10, threads: 1 } }, newChosen())],
-    ['send, random password', () => send(home, A, emailTo)],
-    ['send, chosen password', () => send(home, A, emailTo, { env: variable(chosenPassword) })],
+async function oidcFailed() {
+  const home = await homeWith('oidc-failed', tokenB);
+  const failed = cause => `GitHub Actions OIDC failed: ${cause}; ${nothingCreated}`;
+  const noIdentity = cause => failed(`could not get an identity token from GitHub Actions: ${cause}`);
+  const server = (status, text) => `server error (HTTP ${status}): ${text}`;
+  const redirected = 'network transport error: HTTP redirects are forbidden (HTTP 307)';
+  const atIdentity = status => [['identity', C, 'GitHub request token', status]];
+  const atExchange = status => [...atIdentity(200), ['oidc', A, 'none', status]];
+  const atCreate = status => signedIn(A, ['create', A, 'short token', status]);
+  for (const [name, answers, exit_code, expected, message] of [
+    ['GitHub refuses', { identity: [403, { message: 'mock failure' }] }, 4, atIdentity(403), noIdentity(server(403, 'GitHub refused the request'))],
+    ['GitHub redirects', { identity: [307, {}] }, 3, atIdentity(307), noIdentity(redirected)],
+    ['GitHub sends no JWT', { identity: [200, { value: 'not-a-jwt' }] }, 3, atIdentity(200), noIdentity('invalid response')],
+    ['GitHub drops the connection', { identity: 'drop' }, 3, atIdentity(undefined),
+      noIdentity('network transport error: curl failed with exit code <n>')],
+    ['oidc_rejected', { oidc: [401, { error: 'oidc_rejected' }] }, 4, atExchange(401), failed(server(401, 'the server did not accept this job '
+      + 'for the OIDC rule; check the rule ID, and that the repository and the branch, tag, or environment of the job match the rule'))],
+    ['a server without OIDC', { oidc: [404, { error: 'Endpoint not found.' }] }, 4, atExchange(404),
+      failed(server(404, 'this server does not support GitHub Actions OIDC'))],
+    ['oidc_limit', { oidc: [429, { error: 'oidc_limit' }] }, 4, atExchange(429), failed(server(429, 'too many failed GitHub Actions sign-ins; '
+      + 'check the rule ID and the rule, wait a while, and run the job again'))],
+    ['oidc_unavailable', { oidc: [503, { error: 'oidc_unavailable' }] }, 4, atExchange(503),
+      failed(server(503, 'the server cannot check GitHub Actions identities right now; try again later'))],
+    ['the server redirects', { oidc: [307, {}] }, 3, atExchange(307), failed(redirected)],
+    ['a token of another kind', { oidc: [200, { token: tokenA }] }, 3, atExchange(200), failed('invalid sign-in response from server')],
+    ['short token rejected', { create: [401, { error: 'invalid_token' }] }, 4, atCreate(401), server(401, 'the short-lived token for this '
+      + `job is invalid or has been revoked, so ${nothingCreated}; run the job again`)],
+    ['token_scope', { create: [403, { error: 'token_scope' }] }, 4, atCreate(403), server(403, 'the server refused the request (token_scope)')],
   ]) {
-    chosen = chosenPassword;
-    await action(); // not measured, so that the server has calculated its own check value
-    const times = [];
-    codes[name] = [];
-    for (let i = 0; i < 5; i++) {
-      const started = performance.now();
-      codes[name].push((await action()).exit_code);
-      times.push(Math.round(performance.now() - started));
-    }
-    console.log(`    ${name}: median ${times.toSorted((a, b) => a - b)[2]} ms of ${times.join(', ')}`);
+    replies = answers;
+    const output = `oidc-failed-${++inputCount}`;
+    const result = await send(home, A, [...outputs(output), ...emailTo], { env: oidcEnv() });
+    check(name, { exit_code, requests: expected, stdout: '', stderr: `error: ${message}\n`, tokens_shown: false, output_files: false,
+      temporary_files: [] }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr.replace(/exit code \d+/, 'exit code <n>'),
+      tokens_shown: containsAny(result.stdout + result.stderr, [requestToken, identityToken, shortToken]),
+      output_files: existsSync(join(work, `${output}.url`)), temporary_files: readdirSync(home.tmp),
+    }, result);
   }
-  const expected = Object.keys(codes).map(name => [name, Array(5).fill(name.startsWith('open') ? 5 : 0)]);
-  check('exit codes of the measured commands', Object.fromEntries(expected), codes);
 }
 
 // ---- For CI: --message and SECREX_TOKEN ----
@@ -2299,10 +2281,10 @@ async function messageArgument() {
   await run(home, receive('message-all', ['--title-out', 'message-all.title', '--attachments-dir', 'message-files']));
   const saved = name => (existsSync(join(work, name)) ? read(join(work, name), 'utf8') : 'missing');
   check('with a title from stdin, a file, --email-to and --json', {
-    exit_code: 0, requests: createdAndEmailed(200), stderr: '', email: 'sent', has_attachment_password: true,
+    exit_code: 0, requests: createdAndEmailed(200), stderr: '', email: 'sent',
     text: '正文 text', title: '标题 title', file: '密信 message\r\n',
   }, {
-    ...outcome, stderr: all.stderr, email: values.email, has_attachment_password: Boolean(values.attachmentPassword),
+    ...outcome, stderr: all.stderr, email: values.email,
     text: saved('message-all.out'), title: saved('message-all.title'), file: saved('message-files/message'),
   }, all);
 }
@@ -2368,9 +2350,7 @@ async function tokenFromEnvironment() {
 
   let result = await send(none, A, emailTo, { env: envToken(tokenA) });
   check('--email-to on another host', {
-    ...refusedToken, stdout: '', token_shown: false,
-    stderr: `${notUsed(defaultHost, A)}error: --email-to requires an API token, but none is saved for ${A}; run 'secrex token set `
-      + `--host ${A}' first, or set SECREX_TOKEN together with SECREX_TOKEN_HOST=${A}\n`,
+    ...refusedToken, stdout: '', token_shown: false, stderr: `${notUsed(defaultHost, A)}${needsAccount('--email-to')}`,
   }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, token_shown: leaks(result, tokenA) }, result);
 
   result = await send(none, null, [], { env: envToken(unknownToken) });
@@ -2385,7 +2365,7 @@ async function tokenFromEnvironment() {
   check('rejected when emailing', {
     exit_code: 7, requests: createdAndEmailed(401),
     stderr: 'error: the secret was created, but the email was not sent: server error (HTTP 401): the API token in SECREX_TOKEN is '
-      + 'invalid or has been revoked; share the URL and password yourself through two different channels\n',
+      + `invalid or has been revoked; ${yourself}\n`,
   }, { ...sent(result), stderr: result.stderr }, result);
 
   result = await run(none, ['token', 'status', ...at(A)], { env: envToken(tokenA, A) });
@@ -2395,34 +2375,38 @@ async function tokenFromEnvironment() {
 
 async function environmentOfChildren() {
   const home = makeHome('env-children');
-  const { env } = recording(home);
-  chosen = newChosen();
-  const secretEnv = { ...envToken(tokenA, A), SECREX_ATTACHMENT_PASSWORD: chosen };
-  const options = { env: { ...env, ...secretEnv } };
+  const key = newKey();
+  accountKeys = [key];
+  // The last one is what GitHub gives to every step of a job that may request an identity token.
+  const secretEnv = { ...envToken(tokenA, A), ...keyEnv(key), ACTIONS_ID_TOKEN_REQUEST_TOKEN: requestToken };
+  const secrets = [tokenA, key, checkValue(key), requestToken];
+  const variables = /^(SECREX_(TOKEN|KEY|ATTACHMENT_PASSWORD)|ACTIONS_ID_TOKEN_REQUEST_TOKEN)=/im;
   for (const name of ['env-read', 'env-revoke']) {
     const share = await send(home, A, outputs(name));
     if (share.exit_code !== 0) throw Error(`setup: send exited with ${share.exit_code}: ${share.stderr}`);
   }
-  const readId = read(join(work, 'env-read.url'), 'utf8').trim().split('/').at(-1);
-  for (const [name, args, expected, check_headers = ['absent']] of [
-    ['send', ['send', ...at(A), '--message', 'text'], [['create', A, 'token A', 201]]],
-    ['send --email-to', ['send', ...at(A), '--message', 'text', ...emailTo], createdAndEmailed(200), ['correct', 'correct']],
-    ['receive', receive('env-read', ['--session-out', 'env.session']), [['claim', A, 'none', 200]]],
-    ['receive with an ID', ['receive', readId, ...at(A), '--password-file', 'env-read.pw'], [['claim', A, 'none', 200]]],
+  const item = place({ text: bodyText, key });
+  const withKey = saltAnd(['create', A, 'token A', 201]);
+  for (const [name, args, expected] of [
+    ['send', ['send', ...at(A), '--message', 'text'], withKey],
+    ['send --email-to', ['send', ...at(A), '--message', 'text', ...emailTo], [...withKey, ['email', A, 'token A', 200]]],
+    ['receive with a file', receive('env-read', ['--session-out', 'env.session']), [['claim', A, 'none', 200]]],
+    ['receive with SECREX_KEY', ['receive', item.id, ...at(A)], [['claim', A, 'none', 200]]],
     ['end', ['end', ...at(A), '--session-file', 'env.session'], [['end', A, 'none', 204]]],
     ['revoke', ['revoke', ...at(A), '--revoke-file', 'env-revoke.rev'], [['revoke', A, 'none', 204]]],
   ]) {
-    rmSync(recordFile, { force: true });
-    const result = await run(home, args, options);
-    const record = JSON.parse(read(recordFile));
-    const secret = text => [tokenA, chosen, checkValue(chosen, tokenA)].some(value => text.includes(value));
+    const { env } = recording(home);
+    const result = await run(home, args, { env: { ...env, ...secretEnv } });
+    const records = recorded();
     // SECREX_TOKEN_HOST is no secret, and shows that the environment was really recorded.
     check(name, {
-      exit_code: 0, requests: expected, check_headers, in_arguments: false, in_environment: false, host_in_environment: true, shown: false,
+      exit_code: 0, requests: expected, check_headers: expected.map(([action]) => (action === 'create' ? 'correct' : 'absent')),
+      commands: expected.length, in_process: false, variables: false, host_in_environment: true, shown: false,
     }, {
-      ...sent(result), check_headers: checkLabels(), in_arguments: record.args.some(secret),
-      in_environment: record.env.some(kv => secret(kv) || /^SECREX_(TOKEN|ATTACHMENT_PASSWORD)=/i.test(kv)),
-      host_in_environment: record.env.includes(`SECREX_TOKEN_HOST=${A}`), shown: secret(result.stdout + result.stderr),
+      ...sent(result), check_headers: checkLabels(), commands: records.length, in_process: containsAny(processData(), secrets),
+      variables: variables.test(processData()),
+      host_in_environment: records.every(record => record.env.includes(`SECREX_TOKEN_HOST=${A}`)),
+      shown: containsAny(result.stdout + result.stderr, secrets),
     }, result);
   }
   if (windows) return; // a Windows console needs no stty
@@ -2432,71 +2416,92 @@ async function environmentOfChildren() {
   mkdirSync(wrapper);
   const stty = execFileSync('/bin/sh', ['-c', 'command -v stty']).toString().trim();
   writeFileSync(join(wrapper, 'stty'), `#!/bin/sh\n/usr/bin/env >>'${log}'\nexec '${stty}' "$@"\n`, { mode: 0o755 });
-  const { result, outcome } = await sendTyped(home, type(`typed${sendKeys}`), {},
-    { ...secretEnv, PATH: wrapper + delimiter + home.env.PATH });
-  const recorded = existsSync(log) ? read(log, 'utf8') : '';
-  check('stty', { ...created(A, 'token A'), in_environment: false, host_in_environment: true }, {
-    exit_code: outcome.exit_code, requests: outcome.requests,
-    in_environment: [tokenA, chosen].some(value => recorded.includes(value)),
-    host_in_environment: recorded.includes(`SECREX_TOKEN_HOST=${A}`),
+  const result = await terminal(home, ['send', ...at(A)], type(`typed${sendKeys}`), { ...secretEnv, PATH: wrapper + delimiter + home.env.PATH });
+  const environment = existsSync(log) ? read(log, 'utf8') : '';
+  check('stty', { exit_code: 0, requests: withKey, in_environment: false, variables: false, host_in_environment: true }, {
+    ...sent(result), in_environment: containsAny(environment, secrets), variables: variables.test(environment),
+    host_in_environment: environment.includes(`SECREX_TOKEN_HOST=${A}`),
   }, result);
 }
 
-// Runs the two steps from the README unchanged, the way GitHub does on Ubuntu. The mock server stands in for
-// secrex.scaletag.top and hands out the CLI built from this commit.
-async function githubActionsExample() {
-  const example = /```yaml\n([\s\S]*?)```/.exec(read('README.md', 'utf8'))?.[1] ?? '';
-  check('both READMEs have the same example', true,
-    example !== '' && read('README.zh-CN.md', 'utf8').includes(`\`\`\`yaml\n${example}\`\`\``));
-  const steps = example.split(/^- /m).slice(1).map(step => {
-    const [, block, inline] = /^  run: (?:\|\n((?: {4}.*\n)+)|(.*)\n)/m.exec(step) ?? [];
-    return {
-      script: block?.replace(/^ {4}/gm, '') ?? `${inline}\n`,
-      env: [...step.matchAll(/^    (\w+): \$\{\{ secrets\.(\w+) \}\}$/gm)].map(([, name, secret]) => [name, secret]),
-    };
+// Runs the steps from docs/CI.md unchanged, the way GitHub does on Ubuntu. The mock server stands in for GitHub and
+// secrex.scaletag.top, and hands out the CLI built from this commit.
+async function githubActionsExamples() {
+  const blocks = file => [...read(file, 'utf8').matchAll(/^```yaml\n([\s\S]*?)^```/gm)].map(([, block]) => block);
+  const [job = '', tokenVariables = '', ...others] = blocks('docs/CI.md');
+  check('both guides have the same two examples', { others: 0, same: true, permission: true },
+    { others: others.length, same: isDeepStrictEqual(blocks('docs/CI.zh-CN.md'), [job, tokenVariables]),
+      permission: job.includes('    permissions:\n      id-token: write\n') });
+  const variablesIn = text => [...text.matchAll(/^ {10}(\w+): (.+)$/gm)].map(([, name, value]) => [name, value]);
+  const steps = job.split('    steps:\n').at(-1).split(/^ {6}- /m).slice(1).map(step => {
+    const [, block, inline] = /^ {8}run: (?:\|\n((?: {10}.*\n)+)|(.*)\n)/m.exec(step) ?? [];
+    return { script: block?.replace(/^ {10}/gm, '') ?? `${inline}\n`, env: variablesIn(step.split(/^ {8}run: /m)[0]) };
   });
   const text = '密信 第一行\n"quoted" $HOME `date` $(date) \'single\' \\n end';
-  chosen = newChosen();
-  const secretValues = { SECREX_TOKEN: tokenA, SECREX_ATTACHMENT_PASSWORD: chosen, MESSAGE: text };
-  check('secrets used by the example', Object.keys(secretValues),
-    steps.flatMap(step => step.env.map(([, secret]) => secret)));
-  const home = makeHome('actions');
-  const temp = join(home.tmp, 'runner');
-  mkdirSync(temp);
+  const key = newKey();
+  accountKeys = [key];
+  const secretValues = { SECREX_TOKEN: tokenA, SECREX_KEY: key, MESSAGE: text };
   const localBin = join(process.env.HOME, '.local', 'bin');
   const path = process.env.PATH.split(delimiter);
   check('the runner has ~/.local/bin on its PATH', true, path.includes(localBin));
-  const env = { RUNNER_TEMP: temp, PATH: path.map(dir => (dir === localBin ? join(home.env.HOME, '.local', 'bin') : dir)).join(delimiter) };
 
-  const results = [];
-  for (const step of steps) {
-    const script = join(home.tmp, 'step.sh');
-    writeFileSync(script, step.script);
-    results.push(await run(home, ['-e', script], {
-      command: '/bin/bash', stdin: 'null device',
-      env: { ...env, ...Object.fromEntries(step.env.map(([name, secret]) => [name, secretValues[secret]])) },
-    }));
-    rmSync(script);
+  const { ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN } = oidcEnv();
+  const own = (action, auth, status = 200) => [action, defaultHost, auth, status];
+  for (const [name, runnerEnv, change, variables, expected] of [
+    ['OIDC', { ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN }, env => env, ['SECREX_OIDC_RULE', 'SECREX_KEY', 'MESSAGE'],
+      signedIn(defaultHost, own('salt', 'short token'), own('create', 'short token', 201), own('email', 'short token'))],
+    ['API token', {}, env => (env.length ? variablesIn(tokenVariables) : env), ['SECREX_TOKEN', 'SECREX_KEY', 'MESSAGE'],
+      [own('salt', 'token A'), own('create', 'token A', 201), own('email', 'token A')]],
+  ]) {
+    const home = makeHome(`actions-${name.replaceAll(' ', '-')}`);
+    const temp = join(home.tmp, 'runner');
+    mkdirSync(temp);
+    const env = { ...runnerEnv, RUNNER_TEMP: temp,
+      PATH: path.map(dir => (dir === localBin ? join(home.env.HOME, '.local', 'bin') : dir)).join(delimiter) };
+    const results = [];
+    const used = [];
+    for (const step of steps) {
+      const script = join(home.tmp, 'step.sh');
+      writeFileSync(script, step.script);
+      const stepEnv = change(step.env).map(([variable, value]) => {
+        used.push(variable);
+        const secret = /^\$\{\{ secrets\.(\w+) \}\}$/.exec(value)?.[1];
+        return [variable, secret ? secretValues[secret] : value];
+      });
+      results.push(await run(home, ['-e', script], {
+        command: '/bin/bash', stdin: 'null device', env: { ...env, ...Object.fromEntries(stepEnv) },
+      }));
+      rmSync(script);
+    }
+    const requested = sent(results.at(-1)).requests;
+    const email = requests.find(({ action }) => action === 'email');
+    check(`${name}: the steps run and nothing reaches the log`, {
+      variables, logs: Array(2).fill({ exit_code: 0, stdout: '', stderr: '' }), requests: expected, key_check: 'correct',
+      email: { to: 'sam@example.com' },
+    }, {
+      variables: used, logs: results, requests: requested, key_check: requests.find(({ action }) => action === 'create')?.check_label,
+      email: email && JSON.parse(email.body),
+    }, results.at(-1));
+
+    const file = join(temp, 'secrex.json');
+    const values = JSON.parse(read(file));
+    check(`${name}: secrex.json`, {
+      mode: '600', fields: ['url', 'id', 'expiresAt', 'revocable', 'revokeCode', 'keyProvided', 'email'], provided: true, email: 'sent',
+      secrets: false,
+    }, {
+      mode: (statSync(file).mode & 0o777).toString(8), fields: Object.keys(values), provided: values.keyProvided, email: values.email,
+      secrets: containsAny(read(file), [key, tokenA, requestToken, identityToken, shortToken]),
+    });
+    const opened = await run(makeHome(`actions-recipient-${name.replaceAll(' ', '-')}`), ['receive', values.id], { env: keyEnv(key) });
+    check(`${name}: the recipient opens the secret with the ID and the agreed key`, { exit_code: 0, stdout: text },
+      { exit_code: opened.exit_code, stdout: opened.stdout }, opened);
   }
-  const requested = requests.map(({ action, host, auth, status: code }) => [action, host, auth, code]);
-  const email = requests.find(({ action }) => action === 'email');
-  check('the steps run and nothing reaches the log', {
-    logs: Array(2).fill({ exit_code: 0, stdout: '', stderr: '' }),
-    requests: [['create', defaultHost, 'token A', 201], ['email', defaultHost, 'token A', 200]], check_headers: ['correct', 'correct'],
-    to: 'sam@example.com',
-  }, { logs: results, requests: requested, check_headers: checkLabels(), to: email && JSON.parse(email.body).to }, results.at(-1));
+}
 
-  const file = join(temp, 'secrex.json');
-  const values = JSON.parse(read(file));
-  check('secrex.json', { mode: '600', email: 'sent', provided: true, has_attachment_password: false }, {
-    mode: (statSync(file).mode & 0o777).toString(8), email: values.email, provided: values.attachmentPasswordProvided,
-    has_attachment_password: 'attachmentPassword' in values || read(file).includes(chosen),
-  });
-  writeFileSync(join(work, 'actions.enc'), Buffer.from(JSON.parse(email.body).attachment, 'base64'));
-  writeFileSync(join(work, 'actions.pw'), chosen);
-  const opened = await run(makeHome('actions-recipient'), ['receive', 'actions.enc', '--attachment-password-file', 'actions.pw', '--stdout']);
-  check('the recipient opens the attachment with the agreed password', { exit_code: 0, stdout: text },
-    { exit_code: opened.exit_code, stdout: opened.stdout }, opened);
+function newIds() {
+  check('no new ID starts with "-"', { starting_with_dash: 0, enough: true },
+    { starting_with_dash: [...createdIds].filter(id => id.startsWith('-')).length, enough: createdIds.size >= 60 });
+  console.log(`    ${createdIds.size} IDs`);
 }
 
 // ---- Control characters in received text ----
@@ -2615,19 +2620,20 @@ if (ready) {
   if (windows) await group('11 Chinese user name', chineseProfile);
   await group('12 send output', sendOutput);
   await group('E1 --email-to is refused before creating', emailRefused);
-  await group('E2 emailed attachment', emailSent);
+  await group('E2 email sent', emailSent);
   await group('E3 email not sent', emailNotSent);
-  await group('E4 receive --attachment', receiveAttachment);
-  await group('E5 unsafe attachment contents', unsafeAttachments);
-  if (!windows) await group('E6 output file cannot be saved', unsavedOutput);
-  if (linux) await group('E7 --json output cannot be written', lostJson);
-  await group('P1 chosen attachment password', chosenSent);
-  await group('P2 accepted attachment passwords', acceptedPasswords);
-  await group('P3 chosen attachment password is refused before creating', chosenRefused);
-  await group('P4 email with a chosen password not sent', chosenNotSent);
-  await group('P5 receive with a chosen password', receiveChosen);
-  if (linux) await group('P6 older release', olderRelease);
-  await group('P7 time for a chosen password', derivationTime);
+  if (!windows) await group('E4 output file cannot be saved', unsavedOutput);
+  if (linux) await group('E5 --json output cannot be written', lostJson);
+  await group('K1 send with a preset key', presetKeySent);
+  await group('K2 accepted preset keys', acceptedKeys);
+  await group('K3 the same key for two secrets', sameKeyTwice);
+  await group('K4 preset key is refused before any request', presetKeyRefused);
+  await group('K5 preset key is not accepted by the server', presetKeyNotAccepted);
+  await group('K6 receive with a key', receiveWithKey);
+  await group('K7 refused flags and variables', refusedFlags);
+  await group('O1 send with GitHub Actions OIDC', oidcSent);
+  await group('O2 OIDC is refused before any request', oidcRefused);
+  await group('O3 OIDC fails', oidcFailed);
   await group('R1 automatic folder', automaticFolder);
   await group('R2 taken names', takenNames);
   await group('R3 dangerous names', dangerousNames);
@@ -2640,21 +2646,21 @@ if (ready) {
   await group('T5 receive with one argument', oneArgument);
   await group('T6 how the argument is read', argumentForms);
   await group('T7 refused arguments', refusedArguments);
-  await group('T8 typed share password', typedSharePassword);
-  await group('T9 typed attachment password', typedAttachmentPassword);
-  await group('T10 password prompt stopped or impossible', stoppedPrompt);
-  await group('T11 what to give to the recipient', handover);
-  await group('T12 control characters', controlCharacters);
+  await group('T8 typed key', typedKey);
+  await group('T9 key prompt stopped or impossible', stoppedPrompt);
+  await group('T10 what to give to the recipient', handover);
+  await group('T11 control characters', controlCharacters);
   await group('M1 --message', messageArgument);
   await group('M2 --message is refused', messageRefused);
   await group('V1 SECREX_TOKEN', tokenFromEnvironment);
-  await group('V2 SECREX_TOKEN stays in the process', environmentOfChildren);
-  if (linux) await group('V3 GitHub Actions example', githubActionsExample);
+  await group('V2 secret variables stay in the process', environmentOfChildren);
+  if (linux) await group('V3 GitHub Actions examples', githubActionsExamples);
   if (!windows) await group('C4 user guides', docs);
+  await group('C5 new IDs', newIds);
 }
 console.log('\nNOT VERIFIED here: a real Git Bash (mintty) window; the older console of Windows 10; '
-  + 'a real email service; installing this version with the real install.sh'
+  + 'a real email service; a real GitHub Actions identity token; installing this version with the real install.sh'
   + (windows ? '; refusing input when a Windows console cannot hide it; a real Windows account with a Chinese name '
     + '(only its paths are simulated); the curl.exe shipped in System32; suspending a command, which Windows does not have' : '.'));
-console.log(JSON.stringify({ total: passed + failed, passed, failed }));
+console.log(JSON.stringify({ total: passed + failed, passed, failed, skipped: 0, openai_calls: 0 }));
 process.exit(failed ? 1 : 0);

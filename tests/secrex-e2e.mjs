@@ -7,7 +7,7 @@ import https from 'node:https';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { encrypt, entry, fileName, newPassword, tarGz } from './attachment.mjs';
+import { sealSecret } from './secret.mjs';
 
 const { TMPDIR: tmp, GITHUB_RUN_ID: run_id, GITHUB_RUN_ATTEMPT: run_attempt } = process.env;
 if (!tmp || !run_id || process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
@@ -28,7 +28,7 @@ const checks = [];
 const logs = [];
 const sensitive = new Set(['-----BEGIN PRIVATE KEY-----', '-----BEGIN RSA PRIVATE KEY-----']);
 const statuses = [];
-let checkHeaders = 0; // requests with X-Secrex-Attachment-Check
+let checkHeaders = 0; // requests with X-Secrex-Key-Check
 let stage = 'setup';
 let child, proxy, dbPath, redirect = false;
 
@@ -110,15 +110,15 @@ async function tls() {
       reply.pipe(res);
     });
     upstream.on('error', () => res.destroy());
+    const keyCheck = req.headers['x-secrex-key-check'];
+    if (keyCheck !== undefined) checkHeaders++;
     if (req.method === 'POST') {
-      const attachmentCheck = req.headers['x-secrex-attachment-check'];
-      if (attachmentCheck !== undefined) checkHeaders++;
       const chunks = [];
       req.on('data', chunk => chunks.push(chunk));
       req.on('end', () => {
         try {
           const { id, claim, session, revoke } = JSON.parse(Buffer.concat(chunks));
-          for (const value of [id, claim, session, revoke, req.headers['x-secrex-revoke-verifier'], attachmentCheck]) {
+          for (const value of [id, claim, session, revoke, req.headers['x-secrex-revoke-verifier'], keyCheck]) {
             if (typeof value === 'string' && value.length >= 20) remember(value);
           }
         } catch { /* malformed JSON must reach Express unchanged */ }
@@ -343,16 +343,7 @@ async function transport() {
   }
 }
 
-function emailFile(name) {
-  const secret = remember(text(join(tmp, `${name}.pw`)));
-  const password = remember(newPassword());
-  file(`${name}.enc`,
-    encrypt(tarGz(entry(fileName, `Secrex share v1\nURL: ${text(join(tmp, `${name}.url`))}\nPassword: ${secret}\n`)), password));
-  file(`${name}.attachment-password`, password);
-  return ['--attachment', `${name}.enc`, '--attachment-password-file', `${name}.attachment-password`];
-}
-
-// Opens an attachment with stdout closed, then receives the same secret again by link.
+// Opens a secret by its ID with stdout closed, then receives it again by link.
 async function automatic() {
   file('auto.message', 'automatic folder\n');
   file('auto.title', 'Automatic title');
@@ -360,7 +351,7 @@ async function automatic() {
     mkdirSync(join(tmp, dir));
     file(join(dir, 'same.txt'), dir);
   }
-  await send('auto', ['--message-file', 'auto.message', '--title-file', 'auto.title',
+  const id = await send('auto', ['--message-file', 'auto.message', '--title-file', 'auto.title',
     '--attach', join('first', 'same.txt'), '--attach', join('second', 'same.txt')]);
   const known = new Set();
   const newFolders = () => readdirSync(tmp).filter(name => /^secrex-\d+$/.test(name) && !known.has(name)).map(folder => {
@@ -372,7 +363,7 @@ async function automatic() {
   newFolders();
 
   statuses.length = 0;
-  let result = await execute(['receive', '--host', host, ...emailFile('auto'), '--stdout', '--end'], ca, {}, '', true);
+  let result = await execute(['receive', id, '--host', host, '--key-file', 'auto.pw', '--stdout', '--end'], ca, {}, '', true);
   let folders = newFolders();
   check('auto.interrupted', { exit_code: 6, http_status: [200], folders: [{ ...saved, 'secrex-session.json': 'session' }] },
     { exit_code: result.exit_code, http_status: statuses.slice(), folders: folders.map(([, files]) => files) });
@@ -395,21 +386,44 @@ async function email() {
   check('email.token', { exit_code: 0 }, { exit_code: saved.exit_code });
   await cli('email.unsupported', sendArgs('email', ['--email-to', 'name@example.com']), 7, [201, 404],
     /this server does not support sending email/, host, ca, env);
-  // The server must also accept the header that tells which password was chosen.
-  checkHeaders = 0;
-  await cli('email.chosen-password', sendArgs('email-chosen', ['--email-to', 'name@example.com']), 7, [201, 404],
-    /this server does not support sending email/, host, ca, { ...env, SECREX_ATTACHMENT_PASSWORD: token() });
-  check('email.chosen-password.header', { requests: 2 }, { requests: checkHeaders });
-  await cli('email.receive', ['receive', ...emailFile('email'),
-    '--out', 'email.out', '--end'], 0, [200, 204]);
+  remember(text(join(tmp, 'email.pw')));
+  const { id, revokeCode } = JSON.parse(text(join(tmp, 'email.rev')));
+  remember(revokeCode.split('.')[1]);
+  await cli('email.receive', ['receive', remember(id), '--key-file', 'email.pw', '--out', 'email.out', '--end'], 0, [200, 204]);
   compare('email.text', 'message', 'email.out');
+
+  // It has no preset keys either. Nothing may be created then, and the server must not get the check value.
+  checkHeaders = 0;
+  const key = remember(`Ci preset key ${token()}`);
+  file('preset.key', key);
+  const args = ['send', '--message-file', 'message', '--url-out', 'preset.url'];
+  const unsupported = /this server does not support preset keys; no secret was created/;
+  await cli('preset.unsupported', args, 4, 404, unsupported, host, ca, { ...env, SECREX_KEY: key });
+  await cli('preset.file.unsupported', [...args, '--key-file', 'preset.key'], 4, 404, unsupported, host, ca, env);
+  await cli('preset.guest', args, 2, null, /is a preset key, which requires an API token/, host, ca, { SECREX_KEY: key });
+  check('preset.nothing', { check_headers: 0, output_file: false },
+    { check_headers: checkHeaders, output_file: existsSync(join(tmp, 'preset.url')) });
+}
+
+// A secret made by an independent implementation, with a key that its sender chose.
+async function independent() {
+  const key = remember(`Ci chosen key ${token()}`);
+  const { id, claim, payload } = sealSecret({ text: 'independent sender\n', key });
+  for (const value of [id, claim]) remember(value);
+  check('independent.create', { http_status: 201, json: true },
+    await api('/api/secrex/', JSON.stringify({ id, claim, ...payload, expiresInMinutes: 15 })));
+  await cli('independent.wrong-key', ['receive', id], 4, 404, /The key came from SECREX_KEY/, host, ca, { SECREX_KEY: `${key}x` });
+  statuses.length = 0;
+  const result = await execute(['receive', id, '--host', host, '--end'], ca, { SECREX_KEY: key });
+  check('independent.receive', { exit_code: 0, http_status: [200, 204], text_equal: true },
+    { exit_code: result.exit_code, http_status: statuses.slice(), text_equal: result.stdout.toString() === 'independent sender\n' });
 }
 
 // Types a wrong and then the right password in a real terminal (see terminal.py). The secret must survive the first.
 async function typedPassword() {
   file('typed.message', 'typed password\n');
   const id = await send('typed', ['--message-file', 'typed.message']);
-  const prompt = 'Password (input is hidden):';
+  const prompt = 'Extraction key or password (input is hidden):';
   const result = join(tmp, 'typed.result');
   const spec = file('typed.spec', JSON.stringify({
     argv: [bin, 'receive', id, '--host', host], cwd: tmp, result,
@@ -472,6 +486,7 @@ async function run() {
   await group('invalid', boundaries);
   await group('transport', transport);
   await group('email', email);
+  await group('independent', independent);
   await group('auto', automatic);
   await group('typed', typedPassword);
   await group('restart', async () => {

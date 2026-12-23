@@ -173,20 +173,15 @@ terminal_result() {
   flat "$(grep -E '^(install|found|help)=' "$root/terminal" | sed 's/\.exe$//' | tr '\n' ' '; printf x)" | sed 's/x$//'
 }
 
-# The released CLI must support emailed attachments. Both commands stop before any network request.
-check_email_features() {
+# The released CLI must support --email-to. The command stops before any network request. Only the start of the
+# message is compared, because the installed release can be older than this commit.
+check_email_option() {
   local code output target="$home/.local/bin/$binary"
   output=$(printf 'text' | HOME="$home" "$target" send --email-to name@example.com --message-file - 2>&1)
   code=$?
   report 'send --email-to without a saved token' \
-    "exit=2 output=error: --email-to requires an API token, but none is saved for secrex.scaletag.top; run 'secrex token set' first, or set SECREX_TOKEN" \
-    "exit=$code output=$output"
-  printf 'not an attachment' >"$root/not-an-attachment"
-  output=$(printf 'unused' | HOME="$home" "$target" receive --attachment "$root/not-an-attachment" \
-    --attachment-password-file - --stdout 2>&1)
-  code=$?
-  report 'receive --attachment with an invalid file' \
-    'exit=5 output=error: this file is not a valid Secrex attachment' "exit=$code output=$output"
+    'exit=2 output=error: --email-to requires an API token, but none is saved for secrex.scaletag.top' \
+    "exit=$code output=${output%%;*}"
 }
 
 # old FOLDER: put an old copy of the program there.
@@ -216,7 +211,7 @@ test_install() {
   old .local/bin
   install_from "$script"
   check 'second install (update)' 0 "$in_local" "$bash_files" "$(installed .local/bin)$new_terminal" ''
-  check_email_features
+  check_email_option
   terminal 'after both installs' bash
   terminal 'after both installs' bash-login
   [[ -z "$windows" ]] || test_git_bash
