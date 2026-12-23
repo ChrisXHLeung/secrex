@@ -208,6 +208,10 @@ func (a *App) saveReceived(res client.ReceiveResult, t receiveTargets) (int, err
 		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 		_, err := io.WriteString(a.stdout(), res.Bundle.Text)
 		s.record(savedItem{label: "Text", err: err}, false)
+		if err == nil && len(text) > 0 && text[len(text)-1] != '\n' && a.interactiveOutput() {
+			// Keep the messages that follow from looking like a part of the text.
+			fmt.Fprintln(s.stderr)
+		}
 	}
 
 	if !s.failed() {

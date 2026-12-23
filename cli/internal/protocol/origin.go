@@ -94,9 +94,13 @@ func isValidDNSHost(host string) bool {
 	return !allDigits
 }
 
-// ValidateHost validates a Secrex HTTPS hostname (case-insensitive) and returns its canonical HTTPS origin.
+// ValidateHost validates a Secrex HTTPS hostname (case-insensitive), with or without https:// in front,
+// and returns its canonical HTTPS origin.
 func ValidateHost(rawHost string) (string, error) {
 	host := strings.ToLower(strings.TrimSpace(rawHost))
+	if strings.HasPrefix(host, "https://") {
+		return ValidateOrigin(strings.TrimSuffix(host, "/"))
+	}
 	if host == "" {
 		return "", fmt.Errorf("%w: host is required", ErrInvalidOrigin)
 	}

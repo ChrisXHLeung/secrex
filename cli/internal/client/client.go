@@ -27,6 +27,18 @@ func (e *ServerError) Error() string {
 	return fmt.Sprintf("server error (HTTP %d)", e.StatusCode)
 }
 
+// unavailableMessage is the answer of both the open-source and the official server to a claim with a
+// wrong password or for a secret that cannot be opened. They do not say which of the two it is.
+const unavailableMessage = "This secret is unavailable or the share password is incorrect."
+
+// IsUnavailable reports whether the server clearly refused a claim, without opening the secret,
+// because the credential is wrong or the secret is unavailable. Any other 404, for example from a
+// proxy, does not count.
+func IsUnavailable(err error) bool {
+	var serverErr *ServerError
+	return errors.As(err, &serverErr) && serverErr.StatusCode == 404 && serverErr.Message == unavailableMessage
+}
+
 // Client implements the Secrex v1 client lifecycle over an injected Transport.
 type Client struct {
 	Transport transport.Transport

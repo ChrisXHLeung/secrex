@@ -250,8 +250,15 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	if err != nil {
 		return &Error{Code: ExitUsage, Message: err.Error(), Err: err}
 	}
+	// Without any content, a user at a terminal can type the text.
+	var typedInput *os.File
 	if *messageFile == "" && len(attachFiles) == 0 {
-		return &Error{Code: ExitUsage, Message: "provide --message-file <path|-> and/or at least one --attach <path>"}
+		if *titleFile != "-" {
+			typedInput = a.interactiveInput()
+		}
+		if typedInput == nil {
+			return &Error{Code: ExitUsage, Message: "provide --message-file <path|-> and/or at least one --attach <path>"}
+		}
 	}
 	if len(attachFiles) > crypto.MaxFiles {
 		return &Error{Code: ExitUsage, Message: fmt.Sprintf("at most %d files may be attached", crypto.MaxFiles)}
@@ -301,6 +308,21 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 			return &Error{Code: ExitFile, Message: "failed to read title file", Err: err}
 		}
 		defer crypto.Wipe(titleBytes)
+	}
+
+	if typedInput != nil {
+		// Find every problem that can be known now before the user types the text.
+		if _, err := crypto.NormalizeTitle(string(titleBytes)); err != nil {
+			return err
+		}
+		if err := filesafe.ProbeOutputFiles(*urlOut, *passwordOut, *revokeOut); err != nil {
+			return &Error{Code: ExitFile, Message: "cannot write output file " + err.Error(), Err: err}
+		}
+		textBytes, err = a.readTypedText(typedInput)
+		if err != nil {
+			return err
+		}
+		defer crypto.Wipe(textBytes)
 	}
 
 	bundleFiles := make([]crypto.BundleFileInput, 0, len(attachFiles))
@@ -435,11 +457,13 @@ func (a *App) runSend(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.stdout(), "Secret ID:   %s\n", res.ID)
 	if emailTo == "" {
+		a.printHandover(res, saved, *passwordOut, "")
 		return nil
 	}
 	// The secret's details are already shown, so nothing that happens to the email can lose them.
 	outcome := a.emailShare(ctx, res, emailTo, apiToken, saveErr)
 	a.printEmailOutcome(emailTo, outcome)
+	a.printHandover(res, saved, *passwordOut, outcome.status)
 	return outcome.err
 }
 
@@ -458,12 +482,37 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 	attachmentFile := fs.String("attachment", "", "")
 	attachmentPasswordFile := fs.String("attachment-password-file", "", "")
 
-	if err := parseFlags(fs, args, "receive"); err != nil {
+	flagArgs, positional := splitPositional(fs, args)
+	if err := parseFlags(fs, flagArgs, "receive"); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			a.printReceiveHelp(a.stdout())
 			return nil
 		}
 		return err
+	}
+
+	// target is nil unless the secret or attachment was given as an argument.
+	var target *receiveTarget
+	if len(positional) > 0 {
+		if len(positional) > 1 {
+			return &Error{Code: ExitUsage, Message: "receive accepts only one ID, share link, or attachment file"}
+		}
+		if *urlFile != "" || *attachmentFile != "" {
+			return &Error{Code: ExitUsage, Message: "an ID, share link, or attachment file given as an argument cannot be combined with --url-file or --attachment"}
+		}
+		parsed, err := parseReceiveTarget(positional[0])
+		if err != nil {
+			return err
+		}
+		target = &parsed
+		*attachmentFile = parsed.attachment
+		if *outFile == "" && *titleOut == "" && *attachmentsDir == "" && *sessionOut == "" {
+			*useStdout = true
+		}
+	}
+	askPassword := target != nil && target.id != "" && *passwordFile == ""
+	if askPassword && *sessionFile == "-" {
+		return &Error{Code: ExitUsage, Message: "--session-file - requires --password-file <path>, because stdin is already in use"}
 	}
 
 	if *outFile != "" && *useStdout {
@@ -491,7 +540,7 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 	} else if *attachmentPasswordFile != "" {
 		return &Error{Code: ExitUsage, Message: "--attachment-password-file requires --attachment <file>"}
 	}
-	if *urlFile == "" && *sessionFile == "" && *attachmentFile == "" {
+	if target == nil && *urlFile == "" && *sessionFile == "" && *attachmentFile == "" {
 		return &Error{Code: ExitUsage, Message: "--url-file <path|-> or --attachment <file> is required"}
 	}
 	if err := checkSingleStdin(*urlFile, *passwordFile, *sessionFile, *attachmentPasswordFile); err != nil {
@@ -517,6 +566,14 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 	}
 
 	var origin, id, password, session string
+
+	if target != nil && target.id != "" {
+		origin = target.origin
+		if origin == "" {
+			origin = expectedOrigin
+		}
+		id = target.id
+	}
 
 	if *attachmentFile != "" {
 		link, secretPassword, err := a.openAttachment(*attachmentFile, *attachmentPasswordFile)
@@ -593,7 +650,7 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 		password = pwStr
 	}
 
-	if password == "" {
+	if password == "" && !askPassword {
 		return &Error{Code: ExitUsage, Message: "--password-file <path|-> is required when share URL has no password fragment"}
 	}
 
@@ -610,12 +667,19 @@ func (a *App) runReceive(ctx context.Context, args []string) error {
 		return err
 	}
 
-	res, err := a.client().Receive(ctx, client.ReceiveInput{
+	input := client.ReceiveInput{
 		Origin:   origin,
 		ID:       id,
 		Password: password,
 		Session:  session,
-	})
+	}
+	var res client.ReceiveResult
+	var err error
+	if askPassword {
+		res, err = a.receiveWithTypedPassword(ctx, input)
+	} else {
+		res, err = a.client().Receive(ctx, input)
+	}
 	if err != nil {
 		return err
 	}
@@ -802,6 +866,11 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("Usage:\n")
 	b.WriteString("  secrex <command> [flags]\n")
 	b.WriteString("  secrex help [command]\n\n")
+	b.WriteString("Examples:\n")
+	b.WriteString("  secrex send                                 Type a text and send it\n")
+	b.WriteString("  secrex send --email-to sam@example.com      The same, and email it (needs an API token)\n")
+	b.WriteString("  secrex receive <ID>                         Open a secret by its ID\n")
+	b.WriteString("  secrex receive secrex-share.tar.gz.enc      Open an email attachment\n\n")
 	b.WriteString("Commands:\n")
 	b.WriteString("  send     Encrypt and create a new one-time secret\n")
 	b.WriteString("  receive  Claim a reading session and decrypt a secret\n")
@@ -811,7 +880,7 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  help     Show help for a command\n\n")
 	b.WriteString("Security model:\n")
 	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
-	b.WriteString("  - Plaintext, passwords, tokens, and revoke codes are read from files or stdin, never CLI flags.\n")
+	b.WriteString("  - Plaintext, passwords, tokens, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
 	b.WriteString("  - A saved API token is sent only by 'send', and only to the host it was saved for.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
 	b.WriteString("Exit codes:\n")
@@ -831,6 +900,11 @@ func (a *App) printSendHelp(w io.Writer) {
 
 Encrypts text and/or up to 3 files (max 1 MiB each) locally with AES-256-GCM
 and uploads only ciphertext to Secrex_server.
+
+Without --message-file and --attach, you can type or paste the text in the terminal. To finish,
+type a single dot (.) on a line of its own and press Enter. This is the same in every terminal;
+Ctrl+D and Ctrl+Z do not send anything. Ctrl+C cancels, and no secret is created. If the text
+itself has such a line, or a very long line, use --message-file instead.
 
 If an API token is saved for the host (see 'secrex token --help'), it is sent with the
 request. Otherwise the secret is sent as a guest. A rejected token is an error; the
@@ -858,11 +932,31 @@ Flags:
 
 func (a *App) printReceiveHelp(w io.Writer) {
 	fmt.Fprintf(w, `Usage:
-  secrex receive [flags]
+  secrex receive <ID> [flags]                     Asks for the password
+  secrex receive <share link> [flags]             Asks for the password
+  secrex receive secrex-share.tar.gz.enc [flags]  Asks for the attachment password
+  secrex receive [flags]                          For scripts: --url-file or --attachment
 
 Claims a single-read Secrex session, authenticates and decrypts the bundle in memory,
-and writes the contents to the targets you choose (at least one is required). Nothing is
-printed or written if decryption fails.
+and writes the contents to the targets you choose. Nothing is printed or written if
+decryption fails.
+
+The argument is recognized by these rules, in this order:
+  1. 22 letters, digits, "-" and "_" that form a valid ID are an ID, even if the first
+     character is "-" or a file has the same name. Write ./name to open such a file.
+  2. Anything with "://" in it is a share link. Its host must be the default host or the one
+     given with --host. A link that contains the password (#...) is refused, because arguments
+     stay in the shell history; use --url-file for it.
+  3. Anything else is the path of an attachment file, which must exist.
+Only one argument is accepted, before or after the flags, and not together with --url-file or
+--attachment. After "--", nothing is read as a flag.
+
+With an argument and none of --out, --stdout, --title-out, --attachments-dir, and --session-out,
+the text is shown as with --stdout. Without an argument, at least one of them is required.
+
+Passwords are never arguments. They are typed at a hidden prompt, with up to 3 tries, or read
+with --password-file or --attachment-password-file, with one try. A wrong password does not use
+up the secret.
 
 Text, title, and attachments without a target of their own are saved in a new secrex-*
 folder in the current folder. Its location is shown; delete it when you are done. Use

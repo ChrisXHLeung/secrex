@@ -17,6 +17,9 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/ttyinput"
 )
 
+// attachmentName is the name that the server gives to the emailed attachment.
+const attachmentName = "secrex-share.tar.gz.enc"
+
 // parseEmailTo returns the single --email-to recipient, or "" if the flag was not used.
 func parseEmailTo(values []string) (string, error) {
 	if len(values) == 0 {
@@ -149,7 +152,51 @@ func (a *App) printEmailOutcome(to string, outcome emailOutcome) {
 	fmt.Fprintf(a.stdout(), "Give the attachment password to the recipient by phone or chat. Do not send it by email.\n")
 }
 
-// openAttachment reads and decrypts an emailed attachment without using the network.
+// printHandover tells a user at a terminal what to give to the recipient and what the recipient runs.
+// It is not shown to scripts, and it repeats only values that are already on the screen.
+func (a *App) printHandover(res client.SendResult, saved savedOutputs, passwordOut string, status client.EmailStatus) {
+	if !a.interactiveOutput() {
+		return
+	}
+	w := a.stderr()
+	run := func(target string) {
+		fmt.Fprintf(w, "\n  secrex receive %s%s\n\n", target, hostArg(res.Origin))
+	}
+	revoke := func() {
+		if res.Revocable {
+			fmt.Fprintf(w, "Keep the revoke code for yourself. It cancels the secret as long as nobody has opened it.\n")
+		}
+	}
+	if status == client.EmailSent || status == client.EmailUnconfirmed {
+		start := "The recipient"
+		if status == client.EmailUnconfirmed {
+			start = "If the email arrives, the recipient"
+		}
+		fmt.Fprintf(w, "\n%s installs or updates Secrex, saves the attachment, runs this command in the same folder, and enters the attachment password when asked:\n", start)
+		run(attachmentName)
+		revoke()
+		return
+	}
+
+	password := res.Password
+	if saved.password {
+		password = "saved in " + passwordOut
+	}
+	if status == client.EmailFailed {
+		fmt.Fprintf(w, "\nThe recipient did not get an email. ")
+	} else {
+		fmt.Fprintf(w, "\n")
+	}
+	fmt.Fprintf(w, "Give the recipient these two things in different ways, for example the ID by email and the password by chat:\n\n")
+	fmt.Fprintf(w, "  ID:       %s\n", res.ID)
+	fmt.Fprintf(w, "  Password: %s\n\n", password)
+	fmt.Fprintf(w, "The recipient installs or updates Secrex, runs this command, and enters the password when asked:\n")
+	run(res.ID)
+	revoke()
+}
+
+// openAttachment reads and decrypts an emailed attachment without using the network. A password typed
+// in a terminal can be corrected; one from a file or stdin is tried once.
 func (a *App) openAttachment(path, passwordFile string) (protocol.ShareLink, string, error) {
 	fail := func(err error) (protocol.ShareLink, string, error) {
 		return protocol.ShareLink{}, "", err
@@ -165,39 +212,37 @@ func (a *App) openAttachment(path, passwordFile string) (protocol.ShareLink, str
 		return fail(err)
 	}
 
-	raw, err := a.readAttachmentPassword(passwordFile)
+	var link protocol.ShareLink
+	var secretPassword string
+	try := func(raw []byte) (string, error) {
+		key, err := attachment.ParsePassword(raw)
+		if err != nil {
+			return "This is not a complete attachment password, which has 32 letters and digits.",
+				&Error{Code: ExitUsage, Message: err.Error(), Err: err}
+		}
+		defer crypto.Wipe(key)
+		link, secretPassword, err = attachment.Open(data, key)
+		if errors.Is(err, attachment.ErrDecrypt) {
+			return "The attachment password is wrong, or the file is damaged. The secret has not been used up.", err
+		}
+		return "", err
+	}
+
+	if passwordFile == "" {
+		err = attachmentPasswordPrompt.ask(a, try)
+	} else {
+		var raw []byte
+		raw, err = filesafe.ReadLimitedInput(passwordFile, a.stdin(), maxControlFileBytes)
+		if err != nil {
+			return fail(&Error{Code: ExitFile, Message: "failed to read attachment password file", Err: err})
+		}
+		_, err = try(raw)
+		crypto.Wipe(raw)
+	}
 	if err != nil {
 		return fail(err)
 	}
-	key, err := attachment.ParsePassword(raw)
-	crypto.Wipe(raw)
-	if err != nil {
-		return fail(&Error{Code: ExitUsage, Message: err.Error(), Err: err})
-	}
-	defer crypto.Wipe(key)
-	return attachment.Open(data, key)
-}
-
-func (a *App) readAttachmentPassword(passwordFile string) ([]byte, error) {
-	if passwordFile != "" {
-		raw, err := filesafe.ReadLimitedInput(passwordFile, a.stdin(), maxControlFileBytes)
-		if err != nil {
-			return nil, &Error{Code: ExitFile, Message: "failed to read attachment password file", Err: err}
-		}
-		return raw, nil
-	}
-	f, ok := a.stdin().(*os.File)
-	if !ok || !ttyinput.IsTerminal(f) {
-		return nil, &Error{Code: ExitUsage, Message: "cannot ask for the attachment password because stdin is not a terminal; use --attachment-password-file <path|->"}
-	}
-	raw, err := ttyinput.ReadHidden(f, a.stderr(), "Attachment password (input is hidden): ")
-	if err != nil {
-		return nil, hiddenInputError(err,
-			"cannot hide typed input in this terminal; use --attachment-password-file <path|-> instead",
-			"the attachment was not opened",
-			"failed to read the attachment password")
-	}
-	return raw, nil
+	return link, secretPassword, nil
 }
 
 // hiddenInputError maps a ttyinput error to a CLI error.

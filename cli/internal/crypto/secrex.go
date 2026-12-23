@@ -661,18 +661,26 @@ func marshalJSONNoEscape(v any) ([]byte, error) {
 	return out, nil
 }
 
+// NormalizeTitle returns the title as it is stored in a bundle, or an error if it cannot be sent.
+func NormalizeTitle(title string) (string, error) {
+	if !utf8.ValidString(title) {
+		return "", fmt.Errorf("%w: title must be valid UTF-8", ErrInvalidInput)
+	}
+	normalized := trimJS(stripControlBidi(title))
+	if utf16Len(normalized) > MaxTitleChars || len(normalized) > MaxTitleBytes {
+		return "", fmt.Errorf("%w: title exceeds maximum allowed length", ErrInvalidInput)
+	}
+	return normalized, nil
+}
+
 // EncryptSecretBundle compresses and encrypts a v2 Secrex bundle.
 func EncryptSecretBundle(input BundleInput) (SealedSecret, error) {
-	if !utf8.ValidString(input.Title) {
-		return SealedSecret{}, fmt.Errorf("%w: title must be valid UTF-8", ErrInvalidInput)
+	normalizedTitle, err := NormalizeTitle(input.Title)
+	if err != nil {
+		return SealedSecret{}, err
 	}
 	if !utf8.ValidString(input.Text) {
 		return SealedSecret{}, fmt.Errorf("%w: secret text must be valid UTF-8", ErrInvalidInput)
-	}
-
-	normalizedTitle := trimJS(stripControlBidi(input.Title))
-	if utf16Len(normalizedTitle) > MaxTitleChars || len(normalizedTitle) > MaxTitleBytes {
-		return SealedSecret{}, fmt.Errorf("%w: title exceeds maximum allowed length", ErrInvalidInput)
 	}
 	if len(input.Text) > MaxTextBytes {
 		return SealedSecret{}, fmt.Errorf("%w: secret text exceeds maximum allowed size", ErrInvalidInput)

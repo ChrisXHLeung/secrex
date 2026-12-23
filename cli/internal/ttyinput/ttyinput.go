@@ -1,4 +1,4 @@
-// Package ttyinput reads one line from a terminal with echo disabled.
+// Package ttyinput reads hidden lines and visible text from a terminal.
 package ttyinput
 
 import (
@@ -34,7 +34,14 @@ func IsTerminal(f *os.File) bool {
 	return isTerminal(f)
 }
 
-// ReadHidden prints prompt and reads one line from terminal in without echoing it.
+// IsInteractive reports whether f, used for input or output, is a terminal with a user in front of it.
+// Unlike IsTerminal, it never accepts devices such as /dev/null.
+func IsInteractive(f *os.File) bool {
+	return isInteractive(f)
+}
+
+// ReadHidden prints prompt and reads one line from terminal in without echoing it. The line is nil if
+// the input ended without one, and empty but not nil if the user only pressed Enter.
 // It fails with ErrNoHiddenInput, before prompting, unless echo is confirmed to be off.
 func ReadHidden(in *os.File, out io.Writer, prompt string) ([]byte, error) {
 	// Catch interrupts before touching the terminal so that echo is always restored.

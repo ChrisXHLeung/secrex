@@ -29,9 +29,9 @@ func isConsole(f *os.File) bool {
 	return syscall.GetConsoleMode(syscall.Handle(f.Fd()), &mode) == nil
 }
 
-// isMsysTerminal recognizes the named pipe behind an MSYS2/Cygwin pty,
-// for example \msys-dd50a72ab4668b33-pty0-from-master.
-func isMsysTerminal(f *os.File) bool {
+// isMsysTerminal recognizes the named pipe behind an MSYS2/Cygwin pty, for example
+// \msys-dd50a72ab4668b33-pty0-from-master for input and ...-to-master for output.
+func isMsysTerminal(f *os.File, direction string) bool {
 	handle := syscall.Handle(f.Fd())
 	if t, err := syscall.GetFileType(handle); err != nil || t != syscall.FILE_TYPE_PIPE {
 		return false
@@ -59,11 +59,21 @@ func isMsysTerminal(f *os.File) bool {
 	}
 	name := string(utf16.Decode(info.name[:chars]))
 	return (strings.HasPrefix(name, `\msys-`) || strings.HasPrefix(name, `\cygwin-`)) &&
-		strings.Contains(name, "-pty") && strings.Contains(name, "-from-master")
+		strings.Contains(name, "-pty") && strings.Contains(name, direction)
 }
 
 func isTerminal(f *os.File) bool {
-	return isConsole(f) || isMsysTerminal(f)
+	return isConsole(f) || isMsysTerminal(f, "-from-master")
+}
+
+func isInteractive(f *os.File) bool {
+	return isTerminal(f) || isMsysTerminal(f, "-to-master")
+}
+
+// maxTypedLine is the line length from which the console may have dropped characters without notice:
+// it accepts no more than fits in the buffer of the read, which is textReadBytes.
+func maxTypedLine() int {
+	return textReadBytes - 10
 }
 
 func setConsoleMode(handle syscall.Handle, mode uint32) error {
