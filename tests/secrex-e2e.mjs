@@ -28,6 +28,7 @@ const checks = [];
 const logs = [];
 const sensitive = new Set(['-----BEGIN PRIVATE KEY-----', '-----BEGIN RSA PRIVATE KEY-----']);
 const statuses = [];
+let checkHeaders = 0; // requests with X-Secrex-Attachment-Check
 let stage = 'setup';
 let child, proxy, dbPath, redirect = false;
 
@@ -110,12 +111,14 @@ async function tls() {
     });
     upstream.on('error', () => res.destroy());
     if (req.method === 'POST') {
+      const attachmentCheck = req.headers['x-secrex-attachment-check'];
+      if (attachmentCheck !== undefined) checkHeaders++;
       const chunks = [];
       req.on('data', chunk => chunks.push(chunk));
       req.on('end', () => {
         try {
           const { id, claim, session, revoke } = JSON.parse(Buffer.concat(chunks));
-          for (const value of [id, claim, session, revoke, req.headers['x-secrex-revoke-verifier']]) {
+          for (const value of [id, claim, session, revoke, req.headers['x-secrex-revoke-verifier'], attachmentCheck]) {
             if (typeof value === 'string' && value.length >= 20) remember(value);
           }
         } catch { /* malformed JSON must reach Express unchanged */ }
@@ -392,6 +395,11 @@ async function email() {
   check('email.token', { exit_code: 0 }, { exit_code: saved.exit_code });
   await cli('email.unsupported', sendArgs('email', ['--email-to', 'name@example.com']), 7, [201, 404],
     /this server does not support sending email/, host, ca, env);
+  // The server must also accept the header that tells which password was chosen.
+  checkHeaders = 0;
+  await cli('email.chosen-password', sendArgs('email-chosen', ['--email-to', 'name@example.com']), 7, [201, 404],
+    /this server does not support sending email/, host, ca, { ...env, SECREX_ATTACHMENT_PASSWORD: token() });
+  check('email.chosen-password.header', { requests: 2 }, { requests: checkHeaders });
   await cli('email.receive', ['receive', ...emailFile('email'),
     '--out', 'email.out', '--end'], 0, [200, 204]);
   compare('email.text', 'message', 'email.out');

@@ -1,8 +1,9 @@
-// An independent implementation of the emailed attachment format in cli/README.md, for CI checks.
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+// An independent implementation of the emailed attachment formats in cli/README.md, for CI checks.
+import { argon2Sync, createCipheriv, createDecipheriv, hkdfSync, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 const magic = Buffer.from('SECREXA1');
+const chosenMagic = Buffer.from('SECREXA2');
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 export const fileName = 'secrex-share.txt';
 
@@ -25,21 +26,56 @@ export function passwordBytes(password) {
 const deriveKey = (password, salt) =>
   Buffer.from(hkdfSync('sha256', passwordBytes(password), salt, 'secrex-attachment-v1', 32));
 
-export function encrypt(archive, password) {
-  const header = Buffer.concat([magic, randomBytes(28)]);
-  const cipher = createCipheriv('aes-256-gcm', deriveKey(password, header.subarray(8, 24)), header.subarray(24));
+// In both formats, the header ends with the nonce.
+function seal(archive, header, key) {
+  const cipher = createCipheriv('aes-256-gcm', key, header.subarray(-12));
   cipher.setAAD(header);
   return Buffer.concat([header, cipher.update(archive), cipher.final(), cipher.getAuthTag()]);
 }
 
-export function decrypt(data, password) {
-  const header = data.subarray(0, 36);
-  if (!header.subarray(0, 8).equals(magic)) throw Error('Not a Secrex attachment');
-  const cipher = createDecipheriv('aes-256-gcm', deriveKey(password, header.subarray(8, 24)), header.subarray(24));
+function unseal(data, header, key) {
+  const cipher = createDecipheriv('aes-256-gcm', key, header.subarray(-12));
   cipher.setAAD(header);
   cipher.setAuthTag(data.subarray(-16));
-  return Buffer.concat([cipher.update(data.subarray(36, -16)), cipher.final()]);
+  return Buffer.concat([cipher.update(data.subarray(header.length, -16)), cipher.final()]);
 }
+
+export function encrypt(archive, password) {
+  const header = Buffer.concat([magic, randomBytes(28)]);
+  return seal(archive, header, deriveKey(password, header.subarray(8, 24)));
+}
+
+export function decrypt(data, password) {
+  const header = data.subarray(0, 36);
+  if (!header.subarray(0, 8).equals(magic)) throw Error('Not an attachment with a random password');
+  return unseal(data, header, deriveKey(password, header.subarray(8, 24)));
+}
+
+// The header of an attachment with a password chosen by the sender. Memory is in KiB.
+export const chosenHeader = data => ({
+  magic: data.toString('latin1', 0, 8), memory: data.readUInt32BE(8), time: data[12], threads: data[13],
+  salt: data.subarray(14, 30), nonce: data.subarray(30, 42),
+});
+
+function deriveChosenKey(password, header) {
+  const { magic: found, memory, time, threads, salt } = chosenHeader(header);
+  if (found !== chosenMagic.toString()) throw Error('Not an attachment with a chosen password');
+  return argon2Sync('argon2id', { message: password, nonce: salt, memory, passes: time, parallelism: threads, tagLength: 32 });
+}
+
+export function encryptChosen(archive, password,
+  { memory = 65536, time = 3, threads = 4, salt = randomBytes(16), nonce = randomBytes(12) } = {}) {
+  const settings = Buffer.from([0, 0, 0, 0, time, threads]);
+  settings.writeUInt32BE(memory);
+  const header = Buffer.concat([chosenMagic, settings, salt, nonce]);
+  return seal(archive, header, deriveChosenKey(password, header));
+}
+
+export const decryptChosen = (data, password) => unseal(data, data.subarray(0, 42), deriveChosenKey(password, data.subarray(0, 42)));
+
+// The value of X-Secrex-Attachment-Check for a chosen password.
+export const passwordCheck = (password, token) =>
+  pbkdf2Sync(password, `secrex-attachment-password-v1:${token}`, 600_000, 32, 'sha256').toString('base64url');
 
 // One tar entry. `size` can be set to lie about the length of the data.
 export function entry(name, data = '', { type = '0', link = '', size } = {}) {
