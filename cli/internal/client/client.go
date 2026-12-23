@@ -14,7 +14,7 @@ import (
 
 const maxServerErrorLen = 200
 
-// ServerError represents an HTTP 4xx/5xx business or state error returned by Secrex_server.
+// ServerError represents an HTTP 4xx/5xx business or state error returned by the open-source or the closed-source server.
 type ServerError struct {
 	StatusCode int
 	Message    string
@@ -27,8 +27,8 @@ func (e *ServerError) Error() string {
 	return fmt.Sprintf("server error (HTTP %d)", e.StatusCode)
 }
 
-// unavailableMessage is the answer of both the open-source and the official server to a claim with a
-// wrong password or for a secret that cannot be opened. They do not say which of the two it is.
+// unavailableMessage is the answer of both the open-source and the closed-source server to a claim
+// with a wrong password or for a secret that cannot be opened. They do not say which of the two it is.
 const unavailableMessage = "This secret is unavailable or the share password is incorrect."
 
 // IsUnavailable reports whether the server clearly refused a claim, without opening the secret,

@@ -74,7 +74,7 @@ var (
 	ErrInvalidInput = errors.New("invalid secrex input")
 )
 
-// EncryptedPayload is the wire envelope transmitted to and from Secrex_server APIs.
+// EncryptedPayload is the wire envelope transmitted to and from the server APIs.
 type EncryptedPayload struct {
 	ID        string `json:"id"`
 	Claim     string `json:"claim,omitempty"`

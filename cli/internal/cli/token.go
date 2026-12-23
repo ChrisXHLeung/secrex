@@ -211,6 +211,9 @@ Manages the optional API token that 'secrex send' uses to identify you. One toke
 saved per host, and it is sent only to that host. Without a token, secrets are sent as a
 guest. receive, end, and revoke never use a token.
 
+API tokens and 'secrex send --email-to' work only with the closed-source server
+secrex.scaletag.top, not with the open-source server. Everything else works with both.
+
 For CI, 'secrex send' can take the token from the environment variable SECREX_TOKEN instead
 (see 'secrex send --help'). The commands below are only about saved tokens.
 

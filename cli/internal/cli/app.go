@@ -938,7 +938,7 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  secrex help [command]\n\n")
 	b.WriteString("Examples:\n")
 	b.WriteString("  secrex send                                 Type a text and send it\n")
-	b.WriteString("  secrex send --email-to sam@example.com      The same, and email it (needs an API token)\n")
+	b.WriteString("  secrex send --email-to sam@example.com      The same, and email it (closed-source server only, needs an API token)\n")
 	b.WriteString("  secrex receive <ID>                         Open a secret by its ID\n")
 	b.WriteString("  secrex receive secrex-share.tar.gz.enc      Open an email attachment\n\n")
 	b.WriteString("Commands:\n")
@@ -946,8 +946,10 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  receive  Claim a reading session and decrypt a secret\n")
 	b.WriteString("  end      End and destroy an active claimed reading session\n")
 	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
-	b.WriteString("  token    Save, check, or delete the API token used by send\n")
+	b.WriteString("  token    Save, check, or delete the API token used by send (closed-source server only)\n")
 	b.WriteString("  help     Show help for a command\n\n")
+	b.WriteString("API tokens and 'send --email-to' work only with the closed-source server secrex.scaletag.top, not with\n")
+	b.WriteString("the open-source server. Everything else works with both.\n\n")
 	b.WriteString("Security model:\n")
 	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
 	b.WriteString("  - Passwords, tokens, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
@@ -971,11 +973,14 @@ func (a *App) printSendHelp(w io.Writer) {
   secrex send [flags]
 
 Encrypts text and/or up to 3 files (max 1 MiB each) locally with AES-256-GCM
-and uploads only ciphertext to Secrex_server.
+and uploads only ciphertext to the server.
 
 Without --message, --message-file, and --attach, you can type or paste the text in the
 terminal. Press Ctrl+D twice to send it, also without Enter, or Ctrl+C to
 cancel. For a text with very long lines, use --message-file instead.
+
+API tokens and --email-to work only with the closed-source server secrex.scaletag.top, not with
+the open-source server. Everything else works with both.
 
 If an API token is saved for the host (see 'secrex token --help'), it is sent with the
 request. Otherwise the secret is sent as a guest. A rejected token is an error; the
@@ -1011,7 +1016,7 @@ Flags:
   --password-out <file>   Save share password to a new 0600 file (omitted from stdout)
   --revoke-out <file>     Save private revoke JSON record to a new 0600 file (omitted from stdout)
   --email-to <address>    Email an encrypted attachment with the URL and password to one recipient
-                          (requires an API token; see above)
+                          (closed-source server only, requires an API token; see above)
   --attachment-password-file <path|->
                           With --email-to, read the attachment password from file or '-' for stdin
                           instead of using a random one

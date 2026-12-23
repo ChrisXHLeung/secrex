@@ -79,7 +79,7 @@ type EmailRequest struct {
 	Attachment string `json:"attachment"`
 }
 
-// ErrorResponse is the JSON error envelope returned by Secrex_server APIs.
+// ErrorResponse is the JSON error envelope returned by the server APIs.
 type ErrorResponse struct {
 	Error string `json:"error"`
 }
