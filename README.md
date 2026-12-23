@@ -1,327 +1,420 @@
 # Secrex
 
-**[中文使用指南](README.zh-CN.md)** · **[Run your own server](docs/SELF_HOSTING.md)** · **[自己部署](docs/SELF_HOSTING.zh-CN.md)**
+**[中文](README.zh-CN.md)** · **[Run your own server](docs/SELF_HOSTING.md)** · **[Common problems](#common-problems)**
 
-Send a password, note, or small file that can be read only once. It is encrypted on your computer, and the server never sees the contents.
+Secrex sends a password, a note, or a few small files that can be opened only once. The content is encrypted on your computer before it is uploaded, so the server cannot read it. Secrex is a command-line program: you type its commands in a terminal, and there is no web page for sending or reading.
 
-## User Guide
+## How it works
 
-The sender and the recipient both need the Secrex CLI. Share links do not open in a browser.
+1. **The sender** and **the recipient** both install Secrex. Nobody needs an account.
+2. **The sender** runs `secrex send`. Secrex encrypts the content, uploads it, and prints a **share link** and a **password**.
+3. **The sender** gives the link and the password to the recipient in two different ways, for example the link by email and the password by phone.
+4. **The recipient** runs `secrex receive` with the link and the password. Secrex downloads the content, decrypts it on the recipient's computer, and shows it.
+5. After that, nobody can open the secret again. The server deletes the encrypted content within a few minutes.
 
-### Install
+**Why two things?** The link says where the encrypted content is. The password unlocks it. One is useless without the other, so someone who gets into only the email or only the chat cannot read the secret. If you send both in the same message, you lose this protection.
 
-```sh
-curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
-```
+This page calls whatever you send, text or files, a **secret**.
 
-| System | Where to run it |
-| --- | --- |
-| Windows x64 | **Git Bash** ([download](https://git-scm.com/downloads/win)) or WSL, not PowerShell or Command Prompt |
-| Linux x64 | Terminal |
-| macOS arm64 | Terminal (not yet tested) |
+## A complete example
 
-If the installer says `~/.local/bin` is not on your `PATH`, copy and run the command it prints. Then check that it works:
+Alex sends a Wi-Fi password to Sam. Copy the commands as they are, and replace only the example text, link, and password.
 
-```sh
-secrex --help
-```
+### Step 1: Alex and Sam install Secrex
 
-Run the install command again to update. No `sudo` is needed, and the download is checked before it is installed.
+Each of them does this once, on their own computer.
 
-### Send a secret
+1. Open a terminal:
 
-1. Put the text in a file. Run this, paste the text, press Enter, then press Ctrl+D:
+   | Computer | What to open |
+   | --- | --- |
+   | Windows (x64) | **Git Bash**. Install [Git for Windows](https://git-scm.com/downloads/win) first, then open "Git Bash" from the Start menu. WSL also works. PowerShell and Command Prompt do not. |
+   | Mac with Apple silicon | **Terminal**. Secrex is built for these Macs but has not been tested on them yet. Intel Macs are not supported. |
+   | Linux (x64) | Your terminal |
+
+   To paste in Git Bash, press Shift+Insert or right-click and choose Paste. Ctrl+V does not work there by default.
+
+2. Download and install Secrex:
 
    ```sh
-   cat > note.txt
+   curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
    ```
 
-2. Encrypt and send it:
+3. Look at the end of the output. If it says that a folder `is not on your PATH`, copy the command shown below that line and run it. It lets the terminal find Secrex.
+
+4. Check that Secrex works. This prints a list of commands:
+
+   ```sh
+   secrex --help
+   ```
+
+### Step 2: Alex sends the secret
+
+Alex does this on Alex's computer.
+
+1. Create a text file named `note.txt` and open it in an editor.
+
+   Windows, in Git Bash (choose **Yes** when Notepad asks whether to create the file):
+
+   ```sh
+   notepad note.txt
+   ```
+
+   macOS, Linux, or WSL:
+
+   ```sh
+   nano note.txt
+   ```
+
+2. Type the secret in the editor and press Enter at the end of the line. For example:
+
+   ```text
+   Guest Wi-Fi password: example-only-1234
+   ```
+
+3. Save and close. In Notepad, press Ctrl+S and close the window. In nano, press Ctrl+O, Enter, then Ctrl+X.
+
+   If `nano` is not installed, use any text editor and save the file as plain text in the folder you are in.
+
+4. Encrypt and send the file. `--expires 1h` means that Sam has one hour to open it:
 
    ```sh
    secrex send --message-file note.txt --expires 1h
    ```
 
-   Secrex prints:
+   Secrex prints something like this:
 
    ```text
-   Share URL:   https://secrex.scaletag.top/secrex/...
-   Expires at:  ...
-   Password:    ...
-   Revoke code: ...
-   Secret ID:   ...
+   Share URL:   https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
+   Expires at:  2030-01-01T10:00:00Z
+   Password:    EXAMPLE-PASSWORD-NOT-REAL-00000000000000000
+   Revoke code: EXAMPLE-ID-NOT-REAL-0A.EXAMPLE-REVOKE-CODE-NOT-REAL-00000000000000
+   Secret ID:   EXAMPLE-ID-NOT-REAL-0A
    ```
 
-3. Send the **Share URL** and the **Password** to the recipient through two different channels, such as email and chat. Keep the **Revoke code** to yourself.
-4. Delete the original: `rm note.txt`
+   | Line | What to do with it |
+   | --- | --- |
+   | `Share URL` | The share link. Give it to Sam. |
+   | `Expires at` | When the link stops working. The `Z` means UTC, not local time. |
+   | `Password` | Give it to Sam in a different way from the link. |
+   | `Revoke code` | Keep it. It lets Alex [cancel the secret](#cancel-a-secret) before Sam opens it. |
+   | `Secret ID` | The ID of this secret. Nothing to do. |
 
-`--expires` accepts `15m`, `1h`, `1d`, or `7d` (the default).
+   Secrex does not save these values, so copy what you need before closing the terminal.
 
-To send files, add `--attach` once per file, up to 3 files of 1 MiB each:
-
-```sh
-secrex send --message-file note.txt --attach report.pdf --attach photo.png
-```
-
-### Read a secret
-
-1. Save the link you received. Run this, paste the link, press Enter, then press Ctrl+D:
+5. Delete the file that holds the unencrypted text:
 
    ```sh
-   cat > url.txt
+   rm note.txt
    ```
 
-   Save the password the same way:
+### Step 3: Alex gives Sam the link and the password
+
+1. Email Sam the **share link**.
+2. Tell Sam the **password** in a chat app or another way that is not that email.
+
+### Step 4: Sam reads the secret
+
+Sam does this on Sam's computer, after installing Secrex as in step 1. The secret can be opened only once, so Sam should be ready to copy the text.
+
+1. Create `url.txt`, paste the share link into it, then save and close, as in step 2.
+
+   Windows, in Git Bash:
 
    ```sh
-   cat > pass.txt
+   notepad url.txt
    ```
 
-2. Show the text and save the title and any attached files:
+   macOS, Linux, or WSL:
+
+   ```sh
+   nano url.txt
+   ```
+
+2. Create `pass.txt`, paste the password into it, then save and close.
+
+   Windows, in Git Bash:
+
+   ```sh
+   notepad pass.txt
+   ```
+
+   macOS, Linux, or WSL:
+
+   ```sh
+   nano pass.txt
+   ```
+
+3. Open the secret and show the text in the terminal:
 
    ```sh
    secrex receive --url-file url.txt --password-file pass.txt --stdout
    ```
 
-**You can read it only once.** Save the text before closing the terminal.
+   Sam sees the text, followed by a status line:
 
-- **Where files go**: the title and attached files are saved in a new folder whose name starts with `secrex-`, inside the folder you are in. Secrex shows its location. Delete it when you no longer need it. If there is no title or file, no folder is left behind.
-- **File names**: nothing is overwritten. If a name is already taken, the file is saved as, for example, `report (2).pdf`. Names your system does not allow are changed to safe ones. Secrex shows the names it used.
-- **Choosing the places yourself**: use `--out message.txt` instead of `--stdout` to save the text, `--title-out title.txt` for the title, and `--attachments-dir folder` for the files. The text and title files must not exist yet, and the folder must exist.
-- **Text on disk**: if you use neither `--stdout` nor `--out`, the text is also saved in the `secrex-` folder. Use `--stdout` if you do not want it written to disk.
-- **Deleting it from the server**: this happens automatically within 5 minutes of opening. Add `--end` to do it as soon as everything has been saved.
+   ```text
+   Guest Wi-Fi password: example-only-1234
+   Decrypted secret (text: 40 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
+   ```
 
-If something cannot be saved, Secrex lists what was and was not saved and does not destroy the secret. Follow the message to receive it again before the time shown.
+4. Copy the text to where it is needed, such as a password manager, **before closing the terminal**. Running the command again does not show it again.
+5. Delete the two files:
 
-### Cancel a secret
+   ```sh
+   rm url.txt pass.txt
+   ```
 
-This works only if nobody has opened it. Save your revoke code. Run this, paste the code, press Enter, then press Ctrl+D:
+That is a complete send and read.
 
-```sh
-cat > revoke.txt
-```
+## Three ways to send
 
-Then revoke the secret:
+| | [Without an account](#send-without-an-account) | [With an API token](#send-with-an-api-token) | [By email](#send-by-email) |
+| --- | --- | --- | --- |
+| Does the sender need an account? | No | Yes | Yes |
+| Can the sender see a list of sent secrets? | No | Yes | Yes |
+| Does Secrex send the email for you? | No | No | Yes |
+| What you pass on yourself | Link and password | Link and password | Only an attachment password |
+| Choose it when | You send something now and then | You want to check whether a secret was read | The recipient should get everything needed in one email, except a password you give them separately |
 
-```sh
-secrex revoke --revoke-file revoke.txt
-```
+If you are not sure, send without an account. The recipient never needs an account, but always needs Secrex installed.
 
-### Use an API token (optional)
+### Send without an account
 
-You can send and read secrets without an account or a token. Your secrets are then sent as a guest: you cannot see a record of what you sent, and you cannot [send by email](#send-by-email-optional).
+The sender does all of this on their own computer, after [installing Secrex](#step-1-alex-and-sam-install-secrex).
 
-To get a token for the official server:
+1. Put the text in a file, as in the [example](#step-2-alex-sends-the-secret): run `notepad note.txt` in Git Bash, or `nano note.txt` on macOS, Linux, or WSL. Type the text, save, and close. If you only want to send files, skip this step.
 
-1. Sign up with your email address at <https://secrex.scaletag.top>.
-2. Open the link in the email you receive and set a password. The link works once and expires after 24 hours.
-3. Log in and create an API token. It starts with `sxt_` and is shown in full only once, so copy it right away.
-4. Save it on your computer:
+2. Send it. Choose the command that fits.
+
+   Only text:
+
+   ```sh
+   secrex send --message-file note.txt --expires 1h
+   ```
+
+   Only a file:
+
+   ```sh
+   secrex send --attach report.pdf --expires 1h
+   ```
+
+   Text and two files:
+
+   ```sh
+   secrex send --message-file note.txt --attach report.pdf --attach photo.png --expires 1h
+   ```
+
+3. Copy the **share link** (`Share URL`), the **password** (`Password`), and the **revoke code** (`Revoke code`) from the output.
+4. Give the link and the password to the recipient in two different ways. Keep the revoke code.
+5. Delete `note.txt` with `rm note.txt`.
+
+Good to know:
+
+- **Time limit**: `--expires` accepts `15m`, `1h`, `1d`, or `7d`. Without it, the link works for 7 days.
+- **Size**: up to 12,000 bytes of text and 3 files of 1 MiB each.
+- **Files in another folder**: go there first, for example `cd ~/Documents`. Put a name that contains spaces in quotes: `--attach "my report.pdf"`.
+- Without a saved token, secrets are sent as a guest. You cannot look them up later.
+
+### Send with an API token
+
+An API token is a long code that tells the official server which account is sending. With one, the website lists the secrets you sent and whether they were read. The list never shows their content.
+
+**Set it up once.** The sender does this on their own computer.
+
+1. Open <https://secrex.scaletag.top> in a browser, choose **Create account**, enter your email address, and press **Send link**.
+2. Open the link in the email you receive and set a password of 10 to 128 characters. The link works once and for 24 hours.
+3. Sign in and open **API tokens**. Enter a name, such as `Work laptop`, and press **Create token**.
+4. Copy the token. It starts with `sxt_` and cannot be shown again after you leave the page.
+5. In the terminal, save the token on this computer:
 
    ```sh
    secrex token set
    ```
 
-   Paste the token and press Enter. Nothing appears while you type. If your terminal cannot hide the input, the command stops; save the token in a file, run `secrex token set < token.txt`, then delete the file.
+6. Paste the token and press Enter. Nothing appears while you type or paste. Secrex then confirms:
 
-From then on, `secrex send` uses the token. To check or remove it:
+   ```text
+   API token saved for secrex.scaletag.top (sxt_****0000).
+   ```
+
+**Send.** From now on, `secrex send` uses the token by itself.
+
+1. Put the text in `note.txt`: run `notepad note.txt` in Git Bash, or `nano note.txt` on macOS, Linux, or WSL.
+2. Send it. To send files, add `--attach` as in [Send without an account](#send-without-an-account).
+
+   ```sh
+   secrex send --message-file note.txt --expires 1h
+   ```
+
+3. Give the share link and the password to the recipient in two different ways. Keep the revoke code.
+4. Delete `note.txt` with `rm note.txt`.
+5. To see whether the secret was read, sign in on the website and open **Sent secrets**. An entry is removed 90 days after its secret expires.
+
+**Check or remove the token.**
 
 ```sh
 secrex token status   # is a token saved on this computer?
-secrex token delete   # delete it from this computer and go back to sending as a guest
+secrex token delete   # delete it from this computer and send as a guest again
 ```
 
-- The token is sent only to the host it was saved for. For another server, add `--host` to the `token` command as well.
-- Only `send` uses the token, including `--email-to`. Reading, ending, and revoking a secret never need it.
-- If the server rejects the token, `send` fails. It never falls back to sending as a guest.
-- The CLI never needs your account password. Do not enter it here.
-- `secrex token delete` does not revoke the token on the server.
+Good to know:
 
-### Send by email (optional)
+- The token is sent only to the host it was saved for, and only when you send. Reading and cancelling do not use it.
+- If the server rejects the token, nothing is sent. Secrex does not switch to sending as a guest.
+- `secrex token delete` does not stop the token from working elsewhere. To do that, press **Revoke** next to it on the **API tokens** page.
+- Secrex never needs your account password in the terminal. Do not enter it there.
+- The token is stored unencrypted in a file in your user folder. See [where it is](docs/SECURITY_MODEL.md#your-api-token).
 
-Secrex can email the link and password for you in an encrypted attachment. You need a saved [API token](#use-an-api-token-optional).
+### Send by email
 
-Each account can send up to 10 emails every 24 hours. Emails that fail or cannot be confirmed count too. Sending without email does not count toward this limit.
+Secrex puts the link and the password in an encrypted attachment and emails it to the recipient. You tell the recipient one other password, the **attachment password**, which opens that attachment.
 
-Accounts, API tokens, and email need the official server. Everything else, including opening an attachment with `receive --attachment`, also works with a [server you host yourself](docs/SELF_HOSTING.md).
+This needs an API token. If you have not saved one, first follow "Set it up once" in [Send with an API token](#send-with-an-api-token).
 
-**Sender**
+The sender does this on their own computer:
 
-1. Send the secret to one email address:
+1. Put the text in `note.txt`: run `notepad note.txt` in Git Bash, or `nano note.txt` on macOS, Linux, or WSL.
+2. Send it to one email address:
 
    ```sh
-   secrex send --message-file note.txt --expires 1h --email-to name@example.com
+   secrex send --message-file note.txt --expires 1d --email-to sam@example.com
    ```
 
-   After the usual details, Secrex prints:
+   Secrex prints the usual five lines, and then:
 
    ```text
-   Email:       sent to name@example.com
-   Attachment password: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
+   Email:       sent to sam@example.com
+   Attachment password: EXAM-P1E0-N0TR-EA10-0000-0000-0000-0000
+   Give the attachment password to the recipient by phone or chat. Do not send it by email.
    ```
 
-2. Give the **Attachment password** to the recipient by phone or chat. **Do not send it by email.** It is shown only once and is not saved anywhere.
-3. Keep the **Revoke code**. It is not in the email.
+3. Give the **attachment password** to the recipient by phone or chat. **Never send it by email**: anyone who can see the email could then open the secret. It is shown only once and is not saved.
+4. Copy the **revoke code** and keep it. It is not in the email.
+5. Delete `note.txt` with `rm note.txt`.
 
-If the email was not sent, the secret still exists: share the URL and password yourself through two different channels. If Secrex cannot confirm whether the email was sent, ask the recipient before trying again. Secrex never resends by itself.
+The recipient follows [Read an email attachment](#read-an-email-attachment). The email also contains these instructions, in English.
 
-**Recipient**
+Good to know:
 
-1. [Install Secrex](#install) and save the attachment `secrex-share.tar.gz.enc` from the email. Do not try to unpack it.
-2. In the folder with the attachment, run:
+- The email tells the recipient your account's email address.
+- An account can send 10 emails in 24 hours. Emails that the mail service refuses or does not confirm also count. Sending without email has no such limit.
+- If Secrex says `Email:       not sent`, the secret still exists. Give the link and password to the recipient yourself.
+- If Secrex says `Email:       unconfirmed`, ask the recipient whether the email arrived before you send again. Secrex never sends it again by itself.
+
+### Cancel a secret
+
+You can cancel a secret only while nobody has opened it. The sender does this with the revoke code, on any computer with Secrex:
+
+1. Create `revoke.txt`: run `notepad revoke.txt` in Git Bash, or `nano revoke.txt` on macOS, Linux, or WSL. Paste the revoke code, save, and close.
+2. Cancel the secret:
+
+   ```sh
+   secrex revoke --revoke-file revoke.txt
+   ```
+
+   If it worked, Secrex prints:
+
+   ```text
+   Unopened secret revoked.
+   ```
+
+## Read a secret
+
+The recipient does this on their own computer, after [installing Secrex](#step-1-alex-and-sam-install-secrex). **A secret can be opened only once.** Use a stable internet connection, and do not close the terminal until you have what you need.
+
+### Read with a link and password
+
+1. Save the share link in `url.txt`: run `notepad url.txt` in Git Bash, or `nano url.txt` on macOS, Linux, or WSL. Paste the link, save, and close.
+2. Save the password in `pass.txt` in the same way.
+3. Open the secret:
+
+   ```sh
+   secrex receive --url-file url.txt --password-file pass.txt --stdout
+   ```
+
+4. Copy the text that appears. If the secret contains files, Secrex also shows [where it saved them](#where-the-content-is-saved).
+5. Delete the two files with `rm url.txt pass.txt`.
+
+### Read an email attachment
+
+1. Save the attachment `secrex-share.tar.gz.enc` from the email. Do not unpack it.
+2. In the terminal, go to the folder where you saved it, for example:
+
+   ```sh
+   cd ~/Downloads
+   ```
+
+   In WSL, Windows folders are under `/mnt/c/Users/`.
+
+3. Open the attachment:
 
    ```sh
    secrex receive --attachment secrex-share.tar.gz.enc --stdout
    ```
 
-3. Type or paste the attachment password you got by phone or chat, and press Enter. Nothing appears while you type. Upper or lower case, spaces, and `-` do not matter.
+4. When you see `Attachment password (input is hidden):`, type or paste the attachment password the sender gave you by phone or chat, and press Enter. Nothing appears while you type. Capital letters, spaces, and `-` do not matter.
+5. Copy the text that appears.
 
-A wrong attachment password does not use up the secret, so you can try again. Once it opens, **you can read the secret only once**, as described in [Read a secret](#read-a-secret), which also explains where files are saved.
+A wrong attachment password does not use up the secret. Run the command again.
 
-### Troubleshooting
+### Where the content is saved
 
-| Problem | What to do |
-| --- | --- |
-| `secrex: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"`, or run the install command again and follow its `PATH` instructions. |
-| `secret is unavailable, expired, already claimed, or credential is incorrect` | The secret has expired, was already read, or was revoked, or the link or password is wrong. Check both, or ask the sender for a new one. |
-| `the saved API token is invalid or has been revoked` | Nothing was sent. Run `secrex token set` with a valid token, or `secrex token delete` to send as a guest. |
-| `the token file is corrupted` | Run `secrex token set` again, or `secrex token delete` to send as a guest. |
-| `the attachment password is wrong or the file is damaged` | Check the password with the sender, or save the attachment from the email again. The secret has not been used up. |
-| `this server does not support sending email` | The secret was created, but only the official server can send email. Share the URL and password yourself through two different channels. |
-| `the email was not sent` | The secret was created. Share the URL and password yourself through two different channels. |
-| `the email limit has been reached` | The secret was created, but the email was not sent. See the limit in [Send by email](#send-by-email-optional). Share the URL and password yourself, or try again later. |
-| `could not be confirmed whether the email was sent` | The email may already have been sent. Ask the recipient before sending it again. |
-| `cannot save files in the current folder` | The secret has not been opened. Change to a folder you can write to, such as `cd ~`, and run the command again. |
-| `part of the secret could not be saved` | Follow the message right away. If it gives a session file, you can receive the secret again until the time shown. |
-| Network error | Check your connection and that `curl` is installed. |
-| The link shows an error in a browser | Expected. Use `secrex receive`. |
+- **Text** appears only in the terminal and is not saved. To save it in a new file instead, replace `--stdout` with `--out message.txt`.
+- **Files and the title**, if there are any, are saved in a new folder inside the folder you are in. Its name starts with `secrex-`. Secrex shows the exact place:
 
-When a command fails, its exit code tells scripts why: see [Exit Codes](cli/README.md#exit-codes).
+  ```text
+  File "report.pdf": saved to /home/sam/secrex-1234567890/report.pdf
+  Secrex created the folder /home/sam/secrex-1234567890 for you. Delete it when you no longer need it.
+  ```
 
-Run `secrex send --help` or `secrex receive --help` for every option. To uninstall, delete `~/.local/bin/secrex` (`secrex.exe` on Windows).
+- Existing files are never overwritten.
+- If something could not be saved, read the message right away. It usually lets you [receive the secret again](docs/CLI_GUIDE.md#if-something-could-not-be-saved), but for at most 5 minutes after opening.
 
----
+### What can go wrong
 
-# Developer Documentation
+- **The connection breaks while the secret is being opened.** The server may already count it as opened. You then cannot open it again and need a new one from the sender.
+- **You close the terminal without copying the text.** Secrex cannot show it again.
+- **Someone else opened it first.** Secrex says that the secret is unavailable. If it has not expired and was not cancelled, tell the sender, because the link and password may have leaked.
 
-End-to-end encrypted, single-read secret sharing consisting of a pure-API Node.js server (`Secrex_server` in `server/`) and a standalone zero-dependency Go CLI client (`Secrex_cli` in `cli/`).
+More choices, such as deleting the secret from the server at once, are in the [CLI guide](docs/CLI_GUIDE.md). For what the server can see and how long it keeps things, see [Security and privacy](docs/SECURITY_MODEL.md).
 
-## Repository Layout
+## Run your own server
 
-```text
-secrex/
-├── server/                       # Secrex_server (Node.js >= 22, Express 5, SQLCipher SQLite)
-│   ├── package.json
-│   ├── .env.example
-│   └── src/
-│       ├── server.js             # Entrypoint, env validation, periodic cleanup, graceful shutdown
-│       ├── app.js                # Pure-API Express app (JSON responses plus the CLI install script, no HTML/SPA)
-│       ├── install.sh            # CLI installer served at GET /cli/install.sh
-│       ├── secrex.js             # /api/secrex routes, strict input validation, rate limiting
-│       ├── secrex-store.js       # SQLite schema, atomic single-claim, capacity & TTL cleanup
-│       ├── database.js           # SQLCipher database opener backed by DB_ENCRYPTION_KEY
-│       ├── encryption.js         # DB_ENCRYPTION_KEY format validation
-│       └── errors.js             # AppError structured HTTP error type
-├── cli/                          # Secrex_cli (Go 1.22+, stdlib-only, curl HTTPS transport)
-│   ├── go.mod
-│   ├── README.md
-│   ├── cmd/secrex/main.go
-│   └── internal/
-│       ├── attachment/           # Encrypted email attachment (create and open, in memory)
-│       ├── cli/                  # Subcommands (send, receive, end, revoke, token, help) & exit codes
-│       ├── client/               # Secrex v1 API client
-│       ├── crypto/               # HKDF-SHA-256, AES-256-GCM, gzip v2 bundle framing & wipe
-│       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses
-│       ├── protocol/             # HTTPS origin/host/endpoint/share-link validation & types
-│       ├── tokenstore/           # Per-host API token storage in the user config directory
-│       ├── transport/            # Hardened curl HTTPS transport (TLS >= 1.2, no redirects)
-│       └── ttyinput/             # Hidden terminal input (Unix, Windows console, Git Bash)
-├── LICENSE
-└── README.md
-```
+You can run the open-source server from this repository on your own domain: **[Self-Host Secrex](docs/SELF_HOSTING.md)**.
 
-## End-to-End Encryption & Security Boundary
+It supports sending without an account, reading, and cancelling. It has **no accounts, no API tokens, no list of sent secrets, and no email sending**. Those exist only on the official server, <https://secrex.scaletag.top>.
 
-- **Client-side cryptography only**: All encryption, key derivation, compression, and decryption happen exclusively in `Secrex_cli` (`secrex-v1` protocol: HKDF-SHA-256 + AES-256-GCM with length-prefixed AAD binding protocol version, secret ID, and purpose).
-- **Zero-knowledge server**: `Secrex_server` never receives plaintext messages, titles, attachments, share passwords, DEKs, or URL `#fragment` values. It only stores encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers.
-- **Database encryption at rest**: `Secrex_server` encrypts its SQLite database with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY` read solely from the process environment. Missing or malformed keys fail fast at startup without logging key material.
-- **Single-read atomicity**: Claiming a secret uses SQLite `IMMEDIATE` write transactions so concurrent claim attempts result in at most one winning session; all competing or subsequent claims with other sessions are rejected with `404`.
-- **Non-leaking logs**: Startup, cleanup, and error logs never print plaintext, passwords, share URLs, claim/session/revoke credentials, encrypted payloads, or `DB_ENCRYPTION_KEY`.
-- **Pure API**: `Secrex_server` serves no web pages, HTML, SPA fallback, or static assets; its only plain-text endpoint is the CLI installer at `GET /cli/install.sh`. Every unknown route or error returns a structured JSON `4xx`/`5xx` response (`application/json`).
-
----
-
-## `Secrex_server` (`server/`)
-
-### Environment Variables
-
-All secrets must be supplied via environment variables at runtime (never commit `.env` files or real keys):
-
-| Variable | Default | Required | Description |
-| --- | --- | --- | --- |
-| `HOST` | `127.0.0.1` | No | Bind address (`127.0.0.1`, `0.0.0.0`, or `::1`). Defaults to host loopback `127.0.0.1`. In a container, set `HOST=0.0.0.0` and publish host `127.0.0.1:9999` -> container `9999`. |
-| `PORT` | `9999` | No | Listening TCP port (`1`–`65535`). |
-| `PUBLIC_ORIGIN` | `http://127.0.0.1:9999` | Prod: Yes (HTTPS) | Exact expected `Origin` header for `POST /api/*` requests (no trailing slash). When `NODE_ENV=production`, must start with `https://` (e.g. `https://secrex.scaletag.top`). |
-| `DB_ENCRYPTION_KEY` | *(none)* | **Yes** | 64 hexadecimal characters (256-bit SQLCipher key), e.g. generated via `openssl rand -hex 32`. Fails fast if missing, invalid, or mismatched with an existing database. |
-| `DATA_DIR` | `./data` | No | Directory for `secrex.sqlite` (created automatically with mode `0700` when `DB_PATH` is unset). |
-| `DB_PATH` | `${DATA_DIR}/secrex.sqlite` | No | Explicit SQLite database file path (parent directory created automatically with mode `0700`; database file set to `0600`). |
-| `MAX_RECORDS` | `2000` | No | Maximum active encrypted payload rows retained concurrently (`503` when exceeded after sweeping expired rows). |
-| `MAX_TOTAL_BYTES` | `268435456` (256 MiB) | No | Maximum total stored ciphertext bytes across active records (`503` when exceeded after sweeping expired rows). |
-| `CREATE_LIMIT_PER_MINUTE` | `20` | No | Maximum secret creations per 60-second window (`429` with `Retry-After: 60`). |
-| `MAX_PENDING_TTL_MS` | `604800000` (7 days) | No | Maximum unread secret lifetime in milliseconds. |
-| `SESSION_TTL_MS` | `300000` (5 minutes) | No | Maximum active reading session duration after first claim. |
-| `CLEANUP_INTERVAL_MS` | `30000` (30 seconds) | No | Background interval for sweeping expired pending and active records (expired records are also purged on access). |
-| `INSTANCE_ID` | `single` | No | Instance identifier reported by `GET /readyz`. |
-| `APP_REVISION` | `v1` | No | Revision label reported by `GET /readyz`. |
-
-For step-by-step setup with Docker and HTTPS, see [Self-Host Secrex](docs/SELF_HOSTING.md).
-
-### Container Listening Convention
-
-On a host VM, `Secrex_server` defaults to loopback `127.0.0.1:9999`. When running inside a container behind a host reverse proxy (such as Nginx/Caddy terminating TLS for `https://secrex.scaletag.top`), set:
-
-- Container environment: `HOST=0.0.0.0`, `PORT=9999`, `PUBLIC_ORIGIN=https://secrex.scaletag.top`, `NODE_ENV=production`, `DB_ENCRYPTION_KEY=<64-hex-key>`
-- Host port binding: `127.0.0.1:9999:9999` (loopback-only on the host, never exposed publicly without TLS termination)
-
-### Pure API Reference
-
-All `POST /api/secrex/*` requests require `Origin: <PUBLIC_ORIGIN>` and `Content-Type: application/json`, and return `Cache-Control: no-store, max-age=0`.
-
-| Method & Path | Request | Success | Notes |
-| --- | --- | --- | --- |
-| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, expiresInMinutes? }` + optional header `X-Secrex-Revoke-Verifier` (32-byte base64url) | `201 Created` `{ id, revocable?, expiresAt? }` | `id`: 16 B, `claim`: 32 B, `body`: 17..3,300,000 B, nonces: 12 B, `wrapped`: 48 B (canonical unpadded base64url). `expiresInMinutes` ∈ `{15, 60, 1440, 10080}`. Body JSON limit `4.6 MB`. |
-| `POST /api/secrex/:id/claim` | JSON `{ claim, session }` (32 B each) | `200 OK` `{ body, bodyNonce, wrapped, wrapNonce, expiresAt, remainingMs }` | Atomically locks the secret to `session` on first valid claim, deletes revocation verifier, and rejects all other sessions with `404`. |
-| `POST /api/secrex/:id/end` | JSON `{ session }` (32 B) | `204 No Content` | Destroys payload immediately (`PRAGMA secure_delete=ON`) and marks history `destroyed`. |
-| `POST /api/secrex/:id/revoke` | JSON `{ revoke }` (32 B) | `204 No Content` | Revokes an unopened secret before first claim using the sender's independent revoke secret; rejected with `404` once claimed or expired. |
-| `GET /healthz` | — | `200 OK` `{ status: "ok", version: "1.0.0" }` | Liveness probe. |
-| `GET /readyz` | — | `200 OK` `{ status: "ok", instance, revision }` / `503` | Readiness probe (verifies database open and server not draining). |
-| `GET /cli/install.sh` | — | `200 OK` `text/plain; charset=utf-8` | CLI install script (see [Install](#install)). |
-| Any other path/method | — | `404 Not Found` `{ error: "Endpoint not found." }` | Always JSON (`application/json`), never HTML. |
-
-Error responses use structured JSON (`{ "error": "..." }`) with standard status codes: `400` (malformed JSON or invalid fields), `403` (invalid `Origin` or `Content-Type`), `404` (not found/expired/already claimed/wrong credential), `409` (duplicate ID), `413` (payload too large), `429` (rate limited or Argon2 concurrency cap), `503` (storage capacity exceeded or draining).
-
----
-
-## `Secrex_cli` (`cli/`)
-
-`Secrex_cli` is a standalone Go 1.22+ client with zero third-party Go dependencies (uses the Go standard library only and invokes `curl` directly over HTTPS port `443` with TLS 1.2+, certificate verification enabled, redirects disabled, `-q` first argument, `CURL_HOME` stripped, and request bodies passed via stdin, or via a private temporary file when stdin carries an API token).
-
-- **Default HTTPS endpoint**: `https://secrex.scaletag.top` (override with `--host <your-https-domain>` for self-hosted `Secrex_server` deployments).
-- **Safe secret handling**: Sensitive inputs (message, title, password, share URL with optional `#fragment`, session token, revoke code) are accepted only from local files or stdin (`-`), never as CLI flags or positional arguments. Output files are created atomically with `O_CREATE|O_EXCL|O_WRONLY` (`0600`) and never overwrite existing files or follow symlinks.
-- **Optional API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. The open-source `Secrex_server` in this repository has no accounts, ignores tokens, and does not support `--email-to`. All other commands work with it.
-
-### Build
+Secrex uses the official server unless told otherwise. With your own server, both the sender and the recipient add `--host` to every command:
 
 ```sh
-cd cli
-go build -o secrex ./cmd/secrex
+secrex send --host secrex.example.com --message-file note.txt --expires 1h
 ```
 
-See [cli/README.md](cli/README.md) for scripting examples, exit codes, and protocol details.
+## Common problems
 
----
+| What you see | What to do |
+| --- | --- |
+| `secrex: command not found` | Run the install command again and follow what it says about `PATH`. |
+| The share link shows an error in a browser | This is normal. The link works only with `secrex receive`. |
+| `This secret is unavailable or the share password is incorrect.` | Check that you copied the whole link and password. If they are right, the secret has expired, was cancelled, or has already been opened. Ask the sender for a new one. |
+| `part of the secret could not be saved` | Do what the message says right away. See [If something could not be saved](docs/CLI_GUIDE.md#if-something-could-not-be-saved). |
+| `the saved API token is invalid or has been revoked` | Nothing was sent. Run `secrex token set` with a valid token, or `secrex token delete` to send as a guest. |
+| `the secret was created, but the email was not sent` | The secret exists. Give the link and password to the recipient yourself, in two different ways. |
 
-## Testing and Release
+More messages are explained in [Troubleshooting](docs/TROUBLESHOOTING.md).
 
-- **Testing**: Tests run only in GitHub Actions, through the manually triggered [`secrex-ci.yml`](.github/workflows/secrex-ci.yml).
-- **Release**: The manually triggered [`secrex-release.yml`](.github/workflows/secrex-release.yml) workflow only publishes the CLI packages and the Docker image. It does not deploy anything.
+To update Secrex, run the install command again. To uninstall it, see the [CLI guide](docs/CLI_GUIDE.md#update-and-uninstall).
+
+## More documentation
+
+| Page | Contents |
+| --- | --- |
+| [CLI guide](docs/CLI_GUIDE.md) | All sending and reading options, updating, and exit codes |
+| [Security and privacy](docs/SECURITY_MODEL.md) | Who can see what, how long it is kept, and when a secret can be lost |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Error messages and what to do |
+| [Self-Host Secrex](docs/SELF_HOSTING.md) | Run your own server |
+| [Development](docs/DEVELOPMENT.md) | Repository layout, environment variables, API, build, and tests |
+| [CLI reference](cli/README.md) | Scripting examples and protocol details |
+
+License: [MIT](LICENSE)

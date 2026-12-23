@@ -71,7 +71,7 @@ curl https://secrex.example.com/readyz
 
 ## 5. 使用自己的服务器
 
-按[使用指南](../README.zh-CN.md#1-安装)安装 CLI，然后在**每条**命令里加上 `--host`。不加的话，CLI 会使用 `secrex.scaletag.top`。
+按 [README](../README.zh-CN.md#第-1-步两人各自安装-secrex)安装 CLI，然后在**每条**命令里加上 `--host`。不加的话，CLI 会使用 `secrex.scaletag.top`。
 
 ```sh
 secrex send --host secrex.example.com --message-file note.txt --expires 1h
@@ -81,13 +81,13 @@ secrex send --host secrex.example.com --message-file note.txt --expires 1h
 secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout
 ```
 
-标题和附带的文件会自动保存，见[接收](../README.zh-CN.md#3-接收)。
+标题和附带的文件会自动保存，见 README 的[内容保存在哪里](../README.zh-CN.md#内容保存在哪里)。
 
 ```sh
 secrex revoke --host secrex.example.com --revoke-file revoke.txt
 ```
 
-也要告诉接收方加上 `--host`。
+也要告诉收件人加上 `--host`。
 
 自己部署的服务器没有用户账户，能访问你服务器的人都可以在上面创建内容。如果只想自己人用，请用防火墙或 VPN 限制访问。
 
@@ -127,7 +127,7 @@ docker rm -f secrex
 | `MAX_TOTAL_BYTES` | `268435456` | 加密数据的总容量，单位为字节（256 MiB） |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | 整个服务器每分钟最多创建多少条 |
 
-完整列表见 [README](../README.md#environment-variables)。
+完整列表见[开发文档](DEVELOPMENT.zh-CN.md#环境变量)。
 
 ## 常见问题
 
@@ -137,6 +137,6 @@ docker rm -f secrex
 | `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect` | 从 `.env` 的备份中恢复原来的密钥。 |
 | `403` 或 `Invalid request origin.` | `PUBLIC_ORIGIN` 与 `--host` 使用的域名不一致。 |
 | 发送附件时出现 `413` | 把反向代理的请求大小上限调到 5 MB。 |
-| CLI 提示与默认 host 不一致 | 加上 `--host secrex.example.com`。 |
+| CLI 提示与默认服务器不一致（`share URL host does not match default host`） | 加上 `--host secrex.example.com`。 |
 
 发布 workflow 供维护者发布 CLI 安装包和 Docker 镜像，自己部署时不需要。

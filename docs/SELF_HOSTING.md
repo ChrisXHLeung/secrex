@@ -71,7 +71,7 @@ If you use nginx instead, set `client_max_body_size 5m;`. Its default limit of 1
 
 ## 5. Use your server
 
-Install the CLI as described in the [User Guide](../README.md#install), then add `--host` to **every** command. Without it, the CLI uses `secrex.scaletag.top`.
+Install the CLI as described in the [README](../README.md#step-1-alex-and-sam-install-secrex), then add `--host` to **every** command. Without it, the CLI uses `secrex.scaletag.top`.
 
 ```sh
 secrex send --host secrex.example.com --message-file note.txt --expires 1h
@@ -81,7 +81,7 @@ secrex send --host secrex.example.com --message-file note.txt --expires 1h
 secrex receive --host secrex.example.com --url-file url.txt --password-file pass.txt --stdout
 ```
 
-The title and attached files are saved automatically: see [Read a secret](../README.md#read-a-secret).
+The title and attached files are saved automatically: see [Where the content is saved](../README.md#where-the-content-is-saved).
 
 ```sh
 secrex revoke --host secrex.example.com --revoke-file revoke.txt
@@ -127,7 +127,7 @@ Add any of these to `.env`, then remove and start the container again:
 | `MAX_TOTAL_BYTES` | `268435456` | Most encrypted data stored, in bytes (256 MiB) |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | Most new secrets per minute, for the whole server |
 
-The full list is in the [README](../README.md#environment-variables).
+The full list is in [Development](DEVELOPMENT.md#environment-variables).
 
 ## Troubleshooting
 
@@ -137,6 +137,6 @@ The full list is in the [README](../README.md#environment-variables).
 | `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect` | Restore the original key from your backup of `.env`. |
 | `403` or `Invalid request origin.` | `PUBLIC_ORIGIN` does not match the domain you pass to `--host`. |
 | `413` when sending attachments | Raise the request size limit in your reverse proxy to 5 MB. |
-| The CLI says the host does not match the default host | Add `--host secrex.example.com`. |
+| `share URL host does not match default host` | Add `--host secrex.example.com`. |
 
 The release workflow is for the maintainers to publish the CLI packages and the Docker image. You do not need it to run your own server.

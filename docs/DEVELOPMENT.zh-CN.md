@@ -1,0 +1,135 @@
+# 开发文档
+
+[English](DEVELOPMENT.md) · [返回 README](../README.zh-CN.md)
+
+Secrex 由两部分组成：只提供 API 的 Node.js 服务端（`server/` 里的 `Secrex_server`），以及没有第三方依赖的 Go 命令行客户端（`cli/` 里的 `Secrex_cli`）。要运行服务端，见[自己部署 Secrex](SELF_HOSTING.zh-CN.md)。本页说的是本仓库里的服务端；官方服务器另外提供账户、API token 和邮件发送。
+
+## 目录结构
+
+```text
+secrex/
+├── server/                       # Secrex_server（Node.js >= 22、Express 5、SQLCipher SQLite）
+│   ├── package.json
+│   ├── .env.example
+│   └── src/
+│       ├── server.js             # 入口：校验环境变量、定期清理、平稳退出
+│       ├── app.js                # 纯 API 的 Express 应用（JSON 响应和 CLI 安装脚本）
+│       ├── install.sh            # CLI 安装脚本，由 GET /cli/install.sh 提供
+│       ├── secrex.js             # /api/secrex 路由、严格的输入校验、限流
+│       ├── secrex-store.js       # SQLite 表结构、只允许一次的原子认领、容量和过期清理
+│       ├── database.js           # 用 DB_ENCRYPTION_KEY 打开 SQLCipher 数据库
+│       ├── encryption.js         # 校验 DB_ENCRYPTION_KEY 的格式
+│       └── errors.js             # AppError：结构化的 HTTP 错误类型
+├── cli/                          # Secrex_cli（Go 1.22+、只用标准库、通过 curl 走 HTTPS）
+│   ├── go.mod
+│   ├── README.md
+│   ├── cmd/secrex/main.go
+│   └── internal/
+│       ├── attachment/           # 加密的邮件附件（在内存中创建和打开）
+│       ├── cli/                  # 子命令（send、receive、end、revoke、token、help）和退出码
+│       ├── client/               # Secrex v1 API 客户端
+│       ├── crypto/               # HKDF-SHA-256、AES-256-GCM、gzip v2 打包格式和内存擦除
+│       ├── filesafe/             # 0600 原子写入，防范符号链接和路径穿越
+│       ├── protocol/             # 校验 HTTPS 来源、域名、接口地址和分享链接，以及类型定义
+│       ├── tokenstore/           # 在用户配置目录中按服务器保存 API token
+│       ├── transport/            # 加固的 curl HTTPS 传输（TLS >= 1.2，拒绝跳转）
+│       └── ttyinput/             # 终端隐藏输入（Unix、Windows 控制台、Git Bash）
+├── docs/                         # 使用、自部署和开发文档
+├── tests/                        # 测试，只在 GitHub Actions 中运行
+├── Dockerfile                    # 服务端镜像
+├── LICENSE
+└── README.md
+```
+
+## 加密与安全边界
+
+- **只在客户端加密和解密**：加密、密钥派生、压缩和解密都在 `Secrex_cli` 中完成（`secrex-v1` 协议：HKDF-SHA-256 和 AES-256-GCM，带长度前缀的 AAD 绑定协议版本、密信编号和用途）。
+- **服务端永远收不到**：文字、标题和文件的原文，分享密码，数据加密密钥（DEK），以及 URL 中 `#` 后面的内容。
+- **服务端保存**：加密后的数据、经 Argon2id 哈希的认领凭证、会话的 SHA-256 哈希，以及撤回凭证的 SHA-256 校验值。删除数据后，`secrex_history` 表仍保留每封密信的编号、创建时间、状态和结束时间。
+- **数据库加密**：SQLite 数据库用 SQLCipher 加密（`better-sqlite3-multiple-ciphers`，`PRAGMA secure_delete=ON`），密钥 `DB_ENCRYPTION_KEY` 只从进程环境变量读取。密钥缺失或格式不对时，服务端无法启动；密钥不会写入日志。
+- **只有一个会话能认领**：认领使用 SQLite 的 `IMMEDIATE` 写事务，并发请求中最多只有一个会话成功，其他会话都得到 `404`。成功的会话在过期前可以再次认领。
+- **日志**：启动、清理和错误日志中不会出现原文、密码、分享链接、认领、会话或撤回凭证、加密数据和 `DB_ENCRYPTION_KEY`。
+- **只提供 API**：没有网页、HTML、SPA 回退或静态文件。唯一的纯文本接口是 `GET /cli/install.sh`。未知路径和错误都返回 JSON。
+
+这些对用户意味着什么，见[安全与隐私](SECURITY_MODEL.zh-CN.md)。
+
+## 服务端（`server/`）
+
+### 环境变量
+
+密钥等敏感信息请在运行时通过环境变量提供，不要把 `.env` 文件或真实密钥提交到仓库。
+
+| 变量 | 默认值 | 是否必填 | 说明 |
+| --- | --- | --- | --- |
+| `HOST` | `127.0.0.1` | 否 | 监听地址：`127.0.0.1`、`0.0.0.0` 或 `::1`。Docker 镜像设为 `0.0.0.0`。 |
+| `PORT` | `9999` | 否 | 监听的 TCP 端口（`1`–`65535`）。 |
+| `PUBLIC_ORIGIN` | `http://127.0.0.1:9999` | 生产环境必填 | `POST /api/*` 请求的 `Origin` 头必须与它完全一致，末尾不带斜杠。默认值随 `HOST` 和 `PORT` 变化。`NODE_ENV=production` 时（Docker 镜像已设置）必须以 `https://` 开头，例如 `https://secrex.example.com`。 |
+| `DB_ENCRYPTION_KEY` | （无） | **是** | 64 个十六进制字符（256 位 SQLCipher 密钥），可用 `openssl rand -hex 32` 生成。缺失、无效或与现有数据库不匹配时，服务端无法启动。 |
+| `DATA_DIR` | `./data` | 否 | 存放 `secrex.sqlite` 的目录。设置了 `DB_PATH` 时忽略。Docker 镜像设为 `/var/lib/secrex/data`。 |
+| `DB_PATH` | `${DATA_DIR}/secrex.sqlite` | 否 | 数据库文件路径。上级目录不存在时会以 `0700` 权限创建；文件权限设为 `0600`。 |
+| `MAX_RECORDS` | `2000` | 否 | 同时最多保存多少条加密数据。达到上限且清理过期数据后仍不够时，创建请求返回 `503`。 |
+| `MAX_TOTAL_BYTES` | `268435456`（256 MiB） | 否 | 同时最多保存多少字节加密数据。处理方式与 `MAX_RECORDS` 相同。 |
+| `CREATE_LIMIT_PER_MINUTE` | `20` | 否 | 整个服务器每 60 秒最多接受多少个创建请求（超出返回 `429` 和 `Retry-After: 60`）。 |
+| `MAX_PENDING_TTL_MS` | `604800000`（7 天） | 否 | 密信等待打开的最长时间，单位毫秒。 |
+| `SESSION_TTL_MS` | `300000`（5 分钟） | 否 | 首次认领后阅读会话的最长时间。密信自身的有效期到了，会话也会结束。 |
+| `CLEANUP_INTERVAL_MS` | `30000`（30 秒） | 否 | 清理过期数据的间隔。访问到过期数据时也会清理。 |
+| `INSTANCE_ID` | `single` | 否 | `GET /readyz` 返回的实例名。 |
+| `APP_REVISION` | `v1` | 否 | `GET /readyz` 返回的版本标识。Docker 镜像在构建时设置。 |
+
+### 容器中的监听地址
+
+不用 Docker 时，服务端监听 `127.0.0.1:9999`。在容器中运行，并由 Caddy 或 nginx 等反向代理提供 HTTPS 时，请使用：
+
+- 容器环境变量：`HOST=0.0.0.0`、`PORT=9999`、`PUBLIC_ORIGIN=https://secrex.example.com`、`NODE_ENV=production`、`DB_ENCRYPTION_KEY=<64-hex-key>`。Docker 镜像已经设置了 `HOST`、`PORT` 和 `NODE_ENV`。
+- 宿主机端口绑定：`127.0.0.1:9999:9999`。这个端口没有 TLS，这样绑定可以避免把它暴露到公网。
+
+### API 参考
+
+所有 `POST /api/*` 请求都要带 `Origin: <PUBLIC_ORIGIN>` 和 `Content-Type: application/json`。所有响应都带 `Cache-Control: no-store, max-age=0`。二进制值使用规范的、不带填充的 base64url；下表中的 B 指编码前的字节数。
+
+| 方法和路径 | 请求 | 成功响应 | 说明 |
+| --- | --- | --- | --- |
+| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, expiresInMinutes? }`，可选请求头 `X-Secrex-Revoke-Verifier`（32 B） | `201 Created` `{ id, revocable?, expiresAt? }` | `id`：16 B；`claim`：32 B；`body`：17 到 3,300,000 B；两个 nonce：各 12 B；`wrapped`：48 B。`expiresInMinutes` 只能是 `15`、`60`、`1440` 或 `10080`。JSON 请求体上限 4,600,000 字节。 |
+| `POST /api/secrex/:id/claim` | JSON `{ claim, session }`（各 32 B） | `200 OK` `{ body, bodyNonce, wrapped, wrapNonce, expiresAt, remainingMs }` | 第一次有效认领把密信绑定到 `session`，并删除撤回校验值。其他会话得到 `404`。同一会话在过期前可以再次认领。 |
+| `POST /api/secrex/:id/end` | JSON `{ session }`（32 B） | `204 No Content` | 立即删除数据（`PRAGMA secure_delete=ON`），并把历史状态标为 `destroyed`。密信已经结束时也返回 `204`。 |
+| `POST /api/secrex/:id/revoke` | JSON `{ revoke }`（32 B） | `204 No Content` | 用发件人的撤回凭证删除还没有认领的密信。已认领或已过期时返回 `404`。 |
+| `GET /healthz` | — | `200 OK` `{ status: "ok", version: "1.0.0" }` | 存活检查。 |
+| `GET /readyz` | — | `200 OK` `{ status: "ok", instance, revision }` 或 `503` | 就绪检查：数据库已打开，且服务端没有在退出。 |
+| `GET /cli/install.sh` | — | `200 OK` `text/plain; charset=utf-8` | CLI 安装脚本。 |
+| 其他 | — | `404 Not Found` `{ error: "Endpoint not found." }` | 始终是 JSON。`/api` 下的 `POST` 请求如果没通过 `Origin` 或 `Content-Type` 检查，会先得到 `403`。 |
+
+其他请求体上限为 24 KB。错误响应是 JSON `{ "error": "..." }`，状态码如下：
+
+| 状态码 | 含义 |
+| --- | --- |
+| `400` | JSON 格式错误或字段无效 |
+| `403` | `Origin` 或 `Content-Type` 不对 |
+| `404` | 不存在、已过期、已被认领或凭证错误 |
+| `409` | 编号重复 |
+| `413` | 请求太大 |
+| `429` | 达到创建上限，或同时进行的 Argon2 运算太多 |
+| `500` | 服务端意外错误 |
+| `503` | 达到存储上限；对 `GET /readyz` 表示未就绪 |
+
+## CLI（`cli/`）
+
+`Secrex_cli` 构建时需要 Go 1.22 或更高版本，运行时需要 `curl`。它只用 Go 标准库，直接调用 `curl` 通过 `443` 端口走 HTTPS：TLS 1.2 或更高版本，校验证书，拒绝跳转，第一个参数是 `-q`，并去掉 `CURL_HOME`。请求体通过 stdin 传递；stdin 用来传 API token 时，改用私有的临时文件。
+
+- **默认服务器**：`https://secrex.scaletag.top`。使用自己部署的服务器时，加上 `--host <your-https-domain>`。
+- **敏感输入**：文字、标题、密码、分享链接、会话令牌和撤回码只能来自本地文件或 stdin（`-`），不能写成选项的值或参数。API token 来自隐藏输入或 stdin。
+- **输出文件**用 `O_CREATE|O_EXCL|O_WRONLY` 创建，权限为 `0600`，不会覆盖已有文件，也不会跟随符号链接。
+- **API token**：`secrex token set|status|delete` 为每个服务器管理一个 token。只有 `send` 会使用它，而且只用于保存时对应的那个服务器。本仓库的服务端会忽略 token，也不支持 `--email-to`，其他命令都可以使用。
+
+在仓库根目录开始构建：
+
+```sh
+cd cli
+go build -o secrex ./cmd/secrex
+```
+
+脚本示例、退出码和协议细节见 [CLI 参考（英文）](../cli/README.md)。
+
+## 测试和发布
+
+- **测试**只在 GitHub Actions 中运行，由 [`secrex-ci.yml`](../.github/workflows/secrex-ci.yml) 手动触发。
+- **发布**由 [`secrex-release.yml`](../.github/workflows/secrex-release.yml) 手动触发，只发布 CLI 安装包和 Docker 镜像，不做任何部署。

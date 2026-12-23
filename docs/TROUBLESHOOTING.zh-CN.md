@@ -1,0 +1,72 @@
+# 故障排查
+
+[English](TROUBLESHOOTING.md) · [返回 README](../README.zh-CN.md)
+
+找到你看到的提示（或其中一部分），按右边的说明处理。
+
+## 安装
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| `secrex: command not found` | 运行 `export PATH="$HOME/.local/bin:$PATH"`，就能在当前终端里使用 Secrex。要彻底解决，请重新运行安装命令，按它给出的 `PATH` 提示操作。 |
+| `unsupported platform` | Secrex 支持 Windows x64（在 Git Bash 或 WSL 里）、Linux x64 和 Apple 芯片的 Mac。 |
+| 在 PowerShell 或命令提示符里安装失败 | 改在 Git Bash 或 WSL 里运行。 |
+| `Close every running secrex.exe and try again` | 关闭其他正在运行 Secrex 的终端，再重新运行安装命令。 |
+| `SHA-256 mismatch` | 下载的文件损坏，或不是预期的文件。没有安装任何东西。请重新运行安装命令。 |
+
+## 发送
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| `secret text must be valid UTF-8` | 把文本文件重新存成 UTF-8 编码。在记事本里选**另存为**，把编码设为 UTF-8。 |
+| `secret text exceeds maximum allowed size (12,000 bytes)` | 缩短文字，或用 `--attach` 把它作为文件发送。 |
+| `each attached file must be 1 MiB or smaller` | 换一个小一些的文件。Secrex 不能拆分文件。 |
+| `failed to read message file` 或 `failed to read attachment file` | 检查文件名是否正确，以及当前是否在文件所在的文件夹里。 |
+| `the saved API token is invalid or has been revoked` | 密信没有发出。运行 `secrex token set` 保存有效的 token，或运行 `secrex token delete` 改用访客身份发送。 |
+| `the token file is corrupted` | 重新运行 `secrex token set`，或运行 `secrex token delete` 改用访客身份发送。 |
+| `Too many secrets are being created. Try again shortly.` | 等一分钟再发送。 |
+| `Secrex is currently at capacity.` | 服务器暂时已满，请稍后再试。 |
+
+## 用邮件发送
+
+除第一种情况外，密信都已经创建，屏幕上会显示链接和密码。
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。 |
+| `this server does not support sending email` | 只有官方服务器能发送邮件。请自己用两种不同的方式把链接和密码告诉收件人。 |
+| `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |
+| `the email limit has been reached` | 邮件没有发出。每个账户 24 小时内最多发 10 封。请自己把链接和密码告诉收件人。 |
+| `could not be confirmed whether the email was sent` | 邮件可能已经发出。先问收件人有没有收到，再决定要不要重发。 |
+
+## 读取
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| 用浏览器打开分享链接，显示错误 | 这是正常的，请用 `secrex receive` 打开。 |
+| `This secret is unavailable or the share password is incorrect.` | 检查链接和密码。如果没有错，说明密信已经过期、被撤回或被打开过，请发件人重新发送。 |
+| `invalid share password format` | 密码不完整，或多了别的字符。密码长 43 个字符，请重新复制。 |
+| `invalid Secrex share link` | 链接不完整，或多了别的字符。请重新复制。 |
+| `share URL host does not match default host` | 密信在别的服务器上。加上 `--host` 和那个服务器的域名，例如 `--host secrex.example.com`。 |
+| `specify at least one explicit output target` | 加上 `--stdout` 显示文字，或使用[读取选项](CLI_GUIDE.zh-CN.md#读取选项)里的其他选项。密信还没有打开。 |
+| `cannot save files in the current folder` | 密信还没有打开。换到可以写入的文件夹，例如运行 `cd ~`，再重新运行命令。如果 `url.txt` 和 `pass.txt` 在别的文件夹，请写完整路径。 |
+| `part of the secret could not be saved` | 请立即处理，见[有内容没能保存时](CLI_GUIDE.zh-CN.md#有内容没能保存时)。 |
+| `the attachment password is wrong or the file is damaged` | 向发件人核对附件密码，或从邮件里重新保存附件。密信没有被用掉。 |
+| `this file is not a valid Secrex attachment` | 从邮件里重新保存 `secrex-share.tar.gz.enc`，不要解压。密信没有被用掉。 |
+
+## 撤回
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| `This secret cannot be revoked or the code is incorrect.` | 检查撤回码。如果没有错，说明密信已经被打开、已经撤回或已经过期，不能再撤回。 |
+
+## 所有命令
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| `network transport error` | 检查网络后重试。如果是在打开密信时出现的，密信可能已经被用掉。可以再试一次；如果提示密信不可用，请发件人重新发送。 |
+| `required curl binary was not found in PATH` | 安装 `curl`。 |
+| `Secrex is busy. Try again shortly.` | 稍等片刻，再重新运行命令。 |
+| `cannot hide typed input in this terminal` | 保存 token 时遇到，见[在多个服务器上使用 API token](CLI_GUIDE.zh-CN.md#在多个服务器上使用-api-token)。输入附件密码时遇到，把附件密码存成文件，再加上 `--attachment-password-file` 和文件名。 |
+
+脚本可以根据[退出码](CLI_GUIDE.zh-CN.md#退出码)区分错误。

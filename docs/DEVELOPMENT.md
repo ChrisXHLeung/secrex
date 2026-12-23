@@ -1,0 +1,135 @@
+# Development
+
+[中文](DEVELOPMENT.zh-CN.md) · [Back to the README](../README.md)
+
+Secrex has two parts: an API-only Node.js server (`Secrex_server` in `server/`) and a Go command-line client without third-party dependencies (`Secrex_cli` in `cli/`). To run a server, see [Self-Host Secrex](SELF_HOSTING.md). This page describes the server in this repository; the official server also has accounts, API tokens, and email sending.
+
+## Repository layout
+
+```text
+secrex/
+├── server/                       # Secrex_server (Node.js >= 22, Express 5, SQLCipher SQLite)
+│   ├── package.json
+│   ├── .env.example
+│   └── src/
+│       ├── server.js             # Entrypoint, env validation, periodic cleanup, graceful shutdown
+│       ├── app.js                # Pure-API Express app (JSON responses plus the CLI install script)
+│       ├── install.sh            # CLI installer served at GET /cli/install.sh
+│       ├── secrex.js             # /api/secrex routes, strict input validation, rate limiting
+│       ├── secrex-store.js       # SQLite schema, atomic single-claim, capacity & TTL cleanup
+│       ├── database.js           # SQLCipher database opener backed by DB_ENCRYPTION_KEY
+│       ├── encryption.js         # DB_ENCRYPTION_KEY format validation
+│       └── errors.js             # AppError structured HTTP error type
+├── cli/                          # Secrex_cli (Go 1.22+, stdlib-only, curl HTTPS transport)
+│   ├── go.mod
+│   ├── README.md
+│   ├── cmd/secrex/main.go
+│   └── internal/
+│       ├── attachment/           # Encrypted email attachment (create and open, in memory)
+│       ├── cli/                  # Subcommands (send, receive, end, revoke, token, help) & exit codes
+│       ├── client/               # Secrex v1 API client
+│       ├── crypto/               # HKDF-SHA-256, AES-256-GCM, gzip v2 bundle framing & wipe
+│       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses
+│       ├── protocol/             # HTTPS origin/host/endpoint/share-link validation & types
+│       ├── tokenstore/           # Per-host API token storage in the user config directory
+│       ├── transport/            # Hardened curl HTTPS transport (TLS >= 1.2, no redirects)
+│       └── ttyinput/             # Hidden terminal input (Unix, Windows console, Git Bash)
+├── docs/                         # User, self-hosting, and developer documentation
+├── tests/                        # Tests, run only in GitHub Actions
+├── Dockerfile                    # Server image
+├── LICENSE
+└── README.md
+```
+
+## Encryption and security boundary
+
+- **Encryption happens only in the client.** Encryption, key derivation, compression, and decryption run in `Secrex_cli` (`secrex-v1` protocol: HKDF-SHA-256 and AES-256-GCM with length-prefixed AAD that binds protocol version, secret ID, and purpose).
+- **What the server never receives**: plaintext text, titles, or attached files, share passwords, data encryption keys (DEKs), and URL `#fragment` values.
+- **What the server stores**: encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers. The `secrex_history` table keeps each ID, creation time, state, and finish time after the payload is deleted.
+- **Database encryption at rest**: the SQLite database is encrypted with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY`, which is read only from the process environment. A missing or malformed key stops the server at startup, and the key is never logged.
+- **Atomic single read**: claiming uses SQLite `IMMEDIATE` write transactions, so concurrent attempts produce at most one winning session. Claims with any other session get `404`. The winning session can claim again until it expires.
+- **Logs**: startup, cleanup, and error logs never contain plaintext, passwords, share URLs, claim, session, or revoke credentials, encrypted payloads, or `DB_ENCRYPTION_KEY`.
+- **API only**: the server has no web pages, HTML, SPA fallback, or static assets. Its only plain-text endpoint is the CLI installer at `GET /cli/install.sh`. Unknown routes and errors return JSON.
+
+What this means for users is described in [Security and privacy](SECURITY_MODEL.md).
+
+## Server (`server/`)
+
+### Environment variables
+
+Supply secrets through environment variables at runtime. Never commit `.env` files or real keys.
+
+| Variable | Default | Required | Description |
+| --- | --- | --- | --- |
+| `HOST` | `127.0.0.1` | No | Bind address: `127.0.0.1`, `0.0.0.0`, or `::1`. The Docker image sets `0.0.0.0`. |
+| `PORT` | `9999` | No | Listening TCP port (`1`–`65535`). |
+| `PUBLIC_ORIGIN` | `http://127.0.0.1:9999` | In production | Exact `Origin` header expected on `POST /api/*` requests, without a trailing slash. The default follows `HOST` and `PORT`. With `NODE_ENV=production`, which the Docker image sets, it must start with `https://`, for example `https://secrex.example.com`. |
+| `DB_ENCRYPTION_KEY` | *(none)* | **Yes** | 64 hexadecimal characters (256-bit SQLCipher key), for example from `openssl rand -hex 32`. The server does not start if it is missing, invalid, or does not match an existing database. |
+| `DATA_DIR` | `./data` | No | Directory for `secrex.sqlite`. Ignored if `DB_PATH` is set. The Docker image sets `/var/lib/secrex/data`. |
+| `DB_PATH` | `${DATA_DIR}/secrex.sqlite` | No | Database file path. A missing parent directory is created with mode `0700`; the file is set to `0600`. |
+| `MAX_RECORDS` | `2000` | No | Most encrypted payloads stored at once. When the limit is reached and removing expired ones does not help, creation returns `503`. |
+| `MAX_TOTAL_BYTES` | `268435456` (256 MiB) | No | Most encrypted data stored at once, in bytes. Handled like `MAX_RECORDS`. |
+| `CREATE_LIMIT_PER_MINUTE` | `20` | No | Most create requests per 60-second window for the whole server (`429` with `Retry-After: 60`). |
+| `MAX_PENDING_TTL_MS` | `604800000` (7 days) | No | Longest time a secret can wait to be opened, in milliseconds. |
+| `SESSION_TTL_MS` | `300000` (5 minutes) | No | Longest reading session after the first claim. The session also ends when the secret's own lifetime runs out. |
+| `CLEANUP_INTERVAL_MS` | `30000` (30 seconds) | No | How often expired records are removed. They are also removed on access. |
+| `INSTANCE_ID` | `single` | No | Instance name reported by `GET /readyz`. |
+| `APP_REVISION` | `v1` | No | Revision reported by `GET /readyz`. The Docker image sets it at build time. |
+
+### Listening address in a container
+
+Without Docker, the server listens on `127.0.0.1:9999`. In a container behind a reverse proxy that provides HTTPS, such as Caddy or nginx, use:
+
+- Container environment: `HOST=0.0.0.0`, `PORT=9999`, `PUBLIC_ORIGIN=https://secrex.example.com`, `NODE_ENV=production`, `DB_ENCRYPTION_KEY=<64-hex-key>`. The Docker image already sets `HOST`, `PORT`, and `NODE_ENV`.
+- Port binding on the host: `127.0.0.1:9999:9999`. This keeps the port off the public network, where it would have no TLS.
+
+### API reference
+
+All `POST /api/*` requests require `Origin: <PUBLIC_ORIGIN>` and `Content-Type: application/json`. All responses have `Cache-Control: no-store, max-age=0`. Binary values are canonical unpadded base64url; B means bytes before encoding.
+
+| Method and path | Request | Success | Notes |
+| --- | --- | --- | --- |
+| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, expiresInMinutes? }` and optional header `X-Secrex-Revoke-Verifier` (32 B) | `201 Created` `{ id, revocable?, expiresAt? }` | `id`: 16 B, `claim`: 32 B, `body`: 17 to 3,300,000 B, nonces: 12 B, `wrapped`: 48 B. `expiresInMinutes` is `15`, `60`, `1440`, or `10080`. JSON body limit: 4,600,000 bytes. |
+| `POST /api/secrex/:id/claim` | JSON `{ claim, session }` (32 B each) | `200 OK` `{ body, bodyNonce, wrapped, wrapNonce, expiresAt, remainingMs }` | The first valid claim binds the secret to `session` and deletes the revocation verifier. Other sessions get `404`. The same session can claim again until it expires. |
+| `POST /api/secrex/:id/end` | JSON `{ session }` (32 B) | `204 No Content` | Deletes the payload immediately (`PRAGMA secure_delete=ON`) and marks the history entry `destroyed`. Also returns `204` if the secret is already finished. |
+| `POST /api/secrex/:id/revoke` | JSON `{ revoke }` (32 B) | `204 No Content` | Deletes a secret that has not been claimed, using the sender's revoke secret. Returns `404` once it is claimed or expired. |
+| `GET /healthz` | — | `200 OK` `{ status: "ok", version: "1.0.0" }` | Liveness probe. |
+| `GET /readyz` | — | `200 OK` `{ status: "ok", instance, revision }` or `503` | Readiness probe: the database is open and the server is not shutting down. |
+| `GET /cli/install.sh` | — | `200 OK` `text/plain; charset=utf-8` | CLI install script. |
+| Anything else | — | `404 Not Found` `{ error: "Endpoint not found." }` | Always JSON. A `POST` under `/api` that fails the `Origin` or `Content-Type` check gets `403` first. |
+
+Other request bodies are limited to 24 KB. Errors are JSON, `{ "error": "..." }`, with these status codes:
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Malformed JSON or invalid fields |
+| `403` | Wrong `Origin` or `Content-Type` |
+| `404` | Not found, expired, already claimed, or wrong credential |
+| `409` | Duplicate ID |
+| `413` | Request too large |
+| `429` | Create limit reached, or too many Argon2 operations at once |
+| `500` | Unexpected server error |
+| `503` | Storage limit reached; for `GET /readyz`, not ready |
+
+## CLI (`cli/`)
+
+`Secrex_cli` needs Go 1.22 or later to build and `curl` to run. It uses only the Go standard library and calls `curl` directly over HTTPS on port `443`: TLS 1.2 or later, certificate verification on, redirects refused, `-q` as the first argument, and `CURL_HOME` removed. Request bodies go through stdin, or through a private temporary file when stdin carries an API token.
+
+- **Default server**: `https://secrex.scaletag.top`. Use `--host <your-https-domain>` for a self-hosted server.
+- **Sensitive input**: messages, titles, passwords, share URLs, session tokens, and revoke codes are accepted only from local files or stdin (`-`), never as flags or arguments. API tokens come from a hidden prompt or stdin.
+- **Output files** are created with `O_CREATE|O_EXCL|O_WRONLY` and mode `0600`. Existing files are never overwritten and symlinks are never followed.
+- **API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. The server in this repository ignores tokens and does not support `--email-to`. All other commands work with it.
+
+Build it from the repository root:
+
+```sh
+cd cli
+go build -o secrex ./cmd/secrex
+```
+
+See the [CLI reference](../cli/README.md) for scripting examples, exit codes, and protocol details.
+
+## Testing and release
+
+- **Tests** run only in GitHub Actions, through the manually triggered [`secrex-ci.yml`](../.github/workflows/secrex-ci.yml).
+- **Releases** are made by the manually triggered [`secrex-release.yml`](../.github/workflows/secrex-release.yml). It publishes only the CLI packages and the Docker image, and does not deploy anything.

@@ -60,7 +60,7 @@ The summary ends with a `Secret ID:` line; with `--json`, the same value is in t
 ./secrex send --message-file ./example-note.txt --email-to name@example.com
 ```
 
-- Needs the official server, which limits [how many emails an account can send](../README.md#send-by-email-optional). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including `receive --attachment`, work with both servers.
+- Needs the official server, which limits [how many emails an account can send](../README.md#send-by-email). On the open-source server, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`. All other commands, including `receive --attachment`, work with both servers.
 - Accepts one plain address and requires a saved API token for the host. Both are checked before anything is created.
 - The share URL and secret password are encrypted locally into `secrex-share.tar.gz.enc` (max 8 KiB). The server receives only that file and the recipient address, never the attachment password.
 - The attachment password is printed only to you. Pass it on by phone or chat, **never by email**. The revoke code is not in the attachment.
@@ -93,6 +93,7 @@ mkdir -m 0700 ./example-received
 - **Attachment names**: existing files are never overwritten. A name that is taken, including one that differs only in case on a case-insensitive file system, gets a number, such as `report (2).pdf`. Unsafe or unsupported names are replaced with safe ones.
 - **Checks before claiming**: every destination is tested by creating and removing a file, so local problems (exit `6`) are found while the secret is still unopened.
 - **Partial failures**: if something still cannot be saved, the rest is saved, both are listed, and the exit code is `6`. The secret is not destroyed, even with `--end`. The server returns it again only to the same reading session until that expires (5 minutes by default), so the CLI keeps a session file and says how to use it with `--session-file`.
+- **Interrupted requests**: if the connection breaks or the command is stopped after the server accepts the claim but before the content arrives, the session is not saved and the secret cannot be received again.
 - **Output streams**: only the text goes to stdout. Locations and messages go to stderr.
 
 Open an emailed attachment instead of `--url-file` and `--password-file`:
@@ -128,7 +129,7 @@ The attachment password is read from a hidden prompt, or from a file or stdin (`
 ./secrex token delete
 ```
 
-- **Getting a token**: see [Use an API token](../README.md#use-an-api-token-optional).
+- **Getting a token**: see [Send with an API token](../README.md#send-with-an-api-token).
 - **Guest by default**: without a saved token, `send` creates secrets as a guest.
 - **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send` (including `--email-to`) targets exactly that host. `receive`, `end`, and `revoke` never send a token.
 - **No fallback**: a rejected token (HTTP `401`) exits with `4`, and an unreadable or corrupted token file exits with `6`. Neither is retried as a guest.
