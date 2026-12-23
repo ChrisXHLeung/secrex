@@ -964,7 +964,7 @@ Encrypts text and/or up to 3 files (max 1 MiB each) locally with AES-256-GCM
 and uploads only ciphertext to the server.
 
 Without --message, --message-file, and --attach, you can type or paste the text in the
-terminal. Press Ctrl+D twice to send it, also without Enter, or Ctrl+C to
+terminal. Press Ctrl+D to send it (twice if not on a new line), or Ctrl+C to
 cancel. For a text with very long lines, use --message-file instead.
 
 API tokens, preset keys, --oidc-rule, and --email-to work only with the closed-source server

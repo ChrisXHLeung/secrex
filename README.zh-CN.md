@@ -41,12 +41,10 @@ Windows（x64）在 Git Bash 或 WSL 里运行，Linux（x64）和 Apple 芯片�
 secrex send
 ```
 
-输入或粘贴文字，再按两次 Ctrl+D。按第一次后，Secrex 会把这一行再显示一遍，你可以检查，也可以接着输入：
+输入或粘贴文字，再按两次 Ctrl+D 发送。如果刚按过回车、光标在新的一行，按一次就行：
 
 ```text
-Type or paste the text, then press Ctrl+D twice to send it or Ctrl+C to cancel.
-Guest Wi-Fi password: example-only-1234
-Press Ctrl+D again to send.
+Type or paste the text, then press Ctrl+D to send (twice if not on a new line) or Ctrl+C to cancel.
 Guest Wi-Fi password: example-only-1234
 Share URL:   https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
 Expires at:  2030-01-01T10:00:00Z

@@ -15,10 +15,7 @@ import (
 // or limit wrong keys, so this only keeps the prompt from repeating forever.
 const keyTries = 3
 
-var textMessages = ttyinput.TextMessages{
-	Prompt: "Type or paste the text, then press Ctrl+D twice to send it or Ctrl+C to cancel.\n",
-	Again:  "Press Ctrl+D again to send.\n",
-}
+const textPrompt = "Type or paste the text, then press Ctrl+D to send (twice if not on a new line) or Ctrl+C to cancel.\n"
 
 // readTypedKey asks for an extraction key once. It never waits for input that does not come from a terminal.
 func (a *App) readTypedKey(consequence string) ([]byte, error) {
@@ -89,7 +86,7 @@ func (a *App) interactiveOutput() bool {
 
 // readTypedText asks for the text of a new secret.
 func (a *App) readTypedText(in *os.File) ([]byte, error) {
-	text, err := ttyinput.ReadText(in, a.stderr(), textMessages, crypto.MaxTextBytes)
+	text, err := ttyinput.ReadText(in, a.stderr(), textPrompt, crypto.MaxTextBytes)
 	switch {
 	case err == nil:
 	case errors.Is(err, ttyinput.ErrNoTextInput):

@@ -41,12 +41,10 @@ You do not need an account. Run:
 secrex send
 ```
 
-Type or paste the text, then press Ctrl+D twice. After the first time, Secrex shows the line again so that you can check it or go on typing:
+Type or paste the text, then press Ctrl+D twice. If you have just pressed Enter and are on a new line, once is enough:
 
 ```text
-Type or paste the text, then press Ctrl+D twice to send it or Ctrl+C to cancel.
-Guest Wi-Fi password: example-only-1234
-Press Ctrl+D again to send.
+Type or paste the text, then press Ctrl+D to send (twice if not on a new line) or Ctrl+C to cancel.
 Guest Wi-Fi password: example-only-1234
 Share URL:   https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
 Expires at:  2030-01-01T10:00:00Z

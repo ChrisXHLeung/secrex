@@ -3,6 +3,7 @@
 package ttyinput
 
 import (
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -132,7 +133,7 @@ func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, 
 	handle := syscall.Handle(in.Fd())
 	var saved uint32
 	if syscall.GetConsoleMode(handle, &saved) != nil {
-		return openSttyText(in, out)
+		return openSttyText(in, out, true)
 	}
 	for _, proc := range []*syscall.LazyProc{
 		procGetConsoleScreenBufferInfo, procSetConsoleCursorPosition,
@@ -166,12 +167,11 @@ func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, 
 		}
 		return setConsoleMode(screen, screenMode)
 	}
-	restore := func() {
-		_ = setConsoleMode(handle, saved)
-		_ = setConsoleMode(screen, savedScreen)
+	restore := func() error {
+		return errors.Join(setConsoleMode(handle, saved), setConsoleMode(screen, savedScreen))
 	}
 	if err := apply(); err != nil {
-		restore()
+		_ = restore()
 		return nil, err
 	}
 	c := &console{
@@ -181,7 +181,13 @@ func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, 
 		buf:      make([]uint16, consoleReadUnits),
 		line:     make([]typedChar, 0, maxBytes+1),
 	}
-	return &textTerminal{apply: apply, restore: restore, read: c.read, show: c.show, discard: c.discard}, nil
+	return &textTerminal{
+		apply:   apply,
+		restore: restore,
+		read:    c.read,
+		show:    func([]byte) {}, // never needed without resumeSignals
+		discard: c.discard,
+	}, nil
 }
 
 // console reads single keys from a Windows console and echoes them. Its line can be edited only at the end,
@@ -218,9 +224,9 @@ type screenBufferInfo struct {
 	maxWindow  coord
 }
 
-// read does not need the line that it is given, because it is still in c.line.
-func (c *console) read([]byte) (piece, error) {
-	bare := true
+// read returns only entire lines, because Backspace still works after the first Ctrl+D.
+func (c *console) read() (piece, error) {
+	pressed := false // Ctrl+D was the last key
 	for {
 		if c.afterCR && len(c.rest) > 0 {
 			c.afterCR = false
@@ -237,9 +243,9 @@ func (c *console) read([]byte) (piece, error) {
 			n-- // the other half of the surrogate pair comes with the next read
 		}
 		if n > 0 {
-			bare = false
-			// The width matters only if the characters can be deleted before the line is shown again.
-			c.add(utf16.Decode(c.rest[:n]), all || isBackspace(c.rest[n]))
+			pressed = false
+			// The width matters only if the characters can still be deleted.
+			c.add(utf16.Decode(c.rest[:n]), all || c.rest[n] == endKey || isBackspace(c.rest[n]))
 			c.take(n)
 		}
 		if all {
@@ -253,14 +259,17 @@ func (c *console) read([]byte) (piece, error) {
 		c.take(1)
 		switch {
 		case isBackspace(key):
-			bare = false
+			pressed = false
 			c.deleteLast()
 		case key == endKey:
-			return piece{text: c.text(), end: endKey, bare: bare}, nil
+			if len(c.line) == 0 || pressed {
+				return piece{text: c.text(), end: textEnd}, nil
+			}
+			pressed = true
 		default:
 			c.afterCR = key == '\r'
 			c.write([]rune("\r\n"))
-			p := piece{text: c.text(), end: '\n'}
+			p := piece{text: c.text(), end: lineEnd}
 			c.reset()
 			return p, nil
 		}
@@ -309,12 +318,6 @@ func (c *console) reset() {
 	clear(c.line)
 	c.line = c.line[:0]
 	c.size = 0
-}
-
-// show starts the line again with text that was typed before.
-func (c *console) show(text []byte) {
-	c.reset()
-	c.add([]rune(string(text)), true)
 }
 
 // add appends characters to the line and echoes them.
@@ -420,23 +423,28 @@ func (c *console) write(text []rune) {
 	}
 }
 
-func (c *console) discard() {
+func (c *console) discard(atLeast time.Duration) bool {
 	c.take(len(c.rest))
 	c.reset()
 	for start := time.Now(); time.Since(start) < discardLimit; {
 		_, _, _ = procFlushConsoleInputBuffer.Call(uintptr(c.in))
 		time.Sleep(discardQuiet)
 		var n uint32
-		if ok, _, _ := procGetNumberOfConsoleInputs.Call(uintptr(c.in), uintptr(unsafe.Pointer(&n))); ok == 0 || n == 0 {
-			return
+		if ok, _, _ := procGetNumberOfConsoleInputs.Call(uintptr(c.in), uintptr(unsafe.Pointer(&n))); ok == 0 {
+			return false
+		}
+		if n == 0 && time.Since(start) >= atLeast {
+			return true
 		}
 	}
+	return true
 }
 
-// discardInput empties the pipe behind a Git Bash terminal. A read would wait if it is empty.
-func discardInput(in *os.File) {
+// discardInput empties the pipe behind a Git Bash terminal. A read would wait if it is empty. The pipe breaks
+// when the terminal is closed.
+func discardInput(in *os.File, atLeast time.Duration) bool {
 	if procPeekNamedPipe.Find() != nil {
-		return
+		return false
 	}
 	buf := make([]byte, 4096)
 	defer clear(buf)
@@ -444,14 +452,18 @@ func discardInput(in *os.File) {
 	for start := time.Now(); time.Since(start) < discardLimit; {
 		var available uint32
 		ok, _, _ := procPeekNamedPipe.Call(in.Fd(), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
-		if ok == 0 || available == 0 && quiet {
-			return
+		if ok == 0 {
+			return false
+		}
+		if available == 0 && quiet && time.Since(start) >= atLeast {
+			return true
 		}
 		quiet = available == 0
 		if quiet {
 			time.Sleep(discardQuiet)
 		} else if _, err := in.Read(buf); err != nil {
-			return
+			return false
 		}
 	}
+	return true
 }
