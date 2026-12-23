@@ -73,6 +73,7 @@ function check(name, expected, actual, output) {
   console.log(redact(JSON.stringify({ item, check: name, status: ok ? 'pass' : 'FAIL', expected, actual })));
   if (!ok && output) {
     console.log(redact(`    stdout: ${JSON.stringify(output.stdout)}\n    stderr: ${JSON.stringify(output.stderr)}`));
+    if (output.raw) console.log(redact(`    terminal output with escape sequences: ${JSON.stringify(output.raw)}`));
   }
 }
 
@@ -429,14 +430,14 @@ async function tokenInput() {
 }
 
 // Runs the CLI in a real terminal and types into it. See terminal.py.
-async function terminal(home, args, steps, env = {}, { cwd = work, wrapper = [], redirect = {}, stty = [] } = {}) {
+async function terminal(home, args, steps, env = {}, { cwd = work, wrapper = [], redirect = {}, stty = [], size } = {}) {
   requests.length = 0;
   watchedTmp = home.tmp;
   const spec = join(root, 'tty.json');
   const result = join(root, 'tty-result.json');
   for (const path of [arrived, result, `${result}.inner`]) rmSync(path, { force: true });
   writeFileSync(spec, JSON.stringify({
-    argv: [...wrapper, bin, ...args], env: { ...home.env, ...env }, cwd, steps, result, redirect, stty,
+    argv: [...wrapper, bin, ...args], env: { ...home.env, ...env }, cwd, steps, result, redirect, stty, size,
   }), { mode: 0o600 });
   const child = spawn(process.env.PYTHON, ['tests/terminal.py', spec], { timeout: 100_000 });
   const log = [];
@@ -1361,8 +1362,9 @@ async function partlySaved() {
 const squash = text => text.replace(/\s+/g, ''); // a terminal may wrap lines and redraw spaces
 const shownOn = (result, texts) => texts.filter(text => squash(normalize(result.screen)).includes(squash(text)));
 const typing = 'Ctrl+C to cancel.';
+const textPrompt = `Type or paste the text, then press Ctrl+D to send (twice if not on a new line) or ${typing}`;
 const sendKeys = '\x04\x04'; // Ctrl+D twice
-const withoutIutf8 = { stty: ['-iutf8'] }; // set by the user before the command, see terminal.py
+const withoutIutf8 = { stty: ['-iutf8'] }; // for hidden input; set by the user before the command, see terminal.py
 const type = (...sends) => sends.map(send => ({ text: typing, send }));
 const describeText = text => (text.length < 200 ? text
   : `${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex').slice(0, 16)}`);
@@ -1372,19 +1374,33 @@ let typedCount = 0;
 const terminalAfter = ({ echo_after, settings_restored, left_over }) => ({ echo_after, settings_restored, left_over });
 const terminalClean = { echo_after: true, settings_restored: true, left_over: '' };
 
-// What a line of Unix terminal output looks like after its backspaces. All characters count as one cell wide.
-function drawn(line) {
-  const cells = [];
-  let at = 0;
-  for (const char of line) {
-    if (char === '\b') at = Math.max(at - 1, 0); else cells[at++] = char;
+// The rows of a Unix terminal below a line, which is shown completely. See terminal.py for the view.
+function rowsBelow(view, line = textPrompt) {
+  if (!view) return 'never reached';
+  if (view.unknown.length) return { unknown_output: view.unknown };
+  const { rows, cursor } = view;
+  let start = 0;
+  for (let text = ''; text !== line; start++) {
+    if (start === rows.length) return `not shown: ${line}`;
+    text = (rows[start - 1]?.wrapped ? text : '') + rows[start].text;
   }
-  return cells.join('').trimEnd();
+  // The empty row with the cursor does not count, unless something is left below it.
+  let end = rows.length;
+  while (end > cursor && end > start && rows[end - 1].text === '') end--;
+  // Some terminals start a new row as soon as one is full. That row does not count either if it stays empty.
+  return rows.slice(start, end).filter(({ text }, i, all) => text !== '' || !all[i - 1]?.wrapped).map(({ text }) => text);
+}
+
+// What all kinds of Unix terminals show before a step, or at the end of typing. If they differ, the result has them all.
+function onScreen(result, step, pick = view => rowsBelow(view)) {
+  const found = Object.entries(result.views).map(([kind, { steps, end }]) => [kind, pick(step === 'end' ? end : steps[step])]);
+  return found.every(([, value]) => isDeepStrictEqual(value, found[0][1])) ? found[0][1] : Object.fromEntries(found);
 }
 
 // The rows on the screen between the prompt and the result, also empty ones.
 function editedRows(result) {
-  const rows = result.rows ?? result.screen.split(/\r*\n/).map(drawn);
+  if (!windows) return onScreen(result, 'end');
+  const { rows } = result;
   const prompt = rows.findIndex(row => row.endsWith(typing));
   const end = rows.findIndex(row => row.startsWith('Share URL:'));
   const edited = rows.slice(prompt + 1, end < 0 ? undefined : end);
@@ -1410,7 +1426,11 @@ async function typedText() {
   const full12000 = `${'x'.repeat(999)}\r`.repeat(12);
   // Stopped with Ctrl+Z, a shell with job control continues the command with fg.
   const shell = ['/bin/bash', '--noprofile', '--norc', '-ic', '"$0" "$@"; echo "stopped-$?"; fg'];
-  const unwanted = ['^D', 'again to send']; // on the screen
+  const unwanted = ['^D', 'again to send', '\u0085']; // on the screen
+  const family = '👨\u200d👩\u200d👧';
+  // Cases for a window of the given size. The screen shows the text, unless other rows are given.
+  const narrow = (cases, size) => cases.map(([name, steps, expected, rows = expected.split('\n')]) =>
+    [`${size.join('x')}: ${name}`, steps, expected, { options: { size }, rows }]);
   for (const [name, steps, expected, { options, rows } = {}] of [
     ['typed line by line, also lines with only a dot',
       type('第一行 first\r', '\r', '  spaces around  \r', '.\r', '。\r', '最后 last\r', sendKeys),
@@ -1427,54 +1447,69 @@ async function typedText() {
       '一 one 二 two three', { rows: ['一 one 二 two three'] }],
     ['Enter after the first Ctrl+D, then one Ctrl+D is enough', type('one', '\x04', '\r', '\x04', `two${sendKeys}`), 'one\n',
       { rows: ['one'] }],
-    ['Backspace deletes a whole Chinese character', type('密码错', '\x7f', `对${sendKeys}`), '密码对'],
+    ['Backspace deletes a whole Chinese character', type('密码错', '\x7f', `对${sendKeys}`), '密码对',
+      { rows: ['密码对'], options: windows ? {} : { size: [80, 24] } }],
     // Outside the command, the rest would be run by the shell.
     ['what follows the second Ctrl+D is thrown away', type(`before${sendKeys}left over\r\x04\x04\x04more`), 'before'],
+    ['Backspace after the first Ctrl+D, further than the start of the line',
+      type('上一行\r密码', '\x04', backspaces(4), `新${sendKeys}`), '上一行\n新', { rows: ['上一行', '新'] }],
+    // Nothing is typed over the deleted characters.
+    ['Chinese characters pasted together with Ctrl+D are deleted completely', type('保留中文\x04', backspaces(2), sendKeys), '保留',
+      { rows: ['保留'] }],
+    ['Backspace deletes ^A, a tab, an emoji and a Chinese character', type('ab密😀\t\x01', backspaces(4), `完${sendKeys}`), 'ab完',
+      { rows: ['ab完'] }],
+    ['Backspace goes back to the row above', type(`${wrapped}跨行文字`, backspaces(4), `ok${sendKeys}`), `${wrapped}ok`,
+      { rows: [`${wrapped}ok`] }],
+    ['Backspace goes back to the row above at the bottom of the screen',
+      type('\r'.repeat(60), `${wrapped}跨行文字`, backspaces(4), `ok${sendKeys}`), `${'\n'.repeat(60)}${wrapped}ok`,
+      // On Windows, only the rows in the window are known.
+      { rows: [...(windows ? [] : Array(60).fill('')), `${wrapped}ok`] }],
+    ['Delete, End and the other arrow keys', type('前中后', '\x1b[D\x1b[3~', '\x1b[F\x1b[A\x1b[B\x1b[C', ` abc${sendKeys}`), '前中后 abc'],
+    ['Ctrl+Backspace deletes one character', type('two words', '\x08', `!${sendKeys}`), 'two word!'],
+    ['a character typed and deleted between two Ctrl+D starts the count again',
+      type('text', '\x04', 'a\x7f', '\x04', `!${sendKeys}`), 'text!'],
+    ['pasted CRLF is one line break', type(`one\r\ntwo\r\n\r\nthree${sendKeys}`), 'one\ntwo\n\nthree'],
+    ['exactly 12,000 bytes, one Chinese line', type(`${'密'.repeat(4000)}${sendKeys}`), '密'.repeat(4000)],
+    // The odd start makes a read of any even size end inside an emoji.
+    ['exactly 12,000 bytes, one line of emoji', type(`a${'😀'.repeat(2999)}bcd${sendKeys}`), `a${'😀'.repeat(2999)}bcd`],
     ...(windows ? [
       ['cursor inside the line', type('前中后 abc', '\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D', sendKeys), '前中后 abc'],
       ['cursor at the start of the line', type('前中后 abc', '\x1b[H', sendKeys), '前中后 abc'],
       ['cursor inside the line, then more text',
         type('前中后 abc', '\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D', '\x04', ' 继续', sendKeys), '前中后 abc 继续'],
-      ['Backspace after the first Ctrl+D, further than the start of the line',
-        type('上一行\r密码', '\x04', backspaces(4), `新${sendKeys}`), '上一行\n新', { rows: ['上一行', '新'] }],
-      // Nothing is typed over the deleted characters.
-      ['Chinese characters pasted together with Ctrl+D are deleted completely', type('保留中文\x04', backspaces(2), sendKeys), '保留',
-        { rows: ['保留'] }],
-      ['Backspace deletes ^A, a tab, an emoji and a Chinese character', type('ab密😀\t\x01', backspaces(4), `完${sendKeys}`), 'ab完',
-        { rows: ['ab完'] }],
-      ['Backspace goes back to the row above', type(`${wrapped}跨行文字`, backspaces(4), `ok${sendKeys}`), `${wrapped}ok`,
-        { rows: [`${wrapped}ok`] }],
-      ['Backspace goes back to the row above at the bottom of the screen',
-        type('\r'.repeat(60), `${wrapped}跨行文字`, backspaces(4), `ok${sendKeys}`), `${'\n'.repeat(60)}${wrapped}ok`,
-        { rows: [`${wrapped}ok`] }],
-      ['Delete, End and the other arrow keys', type('前中后', '\x1b[D\x1b[3~', '\x1b[F\x1b[A\x1b[B\x1b[C', ` abc${sendKeys}`), '前中后 abc'],
-      ['Ctrl+Backspace deletes one character', type('two words', '\x08', `!${sendKeys}`), 'two word!'],
-      ['a character typed and deleted between two Ctrl+D starts the count again',
-        type('text', '\x04', 'a\x7f', '\x04', `!${sendKeys}`), 'text!'],
-      ['pasted CRLF is one line break', type(`one\r\ntwo\r\n\r\nthree${sendKeys}`), 'one\ntwo\n\nthree'],
-      ['exactly 12,000 bytes, one Chinese line', type(`${'密'.repeat(4000)}${sendKeys}`), '密'.repeat(4000)],
-      // The odd start makes a read of any even size end inside an emoji.
-      ['exactly 12,000 bytes, one line of emoji', type(`a${'😀'.repeat(2999)}bcd${sendKeys}`), `a${'😀'.repeat(2999)}bcd`],
     ] : [
       // The line is shown again once the command has set the terminal up again.
       ['Ctrl+Z and fg, then more text', [...type('before\rhalf', '\x04', '\x1a'),
         { after: `stopped-${mac ? 146 : 148}`, text: 'half', send: ` more${sendKeys}` }],
         'before\nhalf more', { options: { wrapper: shell } }],
-      // terminalClean also checks that the settings are the same again.
-      ...['eol', 'eol2'].map(key => [`Ctrl+D is already the ${key} key`, type('前 one', '\x04', ' 后 two', sendKeys), '前 one 后 two',
-        { options: { stty: [key, '^D'] }, rows: ['前 one 后 two'] }]),
     ]),
-    ...(linux ? [['an arrow key becomes part of the text, and is shown', type('ab', '\x1b[D', 'c', sendKeys), 'ab\x1b[Dc',
-      { rows: ['ab^[[Dc'] }],
-      // These terminals start without iutf8, where Backspace deletes a single byte. terminalClean checks that it is off again.
-      ...[
-        ['Backspace deletes a whole Chinese character', type('密码错', '\x7f', `对${sendKeys}`), '密码对'],
-        ['Backspace deletes a whole emoji', type('a😀', '\x7f', `b${sendKeys}`), 'ab'],
-        ['Backspace between two Ctrl+D', type('前', '\x04', '错', '\x7f', '后', sendKeys), '前后'],
-        ['Backspace after Ctrl+Z and fg', [...type('before\rhalf', '\x04', '\x1a'),
-          ...['密码错', '\x7f', `对${sendKeys}`].map(send => ({ after: 'stopped-148', text: 'half', send }))],
-          'before\nhalf密码对', { wrapper: shell }],
-      ].map(([name, steps, expected, more]) => [`iutf8 is off: ${name}`, steps, expected, { options: { ...withoutIutf8, ...more } }]),
+    ...(linux ? [
+      ['an arrow key is ignored', type('ab', '\x1b[D', 'c', sendKeys), 'abc', { rows: ['abc'] }],
+      ...narrow([
+        ['Backspace in a full row', type('abcdefghij', '\x7f', `X${sendKeys}`), 'abcdefghiX'],
+        ['Backspace twice, back into a full row', type('abcdefghijk', '\x7f', '\x7f', `X${sendKeys}`), 'abcdefghiX'],
+        ['Backspace deletes a wide character that did not fit into the row', type('abcdefghi密', '\x7f', `X${sendKeys}`), 'abcdefghiX'],
+        ['Backspace after an emoji of several characters that did not fit',
+          type(`abcd${family}xyz`, backspaces(4), `e${sendKeys}`), 'abcde'],
+      ], [10, 24]),
+      ...narrow([['Ctrl+U deletes the line, but not the one before', type(`上一行\r${'b'.repeat(20)}`, '\x15', `c${sendKeys}`), '上一行\nc']],
+        [10, 5]),
+      ...narrow([
+        ['Ctrl+W deletes a word', type('ab 密码 cd', '\x17', `x${sendKeys}`), 'ab 密码 x'],
+        ...Object.entries({ 'a family': family, 'a skin tone': '👍🏽', 'a flag': '🇨🇳', 'a red heart': '❤️', 'a combining accent': 'e\u0301' })
+          .map(([what, symbol]) => [`Backspace deletes a whole symbol: ${what}`, type(`a${symbol}`, '\x7f', `b${sendKeys}`), 'ab']),
+        ['Backspace deletes a tab', type('ab\tc', '\x7f', '\x7f', `d${sendKeys}`), 'abd'],
+        ['CRLF that arrives in two parts', type('one\r', `\ntwo${sendKeys}`), 'one\ntwo'],
+        ['Esc, and later text that looks like the rest of a key', type('a\x1b', `[b${sendKeys}`), 'a[b'],
+        ['unfinished and unusual escape sequences', type(`a\x1b[密\x1bOP\x1b[[Ab${sendKeys}`), 'a密b'],
+        ['Enter inside an escape sequence', type('a\x1b[1;\r\x04'), 'a\n', ['a']],
+        // unwanted has the character itself.
+        ['a C1 control character is shown as a code', type(`a\u0085b${sendKeys}`), 'a\u0085b', ['a\\u0085b']],
+        ['Ctrl+\\ is text', type('half', '\x1c', sendKeys), 'half\x1c', ['half^\\']],
+        ['the window becomes narrower', [...type('a'.repeat(60)), { text: typing, size: [40, 24] }, ...type('\x7f', `b${sendKeys}`)],
+          `${'a'.repeat(59)}b`, ['a'.repeat(40), `${'a'.repeat(19)}b`]],
+      ], [80, 24]),
+      ...narrow([['the size of the window is not known', type('密码错', '\x7f', `对${sendKeys}`), '密码对']], [0, 0]),
     ] : []),
   ]) {
     const started = Date.now();
@@ -1497,9 +1532,9 @@ async function typedText() {
     }, result);
   }
 
-  for (const [setting, options] of windows ? [] : [['eol2', {}], ...(linux ? [['iutf8', withoutIutf8]] : [])]) {
+  for (const setting of windows ? [] : ['quit', 'susp', '-iexten', '-ixon', '-istrip']) {
     const { env, refused } = sttyWithout(setting);
-    const { result, outcome, text } = await sendTyped(home, type(`no ${setting}`, sendKeys), options, env);
+    const { result, outcome, text } = await sendTyped(home, type(`no ${setting}`, sendKeys), {}, env);
     check(`stty does not know ${setting}`, { ...created(A, 'none'), ...terminalClean, text: `no ${setting}`, refused: true },
       { ...outcome, text: text ?? 'not sent', refused: existsSync(refused) }, result);
   }
@@ -1509,8 +1544,65 @@ async function typedText() {
     { redirect: { stderr: path } });
   check('stderr redirected to a file', {
     ...created(A, 'none'), ...terminalClean, text: '正文 text', lines_shown: ['正文 text'],
-    file: `Type or paste the text, then press Ctrl+D to send (twice if not on a new line) or ${typing}\n\n`,
+    file: `${textPrompt}\n`, // the line break after the text goes only to the terminal
   }, { ...outcome, text: text ?? 'not sent', lines_shown: shownOn(result, ['正文 text']), file: read(path, 'utf8') }, result);
+}
+
+// What the screen shows while text is typed, and where typed text must not go.
+async function typedScreen() {
+  const home = makeHome('typed-screen');
+  const common = { ...created(A, 'none'), ...terminalClean };
+  {
+    const { result, outcome, text } = await sendTyped(home, type('a'.repeat(70), '\x7f'.repeat(65), sendKeys), { size: [10, 5] });
+    // The line started above the window. Only the rows in the window can be cleared.
+    const inWindow = view => view && { rows: view.rows.slice(view.top).map(row => row.text), cursor: view.cursor - view.top };
+    check('Backspace goes back to a row that has left the window', {
+      ...common, text: 'aaaaa', window: { rows: ['aaaaa', '', '', '', ''], cursor: 0 },
+    }, { ...outcome, text: text ?? 'not sent', window: onScreen(result, 2, inWindow) }, result);
+  }
+  {
+    const steps = [{ hex: 'e5af' }, { hex: '86' }, { send: sendKeys }].map(step => ({ text: typing, ...step }));
+    const { result, outcome, text } = await sendTyped(home, steps, { size: [80, 24] });
+    check('a character that arrives in two parts', { ...common, text: '密', after_the_first: [], after_the_second: ['密'] },
+      { ...outcome, text: text ?? 'not sent', after_the_first: onScreen(result, 1), after_the_second: onScreen(result, 2) }, result);
+  }
+  {
+    // The shell also turns echo on when a command stops, so stty itself notes how each call has left the terminal.
+    const dir = join(root, 'noting-stty');
+    const log = join(dir, 'echo');
+    mkdirSync(dir);
+    const stty = execFileSync('/bin/sh', ['-c', 'command -v stty']).toString().trim();
+    writeFileSync(join(dir, 'stty'), `#!/bin/sh\n'${stty}' "$@"\ncode=$?\ncase " $('${stty}' -a) " in *" -echo "*) echo off ;; *" echo "*) echo on ;; `
+      + `*) echo unknown ;; esac >>'${log}'\nexit $code\n`, { mode: 0o755 });
+    const wrapper = ['/bin/bash', '--noprofile', '--norc', '-ic', `"$0" "$@"; echo "stopped-$?"; echo "echo-was-$(tail -n 1 '${log}')"; fg`];
+    const { result, outcome, text } = await sendTyped(home, [...type('上\r密码', '\x1a'),
+      ...['\x7f', `x${sendKeys}`].map(send => ({ after: 'stopped-148', text: '密码', send }))],
+      { size: [80, 24], wrapper }, { PATH: dir + delimiter + process.env.PATH });
+    check('Ctrl+Z turns echo on again, and Backspace works after fg', { ...common, text: '上\n密x', stopped: ['echo-was-on'], last_row: '密x' }, {
+      ...outcome, text: text ?? 'not sent', stopped: shownOn(result, ['echo-was-on', 'echo-was-off', 'echo-was-unknown']),
+      last_row: onScreen(result, 'end', view => [rowsBelow(view)].flat().at(-1)),
+    }, result);
+  }
+  {
+    const [stdout, stderr] = ['stdout', 'stderr'].map(name => join(root, `typed-both.${name}`));
+    const { result, outcome, text } = await sendTyped(home, [{ file: stderr, text: typing, send: `正文${sendKeys}` }],
+      { size: [80, 24], redirect: { stdout, stderr } });
+    const files = [stdout, stderr].map(path => read(path, 'utf8'));
+    check('stdout and stderr redirected to files', { ...common, text: '正文', rows: ['正文'], share_url: true, in_files: [false, false] }, {
+      ...outcome, text: text ?? 'not sent', rows: onScreen(result, 'end', view => rowsBelow(view, 'control> echo-control')),
+      share_url: files[0].startsWith('Share URL:'), in_files: files.map(file => /[正文]/.test(file)),
+    }, result);
+  }
+  {
+    const { result, outcome, name } = await sendTyped(home, [{ text: typing, hex: 'ff0404' }], { size: [80, 24] });
+    const message = 'error: invalid secrex input: secret text must be valid UTF-8';
+    // The code is only in the typed line, not in the message.
+    check('a byte that is not UTF-8', { exit_code: 2, requests: [], ...terminalClean, rows: ['\\xff'], times_shown: 1, raw_byte: false,
+      messages: [message], output_files: false }, {
+      ...outcome, rows: onScreen(result, 'end'), times_shown: result.screen.split('\\xff').length - 1, raw_byte: result.raw.includes('\ufffd'),
+      messages: result.screen.split(/\r*\n/).filter(line => line.startsWith('error:')), output_files: existsSync(join(work, `${name}.url`)),
+    }, result);
+  }
 }
 
 // A stty that refuses one setting, and creates the file `refused` when it does.
@@ -1527,8 +1619,6 @@ function sttyWithout(setting) {
 async function typedTextRefused() {
   const home = makeHome('typed-refused');
   const tooLong = 'error: secret text exceeds maximum allowed size (12,000 bytes); no secret was created';
-  const longLine = 'error: one of the lines is too long to type or paste; save the text in a file and use --message-file <path>; '
-    + 'no secret was created';
   const empty = 'error: no text was entered; no secret was created';
   const canceled = 'error: input canceled; no secret was created';
   for (const [name, steps, message] of [
@@ -1539,9 +1629,8 @@ async function typedTextRefused() {
     ['nothing typed', type(sendKeys), empty],
     ['only blank lines', type(`\r  \r${sendKeys}`), empty],
     // This ends with the first Ctrl+D.
-    ['one line too long', type(`${'x'.repeat(windows ? 12_050 : mac ? 1_100 : 4_100)}\r\x04`), windows ? tooLong : longLine],
-    // macOS takes no Ctrl+D after 1,024 bytes.
-    ['unfinished line too long', type(`${'x'.repeat(windows ? 12_001 : mac ? 1_010 : 4_100)}${sendKeys}`), windows ? tooLong : longLine],
+    ['one line too long', type(`${'x'.repeat(12_050)}\r\x04`), tooLong],
+    ['unfinished line too long', type(`${'x'.repeat(12_001)}${sendKeys}`), tooLong],
     ['12,001 bytes', type(`${`${'x'.repeat(999)}\r`.repeat(11)}${'x'.repeat(500)}\r${'x'.repeat(500)}${sendKeys}`), tooLong],
   ]) {
     const { result, outcome, name: files } = await sendTyped(home, steps);
@@ -1554,15 +1643,14 @@ async function typedTextRefused() {
     + 'no secret was created';
   for (const [name, env, message] of [
     ['no stty', { PATH: join(root, 'empty') }, noContent], // made by the hidden input checks
-    ['stty cannot change the settings', sttyWithout('eol').env, setupFailed],
+    ['stty cannot change the settings', sttyWithout('-icanon').env, setupFailed],
   ]) {
     const { result, outcome } = await sendTyped(home, [], {}, env);
     check(name, { exit_code: 2, requests: [], ...terminalClean, shown: [message] },
       { ...outcome, shown: shownOn(result, [message, typing]) }, result);
   }
 
-  // The end of input looks like Ctrl+D. The shell in between keeps the hangup signal away from the command, which would
-  // report "input canceled" after the signal.
+  // The shell in between keeps the hangup signal away from the command, which would report "input canceled" after it.
   const shield = ['/bin/sh', '-c', 'trap "" HUP; "$0" "$@"; exit $?'];
   const ended = 'error: input ended before the text was finished; no secret was created';
   for (const [name, ...typed] of [
@@ -2725,6 +2813,7 @@ if (ready) {
   await group('R4 refused before claiming', refusedBeforeClaiming);
   await group('R5 partly saved', partlySaved);
   await group('T1 typed text', typedText);
+  if (linux) await group('T1 screen while typing', typedScreen);
   await group('T2 nothing is sent', typedTextRefused);
   await group('T3 send without a terminal', sendWithoutTerminal);
   await group('T4 problems reported before the prompt', beforeTextPrompt);
