@@ -243,7 +243,7 @@ As soon as everything is saved, the server deletes the secret with its attachmen
 secrex send --email-to sam@example.com --attach report.pdf
 ```
 
-- [Register](../README.md#register) first. This needs an account on the closed-source server and an API token.
+- [Register](https://secrex.scaletag.top/help#setup) first. This needs an account on the closed-source server and an API token.
 - The recipient gets an email in English with the subject `You received a Secrex secret`. It has the ID and the commands to install Secrex and open the secret. If the secret has an attachment, the email says so, but it shows no file or folder names and does not contain the attachment. The email shows your account's email address.
 - **The password is not in the email.** Give it to the recipient by phone or chat, **never by email**. With a [preset key](#use-a-preset-key), the recipient already knows what to enter.
 - The revoke code is not in the email either. Keep it yourself.
@@ -380,7 +380,7 @@ You can cancel a secret only while nobody has opened it. The sender does this:
 
 **Only on the closed-source server (`secrex.scaletag.top`).** The open-source server has no accounts, no website, and no API tokens, and it ignores a token that is sent to it.
 
-An **API token** is a code that tells the server which account is sending. [Create one](../README.md#register) on the closed-source server's website; it starts with `sxt_`. After `secrex token set`, `secrex send` uses it by itself, with the same commands as before. Without a token, your secrets are sent as a guest.
+An **API token** is a code that tells the server which account is sending. [Create one](https://secrex.scaletag.top/help#setup) on the closed-source server's website; it starts with `sxt_`. After `secrex token set`, `secrex send` uses it by itself, with the same commands as before. Without a token, your secrets are sent as a guest.
 
 To see your secrets, sign in on the website and open **Sent secrets**. The list shows whether they were read, but never their content. An entry is removed 90 days after its secret expires.
 

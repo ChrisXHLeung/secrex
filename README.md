@@ -4,24 +4,12 @@
 
 Send a password, a note, or a small file or folder that can be opened only once. Everything is encrypted on your computer before it is uploaded, so the server cannot read it.
 
-This repository is open source ([MIT](LICENSE)) and has two parts:
+This repository contains two open-source programs ([MIT](LICENSE)):
 
-- **CLI** ([`cli/`](cli/)): the terminal command `secrex`, which encrypts, sends, and opens content.
-- **Server** ([`server/`](server/)): a basic relay for encrypted content that you can run yourself. It has no user registration, no web pages, and no admin interface.
+- **CLI** ([`cli/`](cli/)): the terminal command `secrex`. The sender uses it to encrypt and send content, and the recipient uses it to open and decrypt it.
+- **Server** ([`server/`](server/)): an API that you run yourself with Docker. It stores the encrypted content, hands it out once, and deletes it. It has no accounts, web pages, or admin interface.
 
-`secrex.scaletag.top` runs a different, **closed-source server**. Its code is not in this repository. It relays content in the same way and adds accounts, API tokens, a web page with your sent secrets, email sending, preset keys, and GitHub Actions OIDC.
-
-| Feature | Open-source server (this repository) | Closed-source server (secrex.scaletag.top) |
-| --- | --- | --- |
-| Relay encrypted content: create, read once, end, cancel, delete on expiry | Yes | Yes |
-| Register an account | No | Yes |
-| API tokens | No | Yes |
-| See your sent secrets on a web page | No | Yes |
-| Email the recipient | No | Yes |
-| Preset keys, to use the same key again | No | Yes |
-| GitHub Actions without a stored token (OIDC) | No | Yes |
-
-**The same CLI works with both servers**, and it is fully compatible with every feature of the closed-source server. It connects to `secrex.scaletag.top` by default. To use a server you run yourself, add `--host` and its domain name to the command.
+**The CLI connects to `secrex.scaletag.top` by default. `--host` selects your own server.** `secrex.scaletag.top` is a closed-source service with [extra features](#the-closed-source-service-secrexscaletagtop). The examples below use your own server, with `secrex.example.com` as its domain name: [Run your own server](#run-your-own-server).
 
 ## Install
 
@@ -33,12 +21,34 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 
 Run it in Git Bash or WSL on Windows (x64), or in the terminal on Linux (x64) or a Mac with Apple silicon. If its last line says so, open a new terminal afterwards. [More about installing](docs/CLI_GUIDE.md#install)
 
-## Send
+## Example: send a certificate from CI
+
+A CI job has made a certificate with Let's Encrypt in the folder `certificates`. It sends the folder:
+
+```sh
+secrex send --attach certificates --host secrex.example.com --json > secrex.json
+```
+
+`secrex.json` then has the ID (`id`) and a new random password (`password`). The recipient needs both. A person runs this command and enters the password:
+
+```sh
+secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
+```
+
+The recipient can also be a CI job, with the ID in the variable `SECREX_ID` and the password in `SECREX_KEY`. The CLI reads `SECREX_KEY` by itself:
+
+```sh
+secrex receive "$SECREX_ID" --host secrex.example.com --attachments-dir received
+```
+
+The files are then in `received/certificates`. Full workflows for both jobs: [Use Secrex in CI](docs/CI.md).
+
+## Send and open by hand
 
 You do not need an account. Run:
 
 ```sh
-secrex send
+secrex send --host secrex.example.com
 ```
 
 Type or paste the text, then press Ctrl+D twice. If you have just pressed Enter and are on a new line, once is enough:
@@ -46,25 +56,17 @@ Type or paste the text, then press Ctrl+D twice. If you have just pressed Enter 
 ```text
 Type or paste the text, then press Ctrl+D to send (twice if not on a new line) or Ctrl+C to cancel.
 Guest Wi-Fi password: example-only-1234
-Share URL:   https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
+Share URL:   https://secrex.example.com/secrex/EXAMPLE-ID-NOT-REAL-0A
 Expires at:  2030-01-01T10:00:00Z
 Password:    EXAMPLE-PASSWORD-NOT-REAL-00000000000000000
 Revoke code: EXAMPLE-ID-NOT-REAL-0A.EXAMPLE-REVOKE-CODE-NOT-REAL-00000000000000
 Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 ```
 
-**Give the other person the `Secret ID` and the `Password` in two different ways**, for example the ID by email and the password by chat. Below these lines, Secrex also shows the command that they run.
-
-### Use in CI
-
-Secrex also works in GitHub Actions and other CI systems. With the closed-source server, a GitHub Actions job needs no stored token. See [Use Secrex in CI](docs/CI.md).
-
-## Open
-
-The recipient installs Secrex and runs:
+The recipient needs the `Secret ID` and the `Password`. Below these lines, Secrex also shows the command that they run:
 
 ```sh
-secrex receive EXAMPLE-ID-NOT-REAL-0A
+secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
 They enter the password as the extraction key. It stays invisible. Then they see the text:
@@ -75,64 +77,41 @@ Guest Wi-Fi password: example-only-1234
 Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
-**This works only once**, so copy the text before closing the terminal. A mistyped password does not use it up. A title and an attached file or folder are saved in a new folder named after the date and time, such as `secrex-20300101-091500`.
+This works only once. The text is shown but not saved. A mistyped password does not use up the secret. A title and an attached file or folder are saved in a new folder named after the date and time, such as `secrex-20300101-091500`.
 
-## Run the open-source server yourself
+## Run your own server
 
-You need a Linux server with Docker and a domain name. Follow [Self-Host Secrex](docs/SELF_HOSTING.md). Then the sender and the recipient both add `--host` to their commands:
+You need a Linux x64 server with Docker and Git, a domain name that points to it, and open ports 80 and 443. Replace `secrex.example.com` with your domain name.
 
-```sh
-secrex send --host secrex.example.com
-secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
-```
-
-## Only on the closed-source server (secrex.scaletag.top)
-
-The open-source server has none of the features in this section. Only the sender needs an account, never the recipient.
-
-### Register
-
-Register only if you want Secrex to send the email, to use your own key, to send from GitHub Actions without a stored token, or to see which secrets were read.
-
-1. Open <https://secrex.scaletag.top>, choose **Create account**, enter your email address, and press **Send link**.
-2. Open the link in the email and press **Set your password**. Then sign in.
-3. Open **API tokens**, enter a name, press **Create token**, and copy the token. It is shown only once.
-4. In your terminal, run this command, paste the token, and press Enter. The token stays invisible.
+1. Build the image:
 
    ```sh
-   secrex token set
+   git clone https://github.com/ChrisXHLeung/secrex.git
+   cd secrex
+   docker build -t secrex .
    ```
 
-### Email the recipient
+2. Create the configuration, with a new database key:
 
-After saving the token, run this command and type the text in the same way:
+   ```sh
+   (umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
+   ```
 
-```sh
-secrex send --email-to sam@example.com
-```
+3. Start the server:
 
-The output then has these extra lines:
+   ```sh
+   docker run -d --name secrex --restart unless-stopped \
+     --publish 127.0.0.1:9999:9999 \
+     --env-file .env \
+     --volume secrex-data:/var/lib/secrex/data \
+     --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+     --cap-drop=ALL --security-opt=no-new-privileges:true \
+     secrex
+   ```
 
-```text
-Email:       sent to sam@example.com
-Give the password to the recipient by phone or chat. Do not send it by email.
-```
+4. [Add HTTPS](docs/SELF_HOSTING.md#4-add-https) with a reverse proxy in front of port 9999.
 
-Sam gets an email with the ID and the two commands to install Secrex and open the secret. The email does not contain the password or any content. It only says so if the secret has an attachment. **Give Sam the password by phone or chat**, never by email.
-
-### Use your own key
-
-Instead of a new random password for every secret, you can use a **preset key** that the recipient already knows. Add it on the **Preset keys** page of the website, put it in a file, and run:
-
-```sh
-secrex send --key-file key.txt
-```
-
-An account can have up to 5 preset keys. [More about preset keys](docs/CLI_GUIDE.md#use-a-preset-key)
-
-### See your sent secrets
-
-Sign in at <https://secrex.scaletag.top> and open **Sent secrets**. The list shows whether each secret was read, but never its content. It has only the secrets you sent with a token or from GitHub Actions with a rule.
+The sender and the recipient then add `--host` with your domain name to every command, as in the examples above. Everyone who can reach the server can send with it. Backups, updates, and settings are in [Self-Host Secrex](docs/SELF_HOSTING.md).
 
 ## How it works
 
@@ -140,15 +119,28 @@ Sign in at <https://secrex.scaletag.top> and open **Sent secrets**. The list sho
 flowchart LR
     A["Sender's computer<br>encrypts"] -->|encrypted content| S["Secrex server<br>cannot read it"]
     S -->|once| B["Recipient's computer<br>decrypts"]
-    A -.->|password, by phone or chat| B
+    A -.->|ID and password, given by the sender| B
 ```
 
-This is the same with both servers. Your computer creates a random password, or uses your preset key, and encrypts the content with it. The server stores only the encrypted content and never receives the password or key. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
+The CLI creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
+
+## The closed-source service secrex.scaletag.top
+
+`secrex.scaletag.top` runs a different server, whose code is not in this repository. It handles encrypted content in the same way, and all commands above work with it without `--host`. The same CLI also supports its extra features, which the open-source server does not have:
+
+- **Accounts and API tokens.** `secrex token set` saves a token on your computer. Only the sender needs an account, never the recipient.
+- **Sent secrets page**, which shows whether each secret was read.
+- **Email.** `--email-to sam@example.com` emails the ID and instructions to the recipient. The email does not contain the password; you give it to the recipient separately. An account can send at most 10 emails in any 24 hours, and the **Sent secrets** page shows how many are left. Sending without email does not count.
+- **Preset keys**, to use one agreed key for many secrets.
+- **GitHub Actions OIDC**, to send from a job [without a stored token](docs/CI.md#github-actions-without-a-stored-token).
+- **Website in 9 languages**, with optional two-factor authentication for signing in.
+
+How to register and use them: <https://secrex.scaletag.top/help>
 
 ## More
 
 - [Send files](docs/CLI_GUIDE.md#send-files) · [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret) · [Use in CI](docs/CI.md) · [All options](docs/CLI_GUIDE.md)
 - [Common problems](docs/TROUBLESHOOTING.md) · [Security and privacy](docs/SECURITY_MODEL.md)
-- [Run the open-source server](docs/SELF_HOSTING.md) · [Development](docs/DEVELOPMENT.md) · [CLI reference for scripts](cli/README.md)
+- [Development](docs/DEVELOPMENT.md) · [CLI reference for scripts](cli/README.md)
 
 License: [MIT](LICENSE), for the CLI and the open-source server in this repository.

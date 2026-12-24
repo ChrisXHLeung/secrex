@@ -243,7 +243,7 @@ Secrex created the folder /home/sam/secrex-20300101-091500 for you. Delete it wh
 secrex send --email-to sam@example.com --attach report.pdf
 ```
 
-- 要先[注册](../README.zh-CN.md#注册)：需要闭源 Server 的账户和 API token。
+- 要先[注册](https://secrex.scaletag.top/help#setup)：需要闭源 Server 的账户和 API token。
 - 收件人会收到主题为 `You received a Secrex secret` 的英文邮件，里面有 ID，以及安装 Secrex 和打开密信的命令。密信带附件时，邮件会提示有附件，但不会写出文件名或文件夹名，附件也不在邮件里。邮件会显示你的账户邮箱。
 - **邮件里没有密码。** 请打电话或用聊天软件告诉收件人，**千万不要用邮件发**。如果用的是[预设 key](#使用预设-key)，收件人已经知道要输入什么。
 - 邮件里也没有撤回码，请自己留好。
@@ -380,7 +380,7 @@ error: part of the secret could not be saved, as listed above. It was not destro
 
 **只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 开源 Server 没有账户、网站和 API token，收到 token 也会忽略。
 
-**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送。请在闭源 Server 的网站上[创建](../README.zh-CN.md#注册)。运行 `secrex token set` 保存之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
+**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送。请在闭源 Server 的网站上[创建](https://secrex.scaletag.top/help#setup)。运行 `secrex token set` 保存之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
 
 要查看记录，请登录网站，打开**发送记录**。那里能看到密信有没有被读过，但看不到内容。密信过期 90 天后，对应的记录会被清除。
 

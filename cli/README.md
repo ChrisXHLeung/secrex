@@ -179,7 +179,7 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 ./secrex token delete
 ```
 
-- **Getting a token**: [register](../README.md#register) on the closed-source server.
+- **Getting a token**: [register](https://secrex.scaletag.top/help#setup) on the closed-source server.
 - **Guest by default**: without a token, `send` creates secrets as a guest.
 - **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send` targets exactly that host. `receive`, `end`, and `revoke` never send a token.
 - **`SECREX_TOKEN`**: `send` uses this environment variable before a saved token. Empty means not set; whitespace around the token is ignored. It belongs to `secrex.scaletag.top`, or to the host in `SECREX_TOKEN_HOST` (same format as `--host`). For any other target it is not used, a note on stderr says so, and the saved token or guest applies. `SECREX_TOKEN_HOST` alone has no effect. The variable is removed from the environment of child processes. `token status` does not report it.

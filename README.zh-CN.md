@@ -4,24 +4,12 @@
 
 用来发送只能打开一次的密码、文字、小文件或文件夹。内容先在你的电脑上加密，再上传，服务器看不到原文。
 
-本仓库是开源的（[MIT](LICENSE)），包含两部分：
+本仓库包含两个开源程序（[MIT](LICENSE)）：
 
-- **CLI**（[`cli/`](cli/)）：在终端里使用的命令 `secrex`，用来加密、发送和打开内容。
-- **Server**（[`server/`](server/)）：只做最基础的加密内容中转，可以部署在你自己的服务器上。它不能注册用户，也没有网页或管理界面。
+- **CLI**（[`cli/`](cli/)）：在终端里使用的命令 `secrex`。发件人用它加密并发送内容，收件人用它打开并解密内容。
+- **Server**（[`server/`](server/)）：用 Docker 部署在你自己服务器上的 API。它保存加密后的内容，只交出一次，然后删除。它没有账户，也没有网页或管理界面。
 
-`secrex.scaletag.top` 运行的是另一套**闭源 Server**，它的代码不在本仓库。它做同样的中转，另外增加了账户、API token、发送记录网页、邮件发送、预设 key 和 GitHub Actions OIDC。
-
-| 功能 | 开源 Server（本仓库） | 闭源 Server（secrex.scaletag.top） |
-| --- | --- | --- |
-| 中转加密内容：创建、读取一次、结束、撤回、到期删除 | 有 | 有 |
-| 注册账户 | 没有 | 有 |
-| API token | 没有 | 有 |
-| 在网页上查看发送记录 | 没有 | 有 |
-| 发邮件给收件人 | 没有 | 有 |
-| 预设 key，可以重复使用同一个 key | 没有 | 有 |
-| 在 GitHub Actions 里不用存 token（OIDC） | 没有 | 有 |
-
-**两种 Server 用的是同一个 CLI**，它完全兼容闭源 Server 的全部功能。CLI 默认连接 `secrex.scaletag.top`；要连接自己部署的 Server，就在命令里加上 `--host` 和它的域名。
+**CLI 默认连接 `secrex.scaletag.top`，用 `--host` 可以指定你自己的 Server。** `secrex.scaletag.top` 是一项闭源服务，有一些[额外功能](#闭源服务-secrexscaletagtop)。下面的例子使用你自己的 Server，域名以 `secrex.example.com` 为例，部署方法见[部署自己的 Server](#部署自己的-server)。
 
 ## 安装
 
@@ -33,12 +21,34 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 
 Windows（x64）在 Git Bash 或 WSL 里运行，Linux（x64）和 Apple 芯片的 Mac 在终端里运行。如果最后一行提示 `Open a new terminal`，请重新打开终端。[安装的更多说明](docs/CLI_GUIDE.zh-CN.md#安装)
 
-## 发送
+## 示例：从 CI 发送证书
+
+CI 的 job 已经用 Let's Encrypt 生成证书，放在 `certificates` 文件夹里。它发送这个文件夹：
+
+```sh
+secrex send --attach certificates --host secrex.example.com --json > secrex.json
+```
+
+`secrex.json` 里有 ID（`id`）和随机生成的新密码（`password`），收件人两样都需要。如果收件人是人，就运行这条命令，再输入密码：
+
+```sh
+secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
+```
+
+收件人也可以是 CI 的 job，ID 放在变量 `SECREX_ID` 里，密码放在 `SECREX_KEY` 里。CLI 会自动读取 `SECREX_KEY`：
+
+```sh
+secrex receive "$SECREX_ID" --host secrex.example.com --attachments-dir received
+```
+
+文件会存进 `received/certificates`。两个 job 的完整工作流见[在 CI 里使用 Secrex](docs/CI.zh-CN.md)。
+
+## 手动发送和打开
 
 不需要注册，直接运行：
 
 ```sh
-secrex send
+secrex send --host secrex.example.com
 ```
 
 输入或粘贴文字，再按两次 Ctrl+D 发送。如果刚按过回车、光标在新的一行，按一次就行：
@@ -46,28 +56,20 @@ secrex send
 ```text
 Type or paste the text, then press Ctrl+D to send (twice if not on a new line) or Ctrl+C to cancel.
 Guest Wi-Fi password: example-only-1234
-Share URL:   https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A
+Share URL:   https://secrex.example.com/secrex/EXAMPLE-ID-NOT-REAL-0A
 Expires at:  2030-01-01T10:00:00Z
 Password:    EXAMPLE-PASSWORD-NOT-REAL-00000000000000000
 Revoke code: EXAMPLE-ID-NOT-REAL-0A.EXAMPLE-REVOKE-CODE-NOT-REAL-00000000000000
 Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 ```
 
-**用两种不同的方式把 `Secret ID` 和 `Password` 告诉对方**，例如 ID 用邮件发，密码用聊天软件发。这几行下面还会显示对方要运行的命令。
-
-### 在 CI 里使用
-
-Secrex 也可以在 GitHub Actions 和其他 CI 系统里使用。用闭源 Server 时，GitHub Actions 的 job 不需要存 token。见[在 CI 里使用 Secrex](docs/CI.zh-CN.md)。
-
-## 打开
-
-收件人先安装 Secrex，再运行：
+收件人需要 `Secret ID` 和 `Password`。这几行下面还会显示对方要运行的命令：
 
 ```sh
-secrex receive EXAMPLE-ID-NOT-REAL-0A
+secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-把密码作为提取 key（extraction key）输入，屏幕上不会显示。然后就能看到内容：
+收件人把密码作为提取 key（extraction key）输入，屏幕上不会显示。然后就能看到内容：
 
 ```text
 Extraction key or password (input is hidden):
@@ -75,64 +77,41 @@ Guest Wi-Fi password: example-only-1234
 Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
-**只能打开一次**，关闭终端之前请先把文字复制出来。密码输错不会用掉这次机会。标题和附带的文件或文件夹会存进新建的文件夹，名字是当时的日期和时间，例如 `secrex-20300101-091500`。
+密信（你发送的内容）只能打开一次。文字只显示，不会保存。密码输错不会用掉密信。标题和附带的文件或文件夹会存进新建的文件夹，名字是当时的日期和时间，例如 `secrex-20300101-091500`。
 
-## 自己部署开源 Server
+## 部署自己的 Server
 
-需要一台装有 Docker 的 Linux 服务器和一个域名，步骤见[自己部署 Secrex](docs/SELF_HOSTING.zh-CN.md)。部署好以后，发件人和收件人都要在命令里加上 `--host`：
+需要一台装有 Docker 和 Git 的 Linux x64 服务器、一个指向它的域名，并开放 80 和 443 端口。请把 `secrex.example.com` 换成你的域名。
 
-```sh
-secrex send --host secrex.example.com
-secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
-```
-
-## 只有闭源 Server（secrex.scaletag.top）才有的功能
-
-这一节的功能，开源 Server 都没有。只有发件人需要注册，收件人不需要。
-
-### 注册
-
-想让 Secrex 发邮件、使用自己的 key、在 GitHub Actions 里不存 token 就能发送，或者想知道密信（你发送的内容）有没有被读过，才要注册。
-
-1. 打开 <https://secrex.scaletag.top>，点**注册**，填写邮箱，点**发送链接**。
-2. 打开邮件里的链接，输入密码，点**设置密码**，然后登录。
-3. 打开 **API token** 页面，填一个名称，点**创建 token**，复制 token。它只显示一次。
-4. 在终端里运行下面的命令，粘贴 token，按回车。粘贴时屏幕上不会显示内容。
+1. 构建镜像：
 
    ```sh
-   secrex token set
+   git clone https://github.com/ChrisXHLeung/secrex.git
+   cd secrex
+   docker build -t secrex .
    ```
 
-### 发邮件给收件人
+2. 生成配置，里面有一个新的数据库密钥：
 
-保存 token 之后运行下面的命令，用同样的方法输入文字：
+   ```sh
+   (umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
+   ```
 
-```sh
-secrex send --email-to sam@example.com
-```
+3. 启动服务：
 
-发送后会多显示这几行：
+   ```sh
+   docker run -d --name secrex --restart unless-stopped \
+     --publish 127.0.0.1:9999:9999 \
+     --env-file .env \
+     --volume secrex-data:/var/lib/secrex/data \
+     --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+     --cap-drop=ALL --security-opt=no-new-privileges:true \
+     secrex
+   ```
 
-```text
-Email:       sent to sam@example.com
-Give the password to the recipient by phone or chat. Do not send it by email.
-```
+4. 在 9999 端口前面用反向代理[配置 HTTPS](docs/SELF_HOSTING.zh-CN.md#4-配置-https)。
 
-收件人会收到一封英文邮件，里面有 ID，以及安装 Secrex 和打开密信的两条命令。邮件里没有密码，也没有任何内容；密信带附件时，只会提示有附件。**请打电话或用聊天软件把密码告诉对方**，千万不要用邮件发。
-
-### 使用自己的 key
-
-除了每次随机生成新密码，你也可以使用收件人已经知道的**预设 key**。先在网站的 **Preset keys** 页面（英文）添加它，再把它存进文件，然后运行：
-
-```sh
-secrex send --key-file key.txt
-```
-
-每个账户最多 5 个预设 key。[预设 key 的更多说明](docs/CLI_GUIDE.zh-CN.md#使用预设-key)
-
-### 查看发送记录
-
-登录 <https://secrex.scaletag.top>，打开**发送记录**，可以看到密信有没有被读过，但看不到内容。只有用 token 或 GitHub Actions 规则发送的密信才会出现在这里。
+之后，发件人和收件人在每条命令里加上 `--host` 和你的域名，和上面的例子一样。能访问这台 Server 的人都可以用它发送。备份、更新和各项设置见[自己部署 Secrex](docs/SELF_HOSTING.zh-CN.md)。
 
 ## 原理
 
@@ -140,15 +119,28 @@ secrex send --key-file key.txt
 flowchart LR
     A["发件人的电脑<br>加密"] -->|加密后的内容| S["Secrex Server<br>看不到内容"]
     S -->|只给一次| B["收件人的电脑<br>解密"]
-    A -.->|用电话或聊天告知密码| B
+    A -.->|由发件人告知 ID 和密码| B
 ```
 
-两种 Server 的原理相同。你的电脑会生成一个随机密码，或者使用你的预设 key，用它加密内容。Server 只保存加密后的内容，从来收不到密码或 key。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
+CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后的内容，从来收不到密码。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
+
+## 闭源服务 secrex.scaletag.top
+
+`secrex.scaletag.top` 运行的是另一套 Server，代码不在本仓库。它用同样的方式处理加密内容，上面的命令去掉 `--host` 就能用于它。同一个 CLI 也支持它的额外功能，这些功能开源 Server 都没有：
+
+- **账户和 API token。** 用 `secrex token set` 把 token 保存在你的电脑上。只有发件人需要注册，收件人不需要。
+- **发送记录页面**，可以看到每封密信有没有被读过。
+- **邮件。** `--email-to sam@example.com` 把 ID 和打开方法发到收件人的邮箱。邮件里没有密码，由你另外告诉收件人。每个账户在任意 24 小时内最多发 10 封，**发送记录**页面会显示还剩几封。不发邮件的发送不计入。
+- **预设 key**，约定一个 key，用于多封密信。
+- **GitHub Actions OIDC**，job 里[不用存 token](docs/CI.zh-CN.md#github-actions-里不用存-token) 就能发送。
+- **网站有 9 种语言**，登录时可以选用两步验证。
+
+注册和使用方法见 <https://secrex.scaletag.top/help>。
 
 ## 更多
 
 - [发送文件](docs/CLI_GUIDE.zh-CN.md#发送文件) · [撤回密信](docs/CLI_GUIDE.zh-CN.md#撤回密信) · [在 CI 里使用](docs/CI.zh-CN.md) · [全部选项](docs/CLI_GUIDE.zh-CN.md)
 - [常见问题](docs/TROUBLESHOOTING.zh-CN.md) · [安全与隐私](docs/SECURITY_MODEL.zh-CN.md)
-- [自己部署开源 Server](docs/SELF_HOSTING.zh-CN.md) · [开发文档](docs/DEVELOPMENT.zh-CN.md) · [供脚本使用的 CLI 参考（英文）](cli/README.md)
+- [开发文档](docs/DEVELOPMENT.zh-CN.md) · [供脚本使用的 CLI 参考（英文）](cli/README.md)
 
 许可证：[MIT](LICENSE)，适用于本仓库的 CLI 和开源 Server。
