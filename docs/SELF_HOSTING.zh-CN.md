@@ -130,6 +130,8 @@ docker rm -f secrex
 - 旧版 CLI 打不开新版 CLI 发的带附件的密信。服务器会返回 `426`，密信仍是未打开的状态。
 - 更新之前已经存在服务器上的密信仍然可以打开。
 
+**用公钥发送也需要两者都是新版。** 旧服务器会用 `400` 拒绝 `--to-key` 和 `--to-github`，不会保存任何内容。旧版 CLI 打不开这种密信：它会询问密码，但输入什么都不对，密信仍是未打开的状态。
+
 ## 其他设置
 
 把需要的设置加到 `.env`，然后删除容器并重新启动：
@@ -137,7 +139,7 @@ docker rm -f secrex
 | 设置 | 默认值 | 含义 |
 | --- | --- | --- |
 | `MAX_RECORDS` | `2000` | 同时最多保存多少条 |
-| `MAX_TOTAL_BYTES` | `268435456` | 数据库里加密文字的总容量，单位为字节（256 MiB） |
+| `MAX_TOTAL_BYTES` | `268435456` | 数据库里加密文字，以及用公钥加密的密钥的总容量，单位为字节（256 MiB） |
 | `MAX_ATTACHMENT_TOTAL_BYTES` | `536870912` | 加密附件文件的总容量，单位为字节（512 MiB）。请确保磁盘有这么多空间 |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | 整个服务器每分钟最多创建多少条 |
 
@@ -152,6 +154,7 @@ docker rm -f secrex
 | `403` 或 `Invalid request origin.` | `PUBLIC_ORIGIN` 与 `--host` 使用的域名不一致。 |
 | 发送附件时出现 `413` | 把反向代理的请求大小上限调到 10 MB，并更新服务器和 CLI。 |
 | 发送附件时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
+| 用 `--to-key` 或 `--to-github` 发送时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
 | `410` 或 `The attachment is no longer available.` | `attachments` 里缺少对应的文件，例如只恢复了数据库。请发件人重新发送。 |
 | `503` 或 `Secrex is currently at capacity.` | 达到了容量上限，或磁盘已满。请腾出空间，或调高[其他设置](#其他设置)里的上限。 |
 | CLI 提示与默认服务器不一致（`share URL host does not match default host`），或者提示本该存在的密信不可用 | 加上 `--host secrex.example.com`。 |

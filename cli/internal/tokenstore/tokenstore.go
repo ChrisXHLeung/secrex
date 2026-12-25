@@ -29,10 +29,10 @@ type record struct {
 	Token  string `json:"token"`
 }
 
-// Dir returns the token directory, <user config dir>/secrex/tokens. If the environment does not
-// identify the user config dir (for example HOME is unset under cron), it falls back to the
-// account's home directory so that a saved token is still found.
-func Dir() (string, error) {
+// ConfigDir returns the directory for everything that Secrex keeps, <user config dir>/secrex. If the
+// environment does not identify the user config dir (for example HOME is unset under cron), it falls back to
+// the account's home directory so that a saved file is still found.
+func ConfigDir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil || !filepath.IsAbs(base) {
 		home, homeErr := os.UserHomeDir()
@@ -52,7 +52,16 @@ func Dir() (string, error) {
 			base = filepath.Join(home, ".config")
 		}
 	}
-	return filepath.Join(base, "secrex", "tokens"), nil
+	return filepath.Join(base, "secrex"), nil
+}
+
+// Dir returns the token directory, <user config dir>/secrex/tokens.
+func Dir() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "tokens"), nil
 }
 
 // fileName hashes the origin so that long hosts and Windows device names (con.example.com) are safe.

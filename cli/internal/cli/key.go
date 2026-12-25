@@ -30,6 +30,7 @@ const nothingCreated = "; no secret was created"
 type secretEnv struct {
 	token        string
 	key          envValue
+	identity     envValue
 	oidcToken    string
 	oldPasswords bool
 }
@@ -45,6 +46,7 @@ func takeSecretEnv() secretEnv {
 	var env secretEnv
 	env.token = takeEnv(tokenEnv).value
 	env.key = takeEnv(keyEnv)
+	env.identity = takeEnv(identityEnv)
 	env.oidcToken = takeEnv(oidcRequestTokenEnv).value
 	env.oldPasswords = takeEnv(oldPasswordEnv).set
 	return env

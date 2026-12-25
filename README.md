@@ -79,6 +79,40 @@ Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 
 
 This works only once. The text is shown but not saved. A mistyped password does not use up the secret. A title and an attached file or folder are saved in a new folder named after the date and time, such as `secrex-20300101-091500`.
 
+## Send to a public key, without a password
+
+The recipient creates a key pair once:
+
+```sh
+secrex keygen
+```
+
+```text
+Private key: saved to /home/sam/.config/secrex/identity.txt (0600)
+Public key:
+age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
+```
+
+The real public key is one line of about 2,000 characters. The recipient gives it to the sender, for example in a file. The sender uses the key itself or the path of the file:
+
+```sh
+secrex send --to-key recipient.txt --host secrex.example.com
+```
+
+If the recipient has SSH keys on GitHub, their user name is enough, and they do not need `secrex keygen`:
+
+```sh
+secrex send --to-github octocat --host secrex.example.com
+```
+
+In both cases, the output has a `Public keys:` line instead of a password. The recipient needs only the ID and runs one command, which finds the private key by itself:
+
+```sh
+secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
+```
+
+The keys from `secrex keygen` are post-quantum hybrid keys (ML-KEM-768 with X25519). Which other keys work, and where Secrex looks for the private key: [Public keys](docs/CLI_GUIDE.md#public-keys)
+
 ## Run your own server
 
 You need a Linux x64 server with Docker and Git, a domain name that points to it, and open ports 80 and 443. Replace `secrex.example.com` with your domain name.
@@ -124,6 +158,8 @@ flowchart LR
 
 The CLI creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
 
+With `--to-key` or `--to-github`, a random key takes the place of the password. The CLI encrypts it for the recipient's public keys, and the server passes it on in this form. Only a matching private key can decrypt it.
+
 ## The closed-source service secrex.scaletag.top
 
 `secrex.scaletag.top` runs a different server, whose code is not in this repository. It handles encrypted content in the same way, and all commands above work with it without `--host`. The same CLI also supports its extra features, which the open-source server does not have:
@@ -139,7 +175,7 @@ How to register and use them: <https://secrex.scaletag.top/help>
 
 ## More
 
-- [Send files](docs/CLI_GUIDE.md#send-files) · [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret) · [Use in CI](docs/CI.md) · [All options](docs/CLI_GUIDE.md)
+- [Send files](docs/CLI_GUIDE.md#send-files) · [Public keys](docs/CLI_GUIDE.md#public-keys) · [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret) · [Use in CI](docs/CI.md) · [All options](docs/CLI_GUIDE.md)
 - [Common problems](docs/TROUBLESHOOTING.md) · [Security and privacy](docs/SECURITY_MODEL.md)
 - [Development](docs/DEVELOPMENT.md) · [CLI reference for scripts](cli/README.md)
 

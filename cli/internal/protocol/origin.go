@@ -178,7 +178,7 @@ func isValidAPIPath(path string) bool {
 	if !crypto.IsValidID(id) {
 		return false
 	}
-	return action == "claim" || action == "end" || action == "revoke" || action == "email"
+	return action == "claim" || action == "end" || action == "revoke" || action == "email" || action == "unlock"
 }
 
 // ValidateEndpointURL strictly validates a full Secrex API URL against the HTTPS/port-443/path rules.

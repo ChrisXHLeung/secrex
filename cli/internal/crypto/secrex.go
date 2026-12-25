@@ -42,6 +42,8 @@ const (
 	MaxAttachmentBytes = 5242880
 	// maxAttachmentCiphertextBytes is the limit of the servers.
 	maxAttachmentCiphertextBytes = 5500000
+	// MaxRecipientEnvelopeBytes limits the master secret encrypted for the recipient's keys.
+	MaxRecipientEnvelopeBytes = 32768
 
 	MaxTextBytes               = 12000
 	MaxTitleChars              = 120
@@ -106,7 +108,7 @@ type EncryptedPayload struct {
 }
 
 // SealedSecret holds the generated secret ID and wire payload. Password is the random extraction key, and
-// empty if the sender provided one.
+// empty if the sender provided one or used recipient keys.
 type SealedSecret struct {
 	ID       string
 	Password string
@@ -365,22 +367,33 @@ func aesGCMDecrypt(key, nonce, ciphertext, aad []byte) ([]byte, error) {
 	return plaintext, nil
 }
 
-func encryptPlaintextBytes(plaintext, archive, key []byte) (SealedSecret, error) {
+// deriveFunc returns the keys for the ID of a new secret, and the password if it is a new random one.
+type deriveFunc func(id string) (keys SecretKeys, password string, err error)
+
+// fromKey derives from the extraction key, or from a new random one if it is nil.
+func fromKey(key []byte) deriveFunc {
+	return func(id string) (SecretKeys, string, error) {
+		if key != nil {
+			keys, err := DeriveSecretKeys(id, key)
+			return keys, "", err
+		}
+		passwordBytes, err := randomBytes(PasswordBytes)
+		if err != nil {
+			return SecretKeys{}, "", err
+		}
+		defer Wipe(passwordBytes)
+		password := EncodeBase64URL(passwordBytes)
+		random := []byte(password)
+		defer Wipe(random)
+		keys, err := DeriveSecretKeys(id, random)
+		return keys, password, err
+	}
+}
+
+func encryptPlaintextBytes(plaintext, archive []byte, derive deriveFunc) (SealedSecret, error) {
 	id, err := generateID()
 	if err != nil {
 		return SealedSecret{}, err
-	}
-
-	password := ""
-	if key == nil {
-		passwordBytes, err := randomBytes(PasswordBytes)
-		if err != nil {
-			return SealedSecret{}, err
-		}
-		defer Wipe(passwordBytes)
-		password = EncodeBase64URL(passwordBytes)
-		key = []byte(password)
-		defer Wipe(key)
 	}
 
 	dekBytes, err := randomBytes(DEKBytes)
@@ -401,7 +414,7 @@ func encryptPlaintextBytes(plaintext, archive, key []byte) (SealedSecret, error)
 	}
 	defer Wipe(wrapNonceBytes)
 
-	keys, err := DeriveSecretKeys(id, key)
+	keys, password, err := derive(id)
 	if err != nil {
 		return SealedSecret{}, err
 	}
@@ -703,6 +716,18 @@ func NormalizeTitle(title string) (string, error) {
 // EncryptSecretBundle encrypts a secret with key, or with a new random key if it is nil. A secret without an
 // attachment is a v2 bundle, which older versions can receive, and one with an attachment is a v3 bundle.
 func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
+	return encryptBundle(input, fromKey(key))
+}
+
+// EncryptSecretBundleWithMaster is EncryptSecretBundle with a master secret instead of an extraction key.
+func EncryptSecretBundleWithMaster(input BundleInput, master []byte) (SealedSecret, error) {
+	return encryptBundle(input, func(string) (SecretKeys, string, error) {
+		keys, err := DeriveMasterKeys(master)
+		return keys, "", err
+	})
+}
+
+func encryptBundle(input BundleInput, derive deriveFunc) (SealedSecret, error) {
 	normalizedTitle, err := NormalizeTitle(input.Title)
 	if err != nil {
 		return SealedSecret{}, err
@@ -719,7 +744,7 @@ func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
 		}
 		header := encodeBundleV3(normalizedTitle, input.Text, input.Archive)
 		defer Wipe(header)
-		return encryptPlaintextBytes(header, input.Archive, key)
+		return encryptPlaintextBytes(header, input.Archive, derive)
 	}
 
 	if trimJS(input.Text) == "" {
@@ -758,7 +783,7 @@ func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
 	copy(plaintextBytes[0:], bundleMagicHeaderV2[:])
 	copy(plaintextBytes[len(bundleMagicHeaderV2):], compressedBytes)
 
-	return encryptPlaintextBytes(plaintextBytes, nil, key)
+	return encryptPlaintextBytes(plaintextBytes, nil, derive)
 }
 
 func encodeBundleV3(title, text string, archive []byte) []byte {

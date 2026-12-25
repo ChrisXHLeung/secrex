@@ -220,6 +220,22 @@ func WritePrivateFile(path string, data []byte) error {
 	return writeNewPrivateFile(absPath, data)
 }
 
+// CreatePrivateFile is WritePrivateFile that first creates a missing parent directory, with 0700 permissions.
+// It returns the absolute path of the file.
+func CreatePrivateFile(path string, data []byte) (string, error) {
+	if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
+		return "", fmt.Errorf("%w: invalid output file path", ErrPathEscape)
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("%w: cannot resolve output path", ErrPathEscape)
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), privateDirMode); err != nil {
+		return "", fmt.Errorf("cannot create the folder of the output file: %w", err)
+	}
+	return absPath, WritePrivateFile(absPath, data)
+}
+
 // ReadLimitedInput reads at most maxBytes from path (or stdin when path == "-").
 func ReadLimitedInput(path string, stdin io.Reader, maxBytes int64) ([]byte, error) {
 	if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {

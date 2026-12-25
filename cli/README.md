@@ -1,6 +1,6 @@
 # `Secrex_cli` (`cli/`)
 
-Standalone Go 1.22+ CLI client for the `secrex-v1` protocol. It is open source and works with two servers:
+Standalone Go 1.25+ CLI client for the `secrex-v1` protocol. It is open source and works with two servers:
 
 - **Open-source server** (`Secrex_server` in [`server/`](../server/)), which you [run yourself](../docs/SELF_HOSTING.md). It only relays encrypted content: no accounts, API tokens, email, or website.
 - **Closed-source server** at `secrex.scaletag.top`. It relays content in the same way and adds accounts, API tokens, preset keys, GitHub Actions OIDC, a website, and email sending. The CLI is fully compatible with it. Only `token` and the `send` options `--email-to`, `--key-file`, and `--oidc-rule` need this server.
@@ -24,7 +24,7 @@ The installed command is `secrex`; the examples below use `./secrex` for a local
 
 ## Requirements & Build
 
-- **Go 1.22+**. Apart from the standard library, the CLI uses only `golang.org/x/crypto` and the `golang.org/x/sys` it needs. `go build` downloads both and checks them against `go.sum`
+- **Go 1.25+**. Apart from the standard library, the CLI uses only `golang.org/x/crypto`, `filippo.io/age`, and the modules they need (`filippo.io/edwards25519`, `filippo.io/hpke`, and `golang.org/x/sys`). `go build` downloads them and checks them against `go.sum`
 - **`curl`** on `PATH` at runtime (invoked directly without a shell for HTTPS transport)
 
 ```sh
@@ -34,7 +34,7 @@ go build -o secrex ./cmd/secrex
 
 ## Subcommands
 
-To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag or argument accepts titles, extraction keys, session tokens, API tokens, revoke codes, or `#fragment` values. Type them when asked, or pass them via `0600` files or stdin (`-`). The one exception is the text of a secret: `send --message` accepts it, mainly for CI, although it then stays in the shell history and other processes on the computer may see it. The examples with files are for scripts; when you work in a terminal, the short forms are easier.
+To avoid leaking secrets in shell history or process lists (`ps`), no CLI flag or argument accepts titles, extraction keys, private keys, session tokens, API tokens, revoke codes, or `#fragment` values. Type them when asked, or pass them via `0600` files or stdin (`-`). The one exception is the text of a secret: `send --message` accepts it, mainly for CI, although it then stays in the shell history and other processes on the computer may see it. The examples with files are for scripts; when you work in a terminal, the short forms are easier.
 
 ### 1. `send` — Encrypt locally and create a one-time secret
 
@@ -101,6 +101,24 @@ The summary on stdout ends with a `Secret ID:` line; with `--json`, the same val
 
 Without a key, `send` creates a random password of 256 bits. It is shown once, in the `Password:` line or the `password` field, or saved with `--password-out`.
 
+#### Send to public keys (`--to-key`, `--to-github`)
+
+```sh
+./secrex send --message-file ./example-note.txt --to-key ./example-public-keys.txt
+./secrex send --message-file ./example-note.txt --to-github octocat --json
+```
+
+- **`--to-key <key|path>`**: a value that starts with `age1`, or with an SSH key type and a space, is a public key. Anything else is the path of a file (max 262,144 bytes) with one public key per line; empty lines and lines that start with `#` are ignored. Write `./` in front of a file name that starts like a key. `-` is refused.
+- **`--to-github <user name>`**: gets `https://github.com/<user name>.keys` without following redirects, within 30 seconds and up to 262,144 bytes. The user name has 1 to 39 letters, digits, hyphens, and underscores, and does not start with a hyphen.
+- Both can be given more than once and together. The same key counts once.
+- **Supported keys**: `age1pq1...` (ML-KEM-768 with X25519), `age1...` (X25519), `ssh-ed25519`, and `ssh-rsa` with at least 2,048 bits. From GitHub, only the SSH types are used, and everything else is left out. In a file, SSH keys of other types are left out, and any other line is an error with its number. The number of keys left out is shown on stderr. A source without a supported key exits with `2`.
+- **Not mixed**: `age1pq1...` cannot be used together with any other type, not even with one that would be left out. Exits with `2`.
+- **No password**: together with `--key-file`, `SECREX_KEY`, or `--password-out`, the command exits with `2`.
+- All keys are read and checked, and the envelope is created, before the content is read. More than 32,768 bytes exit with `2`.
+- **Exit codes**: `6` if a file cannot be read, `3` if GitHub cannot be reached or redirects, `4` for any other answer of GitHub than `200`.
+- **Output**: the summary has `Public keys: 2 (ssh-ed25519: 1, ssh-rsa: 1)` instead of the `Password:` line. `--json` has `publicKeys` instead of `password`: an object with the number of keys of each type, with the names `age1pq1`, `age1`, `ssh-ed25519`, and `ssh-rsa`.
+- An older server answers `400`, and nothing is created.
+
 #### GitHub Actions OIDC (`--oidc-rule`, `SECREX_OIDC_RULE`)
 
 - Closed-source server only. The value is the ID of a rule from the website (`sxg_` and hexadecimal digits), which is not a secret. The flag comes before the variable. A variable that is set but empty is an error.
@@ -123,6 +141,13 @@ One argument says what to open: a valid ID (22 characters of canonical base64url
 The argument can be before or after the flags, and nothing after `--` is read as a flag. An ID can start with `-`, although this CLI does not create such IDs. The exception is an argument that starts with `-` and has only lowercase letters and hyphens: it is read as a flag unless it comes after `--`. More than one argument, or an argument together with `--url-file`, exits with `2`. All of this is checked before any network request.
 
 - **Output**: with an argument and no output flag, the text goes to stdout as with `--stdout`.
+- **Private key**: without `--key-file`, `SECREX_KEY`, and a password in the link, the CLI first asks `GET /api/secrex/<id>/unlock` whether the secret was sent to a public key. This does not open the secret.
+  - If so, it uses the private key from `--identity <path|->`, then `SECREX_IDENTITY` (the key itself, not a path; removed from the environment), and otherwise `secrex/identity.txt` in the user configuration directory, `~/.ssh/id_ed25519`, and `~/.ssh/id_rsa`. A file has age private keys, one per line, or one SSH private key, and at most 65,536 bytes.
+  - A passphrase is asked for only if the SSH key matches, with 3 tries, and only in a terminal; otherwise the exit code is `2`. A key in the old PEM format with a passphrase also needs its `.pub` file next to it.
+  - No matching key, a wrong passphrase, or a damaged envelope exits with `5`. The secret is not claimed.
+  - If the server answers `404`, the CLI goes on with the extraction key. With `--identity` or `SECREX_IDENTITY`, it exits with `4` instead. Any other answer or a network error ends the command.
+  - `--identity` and `SECREX_IDENTITY` together with an extraction key exit with `2`. `--identity -` reads from a pipe, not from a terminal.
+  - A file from `--session-out` also has `recipientEnvelope`, because the server deletes it when the session starts. Receiving again with `--session-file` needs the private key.
 - **Extraction key**: the random password or preset key from the sender. It comes from `--key-file <path|->` (or its other name `--password-file`), then `SECREX_KEY`, then a hidden prompt. One LF or CRLF at the end of a file is removed, and otherwise the key is used exactly as it is. The rules for preset keys are not checked. A typed key can be corrected, for 3 tries in total, but only if the server clearly answers that the secret is unavailable or the key is incorrect; timeouts, network errors, and other server errors end the command. A key from a file, a pipe, or `SECREX_KEY` is tried once. If stdin is not a terminal, the command exits with `2` instead of waiting.
 
 For scripts, `--url-file` can be used instead of the argument. Then at least one output flag (`--out`, `--stdout`, `--title-out`, `--attachments-dir`, or `--session-out`) is required. Without one, the command exits with `2` before claiming the secret.
@@ -168,7 +193,22 @@ For scripts, `--url-file` can be used instead of the argument. Then at least one
 ./secrex revoke --revoke-file ./example-revoke-code.txt
 ```
 
-### 5. `token` — Manage the optional API token
+### 5. `keygen` — Create a key pair
+
+```sh
+./secrex keygen > ./example-public.txt            # private key in the default file
+./secrex keygen --out ./example-identity.txt      # or in this file
+./secrex keygen --stdout                          # or on stdout
+```
+
+- Creates a post-quantum hybrid key pair (ML-KEM-768 with X25519) in the age format: `age1pq1...` and `AGE-SECRET-KEY-PQ-1...`.
+- **Default file**: `secrex/identity.txt` in the user configuration directory (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows). `receive` looks for it there.
+- The file is created new with `0600`, and a missing folder with `0700`. An existing file or symlink exits with `6` and is not changed. On Windows, access is controlled by the permissions of the folder.
+- **With a file**: stdout has only the public key and a line break. stderr has `Private key: saved to <path> (0600)` and `Public key:`.
+- **With `--stdout`**: stdout has what the file would have: `# created: <time>`, `# public key: <public key>`, and the private key, one per line. stderr has `Public key: <public key>`.
+- `--out` and `--stdout` together exit with `2`.
+
+### 6. `token` — Manage the optional API token
 
 API tokens are a feature of the closed-source server (`secrex.scaletag.top`). The open-source server has no accounts and ignores tokens.
 
@@ -188,7 +228,7 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 - **Storage**: `secrex/tokens/` in the user configuration directory (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows), directory `0700`, files `0600`, written atomically, symlinks rejected. On Windows, access is controlled by the permissions of your user profile.
 - **`status` and `delete` are local**: neither contacts the server, and `delete` does not revoke the token there.
 
-### 6. `help`
+### 7. `help`
 
 ```sh
 ./secrex --help
@@ -204,28 +244,99 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 | `2` | `ExitUsage` | Invalid arguments, flags, input format, URL/origin/host validation error, or payload limit error. |
 | `3` | `ExitNetwork` | Network, `curl` execution, DNS, TLS/certificate verification, timeout, redirect, or transport error. |
 | `4` | `ExitServer` | Server business/state error (`401` API token rejected, `403` key is not a preset key of the account, `404`, `409`, `429`, `503`, etc.). |
-| `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, or bundle integrity error. |
+| `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, bundle integrity error, no matching private key, or wrong passphrase. |
 | `6` | `ExitFile` | Local file I/O error, unreadable or corrupted API token file, permission error, existing output file, symlink rejection, or received content that could not be saved completely. |
 | `7` | `ExitEmail` | The secret was created, but its email was not sent or could not be confirmed, or a later local step failed (`--email-to` only). The output still contains the details. |
 
 ## Security & Protocol Guarantees
 
 - **Key derivation**: `master = Argon2id(extraction key, salt, m = 64 MiB, t = 3, p = 4, 32 B)` (version `0x13`), where `salt` is the first 16 bytes of `SHA-256("secrex-master-v2:" + ID)` and the ID is used as text. Then `claim = HMAC-SHA-256(master, "secrex-v2-claim")` and `wrapKey = HMAC-SHA-256(master, "secrex-v2-wrap")`. The extraction key is used as its UTF-8 bytes; a random password is the 43-character base64url text of 32 random bytes. The same key gives unrelated values for every ID. Secrets sent by versions with the older HKDF derivation cannot be opened.
+- **Recipient keys**: `master` is 32 random bytes instead of the Argon2id output; `claim` and `wrapKey` are derived from it in the same way. The `recipientEnvelope` is the unpadded base64url of a binary age v1 file (not armored) with one stanza for each public key (`mlkem768x25519`, `X25519`, `ssh-ed25519`, or `ssh-rsa`), whose content is exactly these 32 bytes. It has up to 32,768 bytes before encoding.
 - **Encryption (`secrex-v1` wire format)**: AES-256-GCM (`12 B` random nonces, `16 B` tag, length-prefixed big-endian AAD), v2 bundle framing with gzip for text (with v1 and legacy UTF-8 decryption compatibility), v3 for a secret with an attachment (see below), and independent sender revocation (`X-Secrex-Revoke-Verifier`).
 - **Attachments**: the tar.gz is encrypted separately from the body with AES-256-GCM, a random nonce, the key `HMAC-SHA-256(DEK, "secrex-v3-attachment")`, and an AAD with the purpose `attachment`. The body is then a v3 bundle, not compressed, with big-endian lengths: `00 53 58 46 03 00 ff fe`, title length (2 B), text length (4 B), tar.gz length (4 B), SHA-256 of the tar.gz (32 B), title, and text. An attachment that is missing or does not match this is an error, and the secret is not destroyed.
 - **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir =https`, `--max-redirs 0` (no `-L`, plus explicit `3xx` rejection), `--tlsv1.2`, `--data-binary @-` (body via stdin), timeouts (120 seconds in total), and a response cap of 9,437,184 bytes. When an API token is used, it and the check value of a preset key are passed to `curl` through stdin (`-K -`), never through arguments or environment variables, and the request body (encrypted content, or the recipient address for `--email-to`) is read from a `0600` temporary file that is removed afterwards.
+- **Public keys from GitHub**: `curl` is used with the same settings. The address is `https://github.com/`, the checked user name, and `.keys`; no environment variable or option changes it. The request has no credentials.
 - **GitHub Actions OIDC**: the request token goes to `curl` through stdin (`-K -`), and the identity token in the request body, also through stdin. The request to GitHub refuses redirects as well.
 - **Preset key check**: the CLI gets the salt of the account from `GET /api/secrex/preset-keys/salt` and sends the header `X-Secrex-Key-Check` when it creates the secret. The value is the unpadded base64url of PBKDF2-HMAC-SHA-256 (key, salt `secrex-preset-key-v1:<salt as received>`, 600,000 iterations, 32 B). It is kept as confidential as the token.
 - **Zero write on failure**: Full AEAD authentication, bounded decompression, and bundle validation finish in memory before any plaintext is written to stdout or disk. An archive may hold only regular files and folders with safe names, below one top name. Every file is created new inside the chosen directory without following symlinks.
 
 ## Third-party licenses
 
-The `secrex` program contains code from these two modules:
+The `secrex` program contains code from these modules:
 
-- `golang.org/x/crypto` v0.33.0
-- `golang.org/x/sys` v0.30.0
+- `filippo.io/age` v1.4.0
+- `filippo.io/edwards25519` v1.2.0
+- `filippo.io/hpke` v0.4.0
+- `golang.org/x/crypto` v0.55.0
+- `golang.org/x/sys` v0.47.0
 
-Both have the same license (BSD-3-Clause):
+The license of `filippo.io/age` (BSD-3-Clause):
+
+```text
+Copyright 2019 The age Authors
+Copyright 2019 Google LLC
+Copyright 2022 Filippo Valsorda
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of the age project nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+The license of `filippo.io/edwards25519` (BSD-3-Clause):
+
+```text
+Copyright (c) 2009 The Go Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+The other three have the same license (BSD-3-Clause):
 
 ```text
 Copyright 2009 The Go Authors.

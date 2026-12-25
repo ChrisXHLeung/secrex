@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -87,6 +88,15 @@ func saveSendOutputs(res client.SendResult, urlOut, passwordOut, revokeOut strin
 	return saved, nil
 }
 
+// keyKind says how a new secret is encrypted, and so what the recipient needs besides its ID.
+type keyKind int
+
+const (
+	randomPassword keyKind = iota
+	presetKey
+	publicKeys // the recipient's private key opens it
+)
+
 // emailOutcome is the result of the email step for a secret that was already created.
 type emailOutcome struct {
 	status client.EmailStatus
@@ -95,9 +105,9 @@ type emailOutcome struct {
 
 // emailShare asks the server to email the ID of the secret. The email never contains the key. If an output
 // file could not be saved (saveErr), nothing is emailed.
-func (a *App) emailShare(ctx context.Context, res client.SendResult, to string, token sendToken, saveErr error) emailOutcome {
+func (a *App) emailShare(ctx context.Context, res client.SendResult, to string, token sendToken, key keyKind, saveErr error) emailOutcome {
 	if saveErr != nil {
-		return emailOutcome{status: client.EmailFailed, err: emailError(client.EmailFailed, saveErr)}
+		return emailOutcome{status: client.EmailFailed, err: emailError(client.EmailFailed, key, saveErr)}
 	}
 	status, err := a.client().Email(ctx, client.EmailInput{
 		Origin:    res.Origin,
@@ -107,13 +117,17 @@ func (a *App) emailShare(ctx context.Context, res client.SendResult, to string, 
 		TokenName: token.name,
 	})
 	if status != client.EmailSent {
-		return emailOutcome{status: status, err: emailError(status, err)}
+		return emailOutcome{status: status, err: emailError(status, key, err)}
 	}
 	return emailOutcome{status: status}
 }
 
-func emailError(status client.EmailStatus, cause error) error {
-	msg := fmt.Sprintf("the secret was created, but the email was not sent: %v; give the ID and the key to the recipient yourself in two different ways", cause)
+func emailError(status client.EmailStatus, key keyKind, cause error) error {
+	handover := "give the ID and the key to the recipient yourself in two different ways"
+	if key == publicKeys {
+		handover = "give the ID to the recipient yourself"
+	}
+	msg := fmt.Sprintf("the secret was created, but the email was not sent: %v; %s", cause, handover)
 	if status == client.EmailUnconfirmed {
 		msg = fmt.Sprintf("the secret was created, but it could not be confirmed whether the email was sent: %v; it may already have been sent, so check with the recipient before sending it again", cause)
 	}
@@ -121,14 +135,18 @@ func emailError(status client.EmailStatus, cause error) error {
 }
 
 // lostOutputError reports that the JSON output with the only copy of the secret's values could not be
-// written. It names none of the values. If the sender still has the key (keyKnown), the recipient of an
-// email can open the secret, so sending it again is not always necessary.
-func lostOutputError(outcome emailOutcome, keyKnown bool, writeErr error) error {
+// written. It names none of the values. If the password is not lost (passwordSaved, or another kind of key),
+// the recipient of an email can open the secret, so sending it again is not always necessary.
+func lostOutputError(outcome emailOutcome, key keyKind, passwordSaved bool, writeErr error) error {
+	keyKnown := passwordSaved || key != randomPassword
 	lost := "link, password, and revoke code"
 	reading := "the secret cannot be opened without the lost password; send the secret again"
 	if keyKnown {
 		lost = "link and revoke code"
 		reading = "the recipient can open the secret with the key that you still have"
+	}
+	if key == publicKeys {
+		reading = "the recipient can open the secret with their private key"
 	}
 	email := "the email was sent, and " + reading
 	switch outcome.status {
@@ -148,7 +166,7 @@ func lostOutputError(outcome emailOutcome, keyKnown bool, writeErr error) error 
 	}
 }
 
-func (a *App) printEmailOutcome(to string, outcome emailOutcome, keyProvided bool) {
+func (a *App) printEmailOutcome(to string, outcome emailOutcome, key keyKind) {
 	switch outcome.status {
 	case client.EmailSent:
 		fmt.Fprintf(a.stdout(), "Email:       sent to %s\n", to)
@@ -158,7 +176,10 @@ func (a *App) printEmailOutcome(to string, outcome emailOutcome, keyProvided boo
 		fmt.Fprintf(a.stdout(), "Email:       not sent\n")
 		return
 	}
-	if keyProvided {
+	switch key {
+	case publicKeys:
+		return
+	case presetKey:
 		fmt.Fprintf(a.stdout(), "If the recipient does not have the key yet, pass it on by phone or chat. Do not send it by email.\n")
 		return
 	}
@@ -167,11 +188,15 @@ func (a *App) printEmailOutcome(to string, outcome emailOutcome, keyProvided boo
 
 // printHandover tells a user at a terminal what to give to the recipient and what the recipient runs.
 // It is not shown to scripts, and it repeats only values that are already on the screen.
-func (a *App) printHandover(res client.SendResult, saved savedOutputs, passwordOut string, status client.EmailStatus) {
+func (a *App) printHandover(res client.SendResult, saved savedOutputs, passwordOut string, status client.EmailStatus, key keyKind) {
 	if !a.interactiveOutput() {
 		return
 	}
 	w := a.stderr()
+	if key == publicKeys {
+		printPublicKeyHandover(w, res, status)
+		return
+	}
 	keyName, password := "password", res.Password
 	switch {
 	case password == "":
@@ -196,6 +221,25 @@ func (a *App) printHandover(res client.SendResult, saved savedOutputs, passwordO
 		fmt.Fprintf(w, "  ID:       %s\n", res.ID)
 		fmt.Fprintf(w, "  %-9s %s\n\n", strings.ToUpper(keyName[:1])+keyName[1:]+":", password)
 		fmt.Fprintf(w, "The recipient installs or updates Secrex, runs this command, and enters the %s when asked:\n", keyName)
+	}
+	fmt.Fprintf(w, "\n  secrex receive %s%s\n\n", res.ID, hostArg(res.Origin))
+	if res.Revocable {
+		fmt.Fprintf(w, "Keep the revoke code for yourself. It cancels the secret as long as nobody has opened it.\n")
+	}
+}
+
+// printPublicKeyHandover is printHandover for a secret that the recipient's private key opens.
+func printPublicKeyHandover(w io.Writer, res client.SendResult, status client.EmailStatus) {
+	fmt.Fprintf(w, "\n")
+	switch status {
+	case client.EmailSent, client.EmailUnconfirmed:
+		fmt.Fprintf(w, "The recipient installs or updates Secrex and runs this command on the computer with the private key:\n")
+	default:
+		if status == client.EmailFailed {
+			fmt.Fprintf(w, "The recipient did not get an email. ")
+		}
+		fmt.Fprintf(w, "Give the recipient the ID:\n\n  ID: %s\n\n", res.ID)
+		fmt.Fprintf(w, "The recipient installs or updates Secrex and runs this command on the computer with the private key:\n")
 	}
 	fmt.Fprintf(w, "\n  secrex receive %s%s\n\n", res.ID, hostArg(res.Origin))
 	if res.Revocable {

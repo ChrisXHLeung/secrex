@@ -79,6 +79,40 @@ Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 
 
 密信（你发送的内容）只能打开一次。文字只显示，不会保存。密码输错不会用掉密信。标题和附带的文件或文件夹会存进新建的文件夹，名字是当时的日期和时间，例如 `secrex-20300101-091500`。
 
+## 用公钥发送，不需要密码
+
+收件人先生成一次密钥对：
+
+```sh
+secrex keygen
+```
+
+```text
+Private key: saved to /home/sam/.config/secrex/identity.txt (0600)
+Public key:
+age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
+```
+
+真正的公钥是一行文字，大约 2,000 个字符。收件人把它交给发件人，例如放在文件里。发件人写公钥本身或文件的路径都行：
+
+```sh
+secrex send --to-key recipient.txt --host secrex.example.com
+```
+
+如果收件人在 GitHub 上有 SSH 公钥，知道对方的用户名就够了，收件人也不用运行 `secrex keygen`：
+
+```sh
+secrex send --to-github octocat --host secrex.example.com
+```
+
+这两种情况下，输出里没有密码，而是有一行 `Public keys:`。收件人只需要 ID，运行一条命令，Secrex 会自动找到私钥：
+
+```sh
+secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
+```
+
+`secrex keygen` 生成的是后量子混合密钥（ML-KEM-768 加 X25519）。还支持哪些密钥，以及 Secrex 在哪里找私钥，见[公钥](docs/CLI_GUIDE.zh-CN.md#公钥)。
+
 ## 部署自己的 Server
 
 需要一台装有 Docker 和 Git 的 Linux x64 服务器、一个指向它的域名，并开放 80 和 443 端口。请把 `secrex.example.com` 换成你的域名。
@@ -124,6 +158,8 @@ flowchart LR
 
 CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后的内容，从来收不到密码。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
 
+使用 `--to-key` 或 `--to-github` 时，用一个随机密钥代替密码。CLI 用收件人的公钥加密这个密钥，Server 转交的是加密后的密钥，只有对应的私钥能解开。
+
 ## 闭源服务 secrex.scaletag.top
 
 `secrex.scaletag.top` 运行的是另一套 Server，代码不在本仓库。它用同样的方式处理加密内容，上面的命令去掉 `--host` 就能用于它。同一个 CLI 也支持它的额外功能，这些功能开源 Server 都没有：
@@ -139,7 +175,7 @@ CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后
 
 ## 更多
 
-- [发送文件](docs/CLI_GUIDE.zh-CN.md#发送文件) · [撤回密信](docs/CLI_GUIDE.zh-CN.md#撤回密信) · [在 CI 里使用](docs/CI.zh-CN.md) · [全部选项](docs/CLI_GUIDE.zh-CN.md)
+- [发送文件](docs/CLI_GUIDE.zh-CN.md#发送文件) · [公钥](docs/CLI_GUIDE.zh-CN.md#公钥) · [撤回密信](docs/CLI_GUIDE.zh-CN.md#撤回密信) · [在 CI 里使用](docs/CI.zh-CN.md) · [全部选项](docs/CLI_GUIDE.zh-CN.md)
 - [常见问题](docs/TROUBLESHOOTING.zh-CN.md) · [安全与隐私](docs/SECURITY_MODEL.zh-CN.md)
 - [开发文档](docs/DEVELOPMENT.zh-CN.md) · [供脚本使用的 CLI 参考（英文）](cli/README.md)
 

@@ -40,6 +40,9 @@ type CreateRequest struct {
 	Attachment       string `json:"attachment,omitempty"`
 	AttachmentNonce  string `json:"attachmentNonce,omitempty"`
 	ExpiresInMinutes int    `json:"expiresInMinutes,omitempty"`
+	// RecipientEnvelope is the master secret encrypted for the recipient's public keys. A secret with a
+	// password has none.
+	RecipientEnvelope string `json:"recipientEnvelope,omitempty"`
 }
 
 // CreateResponse is the JSON response body for HTTP 201 from POST /api/secrex/.
@@ -47,6 +50,11 @@ type CreateResponse struct {
 	ID        string `json:"id"`
 	Revocable bool   `json:"revocable"`
 	ExpiresAt int64  `json:"expiresAt"`
+}
+
+// UnlockResponse is the JSON response body for HTTP 200 from GET /api/secrex/<id>/unlock.
+type UnlockResponse struct {
+	RecipientEnvelope string `json:"recipientEnvelope"`
 }
 
 // ClaimRequest is the JSON request body for POST /api/secrex/<id>/claim.
@@ -110,6 +118,9 @@ type SessionRecord struct {
 	ID        string `json:"id"`
 	Session   string `json:"session"`
 	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	// RecipientEnvelope is set for a secret that a private key opens. The server deletes its copy when the
+	// session starts.
+	RecipientEnvelope string `json:"recipientEnvelope,omitempty"`
 }
 
 // RevokeRecord is the local 0600 JSON file format written by --revoke-out and read by --revoke-file.
@@ -213,6 +224,11 @@ func ParseSessionInput(raw []byte) (rec SessionRecord, fromJSON bool, err error)
 		}
 		if !crypto.IsValidID(rec.ID) || !crypto.IsValidToken32(rec.Session) {
 			return SessionRecord{}, true, fmt.Errorf("%w: invalid id or session token", ErrInvalidSessionRecord)
+		}
+		if rec.RecipientEnvelope != "" {
+			if _, err := crypto.DecodeBase64URLRange(rec.RecipientEnvelope, 1, crypto.MaxRecipientEnvelopeBytes); err != nil {
+				return SessionRecord{}, true, fmt.Errorf("%w: invalid recipient envelope", ErrInvalidSessionRecord)
+			}
 		}
 		rec.Origin = canonicalOrigin
 		return rec, true, nil

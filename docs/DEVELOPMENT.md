@@ -21,18 +21,19 @@ secrex/
 │       ├── database.js           # SQLCipher database opener backed by DB_ENCRYPTION_KEY
 │       ├── encryption.js         # DB_ENCRYPTION_KEY format validation
 │       └── errors.js             # AppError structured HTTP error type
-├── cli/                          # Secrex_cli (Go 1.22+, curl HTTPS transport)
+├── cli/                          # Secrex_cli (Go 1.25+, curl HTTPS transport)
 │   ├── go.mod
 │   ├── go.sum                    # Checksums of the dependencies
 │   ├── README.md
 │   ├── cmd/secrex/main.go
 │   └── internal/
 │       ├── archive/              # Packs and safely unpacks the tar.gz of an attachment
-│       ├── cli/                  # Subcommands (send, receive, end, revoke, token, help) & exit codes
+│       ├── cli/                  # Subcommands (send, receive, end, revoke, keygen, token, help) & exit codes
 │       ├── client/               # Secrex v1 API client
 │       ├── crypto/               # Argon2id key derivation, AES-256-GCM, preset key checks, v2 and v3 bundle framing & wipe
 │       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses
 │       ├── protocol/             # HTTPS origin/host/endpoint/share-link validation & types
+│       ├── recipient/            # Public and private keys: encrypts the master secret in the age format
 │       ├── tokenstore/           # Per-host API token storage in the user config directory
 │       ├── transport/            # Hardened curl HTTPS transport (TLS >= 1.2, no redirects)
 │       └── ttyinput/             # Terminal input: hidden keys and typed text (Unix, Windows console, Git Bash)
@@ -46,12 +47,13 @@ secrex/
 ## Encryption and security boundary
 
 - **Encryption happens only in the client.** Encryption, key derivation, compression, and decryption run in `Secrex_cli` (`secrex-v1` wire protocol; keys come from the secret ID and the extraction key through Argon2id and HMAC-SHA-256, and content is encrypted with AES-256-GCM with length-prefixed AAD that binds protocol version, secret ID, and purpose).
-- **What the server never receives**: plaintext text, titles, or attached files, extraction keys, data encryption keys (DEKs), and URL `#fragment` values.
-- **What the server stores**: encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers. The encrypted attachment is a file with a random name (`0600`) in the `attachments` directory (`0700`). The database holds only its name, nonce, and size. The `secrex_history` table keeps each ID, creation time, state, and finish time after the payload is deleted.
+- **Recipient keys**: with `send --to-key` or `--to-github`, a random 32-byte master secret takes the place of the Argon2id output. The CLI encrypts it for the public keys as an [age](https://age-encryption.org/v1) file, the `recipientEnvelope`. Everything else is the same as with an extraction key.
+- **What the server never receives**: plaintext text, titles, or attached files, extraction keys, private keys, master secrets, data encryption keys (DEKs), and URL `#fragment` values.
+- **What the server stores**: encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers. The encrypted attachment is a file with a random name (`0600`) in the `attachments` directory (`0700`). The database holds only its name, nonce, and size. The table `secrex_recipient` has the recipient envelope of an unread secret. The first claim, end, revoke, and expiry delete it. The `secrex_history` table keeps each ID, creation time, state, and finish time after the payload is deleted.
 - **Database encryption at rest**: the SQLite database is encrypted with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY`, which is read only from the process environment. A missing or malformed key stops the server at startup, and the key is never logged.
 - **Attachment files**: a file is written and synced before the transaction that creates the secret, and deleted after the transaction that ends it (end, revoke, or expiry). Files without a record are removed once they are 10 minutes old. The files are not covered by `DB_ENCRYPTION_KEY`; the sender's encryption protects them.
 - **Atomic single read**: claiming uses SQLite `IMMEDIATE` write transactions, so concurrent attempts produce at most one winning session. Claims with any other session get `404`. The winning session can claim again until it expires.
-- **Logs**: startup, cleanup, and error logs never contain plaintext, passwords, share URLs, claim, session, or revoke credentials, encrypted payloads, or `DB_ENCRYPTION_KEY`.
+- **Logs**: startup, cleanup, and error logs never contain plaintext, passwords, share URLs, claim, session, or revoke credentials, encrypted payloads, recipient envelopes, or `DB_ENCRYPTION_KEY`.
 - **API only**: the server has no web pages, HTML, SPA fallback, or static assets. Its only plain-text endpoint is the CLI installer at `GET /cli/install.sh`. Unknown routes and errors return JSON.
 
 What this means for users is described in [Security and privacy](SECURITY_MODEL.md).
@@ -93,8 +95,9 @@ All `POST /api/*` requests require `Origin: <PUBLIC_ORIGIN>` and `Content-Type: 
 
 | Method and path | Request | Success | Notes |
 | --- | --- | --- | --- |
-| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, attachment?, attachmentNonce?, expiresInMinutes? }` and optional header `X-Secrex-Revoke-Verifier` (32 B) | `201 Created` `{ id, revocable?, expiresAt? }` | `id`: 16 B, `claim`: 32 B, `body`: 17 to 65,536 B, `attachment`: 17 to 5,500,000 B, nonces: 12 B, `wrapped`: 48 B. `attachment` and `attachmentNonce` must be given together. A larger `body` or `attachment` gets `413`. `expiresInMinutes` is `15`, `60`, `1440`, or `10080`. JSON body limit: 8,000,000 bytes. |
-| `POST /api/secrex/:id/claim` | JSON `{ claim, session }` (32 B each) and header `X-Secrex-Attachment: 1` if the client can receive attachments | `200 OK` `{ body, bodyNonce, wrapped, wrapNonce, attachment?, attachmentNonce?, expiresAt, remainingMs }` | The first valid claim binds the secret to `session` and deletes the revocation verifier. Other sessions get `404`. The same session can claim again until it expires. For a secret with an attachment, a valid claim without the header gets `426`, and one whose attachment file is missing gets `410`. Neither starts a session. |
+| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, attachment?, attachmentNonce?, recipientEnvelope?, expiresInMinutes? }` and optional header `X-Secrex-Revoke-Verifier` (32 B) | `201 Created` `{ id, revocable?, expiresAt? }` | `id`: 16 B, `claim`: 32 B, `body`: 17 to 65,536 B, `attachment`: 17 to 5,500,000 B, nonces: 12 B, `wrapped`: 48 B. `attachment` and `attachmentNonce` must be given together. A larger `body` or `attachment` gets `413`. `recipientEnvelope`: 1 to 32,768 B; anything else, or the header `X-Secrex-Key-Check` in the same request, gets `400`. `expiresInMinutes` is `15`, `60`, `1440`, or `10080`. JSON body limit: 8,000,000 bytes. |
+| `GET /api/secrex/:id/unlock` | — | `200 OK` `{ recipientEnvelope }` | Returns the recipient envelope of an unread secret and changes nothing. Every other ID gets the same `404` `{ error: "Secret not found." }`: unknown or malformed, claimed, ended, revoked, expired, or a secret without a recipient envelope. |
+| `POST /api/secrex/:id/claim` | JSON `{ claim, session }` (32 B each) and header `X-Secrex-Attachment: 1` if the client can receive attachments | `200 OK` `{ body, bodyNonce, wrapped, wrapNonce, attachment?, attachmentNonce?, expiresAt, remainingMs }` | The first valid claim binds the secret to `session` and deletes the revocation verifier and the recipient envelope. Other sessions get `404`. The same session can claim again until it expires. For a secret with an attachment, a valid claim without the header gets `426`, and one whose attachment file is missing gets `410`. Neither starts a session. |
 | `POST /api/secrex/:id/end` | JSON `{ session }` (32 B) | `204 No Content` | Deletes the payload (`PRAGMA secure_delete=ON`) and the attachment file immediately and marks the history entry `destroyed`. Also returns `204` if the secret is already finished. |
 | `POST /api/secrex/:id/revoke` | JSON `{ revoke }` (32 B) | `204 No Content` | Deletes a secret that has not been claimed, using the sender's revoke secret. Returns `404` once it is claimed or expired. |
 | `GET /healthz` | — | `200 OK` `{ status: "ok", version: "1.0.0" }` | Liveness probe. |
@@ -119,10 +122,11 @@ Other request bodies are limited to 24 KB. Errors are JSON, `{ "error": "..." }`
 
 ## CLI (`cli/`)
 
-`Secrex_cli` needs Go 1.22 or later to build and `curl` to run. Besides the Go standard library, it uses only `golang.org/x/crypto` (Argon2id and PBKDF2) and `golang.org/x/sys`, which that needs. The build downloads both modules and checks them against `go.sum`. The CLI calls `curl` directly over HTTPS on port `443`: TLS 1.2 or later, certificate verification on, redirects refused, `-q` as the first argument, and `CURL_HOME` removed. Request bodies go through stdin, or through a private temporary file when stdin carries an API token.
+`Secrex_cli` needs Go 1.25 or later to build and `curl` to run. Besides the Go standard library, it uses only `golang.org/x/crypto` (Argon2id, PBKDF2, and SSH keys), `filippo.io/age` (public and private keys), and the modules they need: `filippo.io/edwards25519`, `filippo.io/hpke`, and `golang.org/x/sys`. The build downloads the modules and checks them against `go.sum`. The CLI calls `curl` directly over HTTPS on port `443`: TLS 1.2 or later, certificate verification on, redirects refused, `-q` as the first argument, and `CURL_HOME` removed. Request bodies go through stdin, or through a private temporary file when stdin carries an API token.
 
 - **Default server**: `https://secrex.scaletag.top` (closed source). Use `--host <your-https-domain>` for a self-hosted server.
-- **Sensitive input**: messages, titles, extraction keys, share URLs, session tokens, and revoke codes are read from local files or stdin (`-`). In a terminal, `send` also asks for the text, and `receive` asks for the extraction key at a hidden prompt. API tokens come from a hidden prompt or stdin, and `send` also reads `SECREX_TOKEN` and removes it from the environment of child processes. The extraction key comes from `--key-file`, `SECREX_KEY` (removed in the same way), the hidden prompt (`receive`), or a random generator (`send`). `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is also removed. None of these are accepted as arguments, except that `send --message` accepts the text and `receive` accepts a secret ID or a share link without its `#fragment`.
+- **Sensitive input**: messages, titles, extraction keys, share URLs, session tokens, and revoke codes are read from local files or stdin (`-`). In a terminal, `send` also asks for the text, and `receive` asks for the extraction key at a hidden prompt. API tokens come from a hidden prompt or stdin, and `send` also reads `SECREX_TOKEN` and removes it from the environment of child processes. The extraction key comes from `--key-file`, `SECREX_KEY` (removed in the same way), the hidden prompt (`receive`), or a random generator (`send`). A private key comes from `--identity`, `SECREX_IDENTITY` (removed in the same way), or the default files. `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is also removed. None of these are accepted as arguments, except that `send --message` accepts the text, `send --to-key` accepts a public key, and `receive` accepts a secret ID or a share link without its `#fragment`.
+- **GitHub**: `send --to-github` gets `https://github.com/<user name>.keys` through `curl` with the same settings, within 30 seconds and 256 KiB. The user name has at most 39 letters, digits, hyphens, and underscores.
 - **Output files** are created with `O_CREATE|O_EXCL|O_WRONLY` and mode `0600`. Existing files are never overwritten and symlinks are never followed.
 - **API token**: `secrex token set|status|delete` manages one token per host. Only `send` uses it, and only for the exact host it was saved for. `SECREX_TOKEN` comes first, but only for the default host or the one in `SECREX_TOKEN_HOST`. `send --oidc-rule` exchanges a GitHub Actions identity token for a short-lived token instead, which is kept only in memory. Tokens, OIDC, preset keys (header `X-Secrex-Key-Check`), and `--email-to` are features of the closed-source server. The server in this repository ignores tokens and has none of the endpoints for the others; the CLI then reports an error. Everything else works with both.
 

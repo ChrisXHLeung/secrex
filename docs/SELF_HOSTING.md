@@ -130,6 +130,8 @@ Start it again with the `docker run` command from step 3. Your data stays in the
 - An older CLI cannot open a secret with an attachment from the current CLI. The server answers `426` and keeps the secret unopened.
 - Secrets that were already stored before the update can still be opened.
 
+**Sending to a public key also needs both.** An older server refuses `--to-key` and `--to-github` with `400`, and nothing is stored. An older CLI cannot open such a secret: it asks for a password, no password is right, and the secret stays unopened.
+
 ## Other settings
 
 Add any of these to `.env`, then remove and start the container again:
@@ -137,7 +139,7 @@ Add any of these to `.env`, then remove and start the container again:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `MAX_RECORDS` | `2000` | Most secrets stored at once |
-| `MAX_TOTAL_BYTES` | `268435456` | Most encrypted text stored in the database, in bytes (256 MiB) |
+| `MAX_TOTAL_BYTES` | `268435456` | Most encrypted text, and keys encrypted for public keys, stored in the database, in bytes (256 MiB) |
 | `MAX_ATTACHMENT_TOTAL_BYTES` | `536870912` | Most encrypted attachments stored as files, in bytes (512 MiB). Make sure that the disk has this much space |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | Most new secrets per minute, for the whole server |
 
@@ -152,6 +154,7 @@ The full list is in [Development](DEVELOPMENT.md#environment-variables).
 | `403` or `Invalid request origin.` | `PUBLIC_ORIGIN` does not match the domain you pass to `--host`. |
 | `413` when sending attachments | Raise the request size limit in your reverse proxy to 10 MB, and update the server and the CLI. |
 | `400` when sending attachments | The server is an older version. [Update](#update) it. |
+| `400` when sending with `--to-key` or `--to-github` | The server is an older version. [Update](#update) it. |
 | `410` or `The attachment is no longer available.` | The file is missing from `attachments`, for example after restoring only the database. The sender must send the secret again. |
 | `503` or `Secrex is currently at capacity.` | A storage limit is reached or the disk is full. Free some space, or raise the limits under [Other settings](#other-settings). |
 | `share URL host does not match default host`, or a secret that should exist is reported as unavailable | Add `--host secrex.example.com`. |

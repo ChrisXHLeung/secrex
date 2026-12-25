@@ -4,11 +4,11 @@
 
 This page has the details that the [README](../README.md) leaves out. Run the commands in the terminal where you installed Secrex: Git Bash or WSL on Windows, or your terminal on macOS and Linux.
 
-[Install](#install) · [Send](#send) · [Send files](#send-files) · [Send by email](#send-by-email) · [Open a secret](#open-a-secret) · [Cancel a secret](#cancel-a-secret) · [API token](#api-token) · [Exit codes](#exit-codes)
+[Install](#install) · [Send](#send) · [Send files](#send-files) · [Public keys](#public-keys) · [Send by email](#send-by-email) · [Open a secret](#open-a-secret) · [Cancel a secret](#cancel-a-secret) · [API token](#api-token) · [Exit codes](#exit-codes)
 
 The same CLI works with two servers: the **open-source server** in this repository, which you [run yourself](SELF_HOSTING.md), and the **closed-source server** at `secrex.scaletag.top`, which is the default. Accounts, API tokens, preset keys, GitHub Actions OIDC, the website, and email sending exist only on the closed-source server. Everything else works with both. To use your own server, add `--host` with its name to every command.
 
-For a short list of every option, run `secrex send --help`, `secrex receive --help`, `secrex end --help`, `secrex revoke --help`, or `secrex token --help`.
+For a short list of every option, run `secrex send --help`, `secrex receive --help`, `secrex end --help`, `secrex revoke --help`, `secrex keygen --help`, or `secrex token --help`.
 
 ## Install
 
@@ -118,16 +118,18 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--expires 1h` | How long the secret can wait to be opened: `15m`, `1h`, `1d`, or `7d` (the default). |
 | `--email-to name@example.com` | Emails the ID and instructions to one address, but not the password. Works only with the closed-source server and needs an API token or `--oidc-rule`. |
 | `--key-file key.txt` | Encrypts with the [preset key](#use-a-preset-key) in this file instead of a new random password. `-` reads it from stdin. Works only with the closed-source server. |
+| `--to-key recipient.txt` | Encrypts for the [public key](#public-keys) given here, or for all public keys in this file, instead of using a password. Can be used more than once. |
+| `--to-github octocat` | Encrypts for the public SSH keys of this GitHub user instead of using a password. Can be used more than once. |
 | `--oidc-rule sxg_...` | Signs in with a GitHub Actions rule instead of an API token. See [Use Secrex in CI](CI.md). |
 | `--url-out link.txt` | Saves the share link in a new file instead of showing it. |
-| `--password-out pass.txt` | Saves the random password in a new file instead of showing it. Cannot be used with a preset key. |
+| `--password-out pass.txt` | Saves the random password in a new file instead of showing it. Cannot be used with a preset key or public keys. |
 | `--revoke-out revoke.json` | Saves the revoke code in a new file instead of showing it. The file works with `secrex revoke --revoke-file`. |
 | `--json` | Prints the result as JSON, for scripts. |
 | `--host secrex.example.com` | Uses another server instead of `secrex.scaletag.top`. |
 
 The files for `--url-out`, `--password-out`, and `--revoke-out` must not exist yet. If one of them cannot be written, the command stops with an error although the secret was already created. Without `--email-to`, the values that were not saved are then lost, so send the content again.
 
-With `--json`, the output has `url`, `id`, `expiresAt` (milliseconds since 1970), `revocable`, `password`, and `revokeCode`. A password or revoke code that was saved in a file is left out. With a [preset key](#use-a-preset-key), there is `keyProvided: true` instead of `password`. With `--email-to`, there is also `email` (`sent`, `failed`, or `unconfirmed`).
+With `--json`, the output has `url`, `id`, `expiresAt` (milliseconds since 1970), `revocable`, `password`, and `revokeCode`. A password or revoke code that was saved in a file is left out. With a [preset key](#use-a-preset-key), there is `keyProvided: true` instead of `password`. With [public keys](#public-keys), there is `publicKeys` instead, with the number of keys of each type, such as `{"age1pq1": 1}`. With `--email-to`, there is also `email` (`sent`, `failed`, or `unconfirmed`).
 
 ### Use a preset key
 
@@ -183,7 +185,7 @@ some-command | secrex send --message-file -
 
 The terminal can also change the text before Secrex gets it. Git Bash turns an argument that starts with `/` into a Windows path, and Windows PowerShell 5.1 removes double quotes inside an argument. `--message-file -` avoids changes to arguments.
 
-Passwords, keys, tokens, and revoke codes are never accepted as arguments.
+Passwords, private keys, preset keys, tokens, and revoke codes are never accepted as arguments.
 
 ## Use in CI
 
@@ -233,6 +235,115 @@ Secrex created the folder /home/sam/secrex-20300101-091500 for you. Delete it wh
 
 As soon as everything is saved, the server deletes the secret with its attachment. The recipient does not need `--end` for this. With `--session-out`, the secret is kept until the reading session ends.
 
+## Public keys
+
+A secret can be encrypted for the public key of the recipient. There is then no password: the recipient opens it with the ID and the private key. This works with both servers, if they have a version that supports it, and needs no account.
+
+### Create a key pair
+
+```sh
+secrex keygen
+```
+
+This creates a post-quantum hybrid key pair (ML-KEM-768 with X25519) in the format of [age](https://age-encryption.org). Secrex saves the private key in a new file and shows the public key, which is one line that starts with `age1pq1`:
+
+```text
+Private key: saved to /home/sam/.config/secrex/identity.txt (0600)
+Public key:
+age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
+```
+
+| System | File with the private key |
+| --- | --- |
+| Windows | `%AppData%\secrex\identity.txt` |
+| macOS | `~/Library/Application Support/secrex/identity.txt` |
+| Linux and WSL | `~/.config/secrex/identity.txt`, or `$XDG_CONFIG_HOME/secrex/identity.txt` if that variable is set |
+
+| Option | What it does |
+| --- | --- |
+| `--out key.txt` | Saves the private key in this new file instead. A missing folder is created. |
+| `--stdout` | Writes the private key to stdout and saves nothing. The public key is then on stderr, after `Public key: `. |
+
+An existing file is never overwritten; the command then ends with exit code `6`. Without `--stdout`, only the public key goes to stdout, so this saves it in a file:
+
+```sh
+secrex keygen > public.txt
+```
+
+The public key is also in the file with the private key, in the line that starts with `# public key:`.
+
+### Send to a public key
+
+```sh
+secrex send --to-key recipient.txt
+```
+
+`--to-key` takes a public key or the path of a file:
+
+- A value that starts with `age1`, or with an SSH key type and a space, such as `"ssh-ed25519 AAAA..."`, is a public key. An SSH key needs quotes.
+- Any other value is the path of a file with one public key per line. Empty lines and lines that start with `#` are ignored. The secret is encrypted for all supported keys in it.
+- If the name of a file starts like a key, write `./` in front of it.
+
+These keys are supported:
+
+| Key | Made by |
+| --- | --- |
+| `age1pq1...` | `secrex keygen`, or `age-keygen -pq` |
+| `age1...` (X25519) | `age-keygen -pq=false`, or an older version of `age-keygen` |
+| `ssh-ed25519 ...` | `ssh-keygen -t ed25519` |
+| `ssh-rsa ...`, at least 2,048 bits | `ssh-keygen -t rsa` |
+
+SSH keys of other types, such as `ecdsa-sha2-nistp256` and `sk-ssh-ed25519@openssh.com`, are left out, and Secrex says how many. If no supported key is left, nothing is sent. A line that is not a public key is an error, and so is a private key.
+
+To use the SSH keys that someone has on GitHub, give the user name:
+
+```sh
+secrex send --to-github octocat
+```
+
+Secrex gets them from `https://github.com/octocat.keys` and encrypts for all `ssh-ed25519` and `ssh-rsa` keys. If that fails, or there is no such key, nothing is sent.
+
+Both options can be used more than once and together. The output then has this line instead of the password:
+
+```text
+Public keys: 2 (ssh-ed25519: 1, ssh-rsa: 1)
+```
+
+- Each of the keys can open the secret, but it still opens only once.
+- Keys that start with `age1pq1` cannot be used together with any other type.
+- `--key-file`, `SECREX_KEY`, and `--password-out` cannot be used at the same time. The exit code is then `2`.
+- The encrypted key for all recipients can have up to 32,768 bytes. That is enough for about 20 keys of the type `age1pq1`, or about 45 `ssh-rsa` keys with 4,096 bits.
+- All other options work as with a password.
+
+### Open with a private key
+
+```sh
+secrex receive EXAMPLE-ID-NOT-REAL-0A
+```
+
+This is the same command as for a password. Secrex asks the server whether the secret was sent to a public key. If so, it uses the first of these that is set:
+
+1. the private key in the file given with `--identity`, or from stdin with `--identity -`,
+2. the private key in the environment variable `SECREX_IDENTITY`. The variable holds the key itself, not a path.
+
+Without either, it tries the file from `secrex keygen`, then `~/.ssh/id_ed25519` and `~/.ssh/id_rsa`.
+
+If an SSH key has a passphrase, Secrex asks for it only if the key matches the secret. It stays invisible, and there are 3 tries. Outside a terminal, Secrex cannot ask, and the command ends with exit code `2`.
+
+If no key matches, Secrex lists the files with the reason for each, and the exit code is `5`:
+
+```text
+This secret was sent to a public key. Private keys in the default places:
+  /home/sam/.config/secrex/identity.txt: does not match this secret
+  /home/sam/.ssh/id_ed25519: not found
+  /home/sam/.ssh/id_rsa: not found
+error: no private key for this secret was found; the secret was not opened; use --identity <path> or SECREX_IDENTITY for a key in another place
+```
+
+A missing or wrong private key and a wrong passphrase do not use up the secret.
+
+If the secret has a password, or is no longer available, Secrex asks for the password as usual. With `--identity` or `SECREX_IDENTITY`, it stops with exit code `4` instead. Both cannot be combined with a password from `--key-file`, `SECREX_KEY`, or the link.
+
 ## Send by email
 
 **Only on the closed-source server (`secrex.scaletag.top`).** The open-source server cannot send email.
@@ -258,7 +369,7 @@ The recipient runs one of these commands:
 | The ID, for example from an email | `secrex receive EXAMPLE-ID-NOT-REAL-0A` |
 | The share link | `secrex receive https://secrex.scaletag.top/secrex/EXAMPLE-ID-NOT-REAL-0A` |
 
-Secrex asks for the extraction key. That is the password that the sender gave you, or the preset key that you agreed on. It stays invisible while you type or paste it.
+If the secret was sent to your [public key](#public-keys), Secrex opens it with your private key and does not ask for a password. Otherwise it asks for the extraction key. That is the password that the sender gave you, or the preset key that you agreed on. It stays invisible while you type or paste it.
 
 Then Secrex shows the text in the terminal. A title and an attachment are saved in a new folder inside the folder you are in, and Secrex shows where. It is named after your local date and time, such as `secrex-20300101-091500`. If there is neither, no folder is created.
 
@@ -282,6 +393,7 @@ Leave out the password (`#` and what follows) from a link, because commands stay
 | --- | --- |
 | `--url-file url.txt` | Reads the share link from this file. |
 | `--key-file key.txt` | Reads the password or preset key from this file instead of asking for it. It is tried only once. Without this option, Secrex uses the environment variable `SECREX_KEY` if it is set. `--password-file` does the same. |
+| `--identity private.txt` | Opens a secret that was sent to a [public key](#public-keys) with the private key in this file. `-` reads it from stdin. Without this option, Secrex uses the private key in the environment variable `SECREX_IDENTITY` if it is set, and then the default files. |
 | `--session-file session.json` | Continues a reading session that is still open. See [below](#read-again-within-5-minutes). |
 | `--host secrex.example.com` | Needed when the secret is on a server other than `secrex.scaletag.top`. |
 
@@ -320,6 +432,8 @@ To keep the session, the recipient saves it when opening the secret:
 ```sh
 secrex receive EXAMPLE-ID-NOT-REAL-0A --stdout --session-out session.json
 ```
+
+For a secret that was sent to a public key, the file also has the encrypted key of the secret, and reading again needs the private key.
 
 To read again before the time shown:
 
@@ -465,7 +579,7 @@ When a command ends, it gives scripts a number that says what happened.
 | `2` | Wrong option, input format, link, or server name, or content that is too large |
 | `3` | Network or `curl` problem |
 | `4` | The server refused the request, for example because the secret is unavailable, the API token or preset key was rejected, or there are too many requests |
-| `5` | The content could not be decrypted |
+| `5` | The content could not be decrypted, no private key matches the secret, or the passphrase of the private key is wrong |
 | `6` | A file could not be read or written, or part of the received content could not be saved |
 | `7` | With `--email-to`: the secret was created, but the email was not sent or could not be confirmed, or a later step on this computer failed |
 

@@ -59,6 +59,8 @@ type Request struct {
 	// AcceptAttachment tells the server that the caller can receive an attachment separately from the body.
 	// Without it, the server refuses to open such a secret. It is only permitted for claiming.
 	AcceptAttachment bool
+	// MaxResponseBytes lowers the limit for the response body. 0 means the limit of the transport.
+	MaxResponseBytes int64
 }
 
 // IdentityRequest represents a GET request for a GitHub Actions identity token. The server at URL belongs
@@ -78,6 +80,8 @@ type Response struct {
 type Transport interface {
 	Do(ctx context.Context, req Request) (Response, error)
 	RequestIdentity(ctx context.Context, req IdentityRequest) (Response, error)
+	// RequestGitHubKeys gets the public SSH keys of a GitHub user, one per line.
+	RequestGitHubKeys(ctx context.Context, username string) (Response, error)
 }
 
 // Error wraps transport, TLS, timeout, and curl execution failures without exposing sensitive payloads.
@@ -383,6 +387,11 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 	args, err := BuildCurlArgs(req, connectSec, maxSec)
 	if err != nil {
 		return Response{}, &Error{Message: err.Error(), Err: err, NotSent: true}
+	}
+	if req.MaxResponseBytes > 0 && (t.MaxResponseBytes <= 0 || req.MaxResponseBytes < t.MaxResponseBytes) {
+		limited := *t
+		limited.MaxResponseBytes = req.MaxResponseBytes
+		t = &limited
 	}
 	if req.APIToken == "" {
 		return t.run(ctx, args, req.Body, "")

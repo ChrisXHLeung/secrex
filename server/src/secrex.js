@@ -4,6 +4,7 @@ import { AppError } from "./errors.js";
 const LIFETIME_MINUTES = new Set([15, 60, 1440, 10080]);
 const MAX_BODY_BYTES = 65536;
 const MAX_ATTACHMENT_BYTES = 5500000;
+const MAX_RECIPIENT_ENVELOPE_BYTES = 32768;
 const byteLength = value => Buffer.byteLength(value, "base64url");
 
 export function canonical(value, min, max = min) {
@@ -35,13 +36,17 @@ function readFields(value, fields) {
   return value;
 }
 
+function notFound() {
+  return new AppError(404, "Secret not found.");
+}
+
 export function createSecrexRouter(store, { createLimit = 20, clock = () => store.clock() } = {}) {
   const router = Router();
   let windowStart = 0;
   let creations = 0;
 
   router.param("id", (_req, _res, next, id) => {
-    if (!canonical(id, 16)) return next(new AppError(404, "Secret not found."));
+    if (!canonical(id, 16)) return next(notFound());
     next();
   });
 
@@ -51,6 +56,7 @@ export function createSecrexRouter(store, { createLimit = 20, clock = () => stor
     }
     const { expiresInMinutes, ...envelope } = req.body;
     const hasAttachment = Object.hasOwn(envelope, "attachment") || Object.hasOwn(envelope, "attachmentNonce");
+    const hasRecipientEnvelope = Object.hasOwn(envelope, "recipientEnvelope");
     const input = readFields(envelope, {
       id: [16],
       claim: [32],
@@ -60,7 +66,12 @@ export function createSecrexRouter(store, { createLimit = 20, clock = () => stor
       wrapped: [48],
       wrapNonce: [12],
       ...(hasAttachment ? { attachment: [17, Infinity], attachmentNonce: [12] } : {}),
+      ...(hasRecipientEnvelope ? { recipientEnvelope: [1, MAX_RECIPIENT_ENVELOPE_BYTES] } : {}),
     });
+    // A preset key and recipient keys are two different ways to encrypt.
+    if (hasRecipientEnvelope && req.get("X-Secrex-Key-Check") !== undefined) {
+      throw new AppError(400, "Invalid Secrex request.");
+    }
     if (expiresInMinutes !== undefined && !LIFETIME_MINUTES.has(expiresInMinutes)) {
       throw new AppError(400, "Invalid Secrex request.");
     }
@@ -91,6 +102,13 @@ export function createSecrexRouter(store, { createLimit = 20, clock = () => stor
       ...(revokeVerifier ? { revocable: true } : {}),
       ...(lifetime === undefined ? {} : { expiresAt }),
     });
+  });
+
+  // Every ID without an unread secret for recipient keys gets the same answer as an ID that does not exist.
+  router.get("/:id/unlock", (req, res) => {
+    const recipientEnvelope = store.recipientEnvelope(req.params.id);
+    if (recipientEnvelope === undefined) throw notFound();
+    res.json({ recipientEnvelope });
   });
 
   router.post("/:id/claim", async (req, res) => {

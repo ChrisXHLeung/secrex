@@ -23,6 +23,8 @@ sequenceDiagram
 
 **Encryption happens on your computer.** `secrex send` creates a random password, or uses a [preset key](CLI_GUIDE.md#use-a-preset-key) that you provide, and encrypts the text, title, file names, and files before uploading them. `secrex receive` decrypts them on the recipient's computer.
 
+**With a [public key](CLI_GUIDE.md#public-keys), there is no password.** `secrex send` creates a random key for the secret, takes the place of the password with it, and encrypts it for the public keys of the recipients. The server stores this encrypted key with the content and gives it to anyone who has the ID, as long as the secret is unread. This does not open the secret. Only a matching private key can decrypt the key, and with it `secrex receive` proves to the server that it may fetch the content. Private keys never leave the recipient's computer.
+
 **An attachment is encrypted separately.** The attached file or folder is packed into one archive, with the names inside it, and encrypted with a key of its own. The encrypted text contains a fingerprint of the archive, so `secrex receive` notices if the server returns a different or incomplete attachment. The server stores the encrypted attachment as a file under a random name, not in its database.
 
 **The server cannot read the content.** On this page, "password" also means a preset key, unless it says otherwise. The server stores the encrypted content and a check value that lets it recognize the right password. It never receives the password itself. It does know the secret's ID, its size, when it was created, and whether it was opened, cancelled, or expired. If you use an API token or a GitHub Actions rule (closed-source server only), it also knows which account sent it.
@@ -34,6 +36,7 @@ sequenceDiagram
 ## Who can read a secret
 
 - **Anyone who has both the link and the password**, if they are the first to open it. Secrex does not check who that person is. This is why you should send the two separately.
+- **With a [public key](CLI_GUIDE.md#public-keys): anyone who has the ID and one of the private keys**, if they are the first to open it.
 - **Not the server.** Text, title, file names, and files are encrypted on the sender's computer and decrypted on the recipient's. The server never receives the password. A random password is too long to guess; for a preset key, see below.
 - **Not someone who has only the link (or the ID in it) or only the password.** A wrong password does not open the secret or use it up.
 
@@ -47,6 +50,9 @@ Both servers know:
 
 - The ID of each secret, when it was created, whether it was opened, cancelled, or expired, and when that happened. The server keeps this entry after it deletes the content.
 - The size of the encrypted content, and whether it has an attachment and how large that is. The server does not know any names or how many files there are.
+- For a secret sent to public keys: how many keys there are and of which type. For each SSH key, also a short ID (32 bits of its SHA-256 hash), by which someone who knows the public key can recognize it. Keys that start with `age1` have no such ID. Anyone who has the ID of the secret can see the same until it is opened.
+
+With `--to-github`, GitHub sees a request for the public keys of that user. The request has nothing about the secret.
 
 The closed-source server also knows:
 
@@ -86,7 +92,7 @@ The sender should therefore keep the original information somewhere safe, such a
 ## What stays on your computer
 
 - **Sender**: files you created yourself, such as `note.txt`. Secrex does not delete them. Text that you type, and the output with the password and revoke code, stay visible until you close the terminal.
-- **Recipient**: the shown text, until you close the terminal. Also files you created yourself, such as `pass.txt`, anything saved with `--out`, and the `secrex-` folder. Delete them when you no longer need them.
+- **Recipient**: the shown text, until you close the terminal. Also files you created yourself, such as `pass.txt`, anything saved with `--out`, the `secrex-` folder, and the private key from `secrex keygen`. Delete them when you no longer need them.
 
 Text that the sender gives with `--message` stays in the history of the terminal, and other programs on the same computer may see it while the command runs. For sensitive text, let Secrex ask for it or use `--message-file -`.
 
@@ -106,6 +112,6 @@ API tokens exist only on the closed-source server (`secrex.scaletag.top`).
 
 On macOS and Linux, only your user can open the file. On Windows, the permissions of your user folder apply.
 
-In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. The same is true of a key in `SECREX_KEY`. A GitHub Actions job can also do without a stored token: it gets one that lasts 5 minutes and can only send secrets. See [Use Secrex in CI](CI.md).
+In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. The same is true of a key in `SECREX_KEY` or `SECREX_IDENTITY`. A GitHub Actions job can also do without a stored token: it gets one that lasts 5 minutes and can only send secrets. See [Use Secrex in CI](CI.md).
 
 Someone who gets the token can send secrets and emails in your account's name. The token alone does not let them read a secret or sign in to your account. If it may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer.

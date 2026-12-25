@@ -44,6 +44,26 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | `Too many secrets are being created. Try again shortly.` | Wait a minute and send again. |
 | `Secrex is currently at capacity.` | The server is full for now. Try again later. |
 
+## Public keys
+
+In all of these cases, nothing was sent, or the secret was not opened. Details are under [Public keys](CLI_GUIDE.md#public-keys).
+
+| What you see | What to do |
+| --- | --- |
+| `This server may be an older version that does not support --to-key and --to-github` | The operator of the server must [update it](SELF_HOSTING.md#update). Sending with a password still works. |
+| `no file with this name can be read` | Check the path, or the start of the public key. An SSH key needs quotes. |
+| `this is a private key, not a public key` | Use the public key. For a key from `secrex keygen`, it is in the line that starts with `# public key:`. For an SSH key, it is in the file that ends with `.pub`. |
+| `cannot be used together with other public keys` | Send one secret for the keys that start with `age1pq1`, and another one for the rest. |
+| `there are too many public keys` | Send several secrets, each for some of the keys. |
+| `GitHub does not have this user` | Check the user name. |
+| `has no supported public key (ssh-ed25519 or ssh-rsa)` | This GitHub user has no key that Secrex can use. Use another public key of the recipient with `--to-key`. |
+| `already exists and was not changed` after `secrex keygen` | There is a private key at this place already, with its public key in the line that starts with `# public key:`. For another key pair, use `--out`. |
+| `no private key for this secret was found` | Give the file with your private key with `--identity`. The lines above the message say what was tried. |
+| `does not match any public key that this secret was sent to` | Use another private key, or ask the sender which public key was used. |
+| `there is no unread secret for a public key with this ID` | If the sender gave you a password, leave out `--identity` or unset `SECREX_IDENTITY`. Otherwise check the ID and `--host`. The secret may have been opened or cancelled, or has expired. |
+| `it has a passphrase, which cannot be asked for` | Run the command in a terminal, or use a private key without a passphrase. |
+| `could not check how to open the secret` | The server could not be reached or gave an unexpected answer. Run the command again. |
+
 ## Preset keys and GitHub Actions
 
 Only the closed-source server (`secrex.scaletag.top`) has these. In all of these cases, no secret was created.

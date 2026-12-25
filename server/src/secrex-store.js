@@ -81,6 +81,10 @@ export class SecrexStore {
           id TEXT PRIMARY KEY REFERENCES secrex_payload(id) ON DELETE CASCADE,
           verifier TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS secrex_recipient (
+          id TEXT PRIMARY KEY REFERENCES secrex_payload(id) ON DELETE CASCADE,
+          envelope TEXT NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS secrex_creation ON secrex_history(created_at);
         CREATE INDEX IF NOT EXISTS secrex_pending ON secrex_payload(pending_until);
         CREATE INDEX IF NOT EXISTS secrex_sessions ON secrex_payload(session_until);
@@ -124,10 +128,13 @@ export class SecrexStore {
   }
 
   async create(
-    { id, claim, attachment, attachmentNonce, ...envelope }, revokeVerifier, lifetime = this.pendingMs,
+    { id, claim, attachment, attachmentNonce, recipientEnvelope, ...envelope },
+    revokeVerifier,
+    lifetime = this.pendingMs,
   ) {
     const verifier = await this.argon(() => hash(claim, { ...ARGON, salt: randomBytes(16) }));
-    const insert = saved => this.insert({ id, verifier, envelope, revokeVerifier, lifetime, saved });
+    const insert = saved =>
+      this.insert({ id, verifier, envelope, recipientEnvelope, revokeVerifier, lifetime, saved });
     if (attachment === undefined) return insert();
 
     const data = Buffer.from(attachment, "base64url");
@@ -152,17 +159,19 @@ export class SecrexStore {
   }
 
   // `saved` describes the attachment's file, if there is one.
-  insert({ id, verifier, envelope, revokeVerifier, lifetime, saved }) {
+  insert({ id, verifier, envelope, recipientEnvelope, revokeVerifier, lifetime, saved }) {
     const serializedEnvelope = JSON.stringify(envelope);
-    const envelopeBytes = Buffer.byteLength(serializedEnvelope, "utf8");
+    const envelopeBytes = Buffer.byteLength(serializedEnvelope, "utf8") + (recipientEnvelope?.length ?? 0);
     return this.commit(() => {
       if (this.db.prepare("SELECT 1 FROM secrex_history WHERE id=?").get(id)) {
         throw new AppError(409, "This share address already exists.");
       }
       const now = this.clock();
-      const usageQuery = this.db.prepare(
-        "SELECT count(*) AS count, COALESCE(SUM(length(CAST(envelope AS BLOB))), 0) AS totalBytes FROM secrex_payload",
-      );
+      const usageQuery = this.db.prepare(`
+        SELECT count(*) AS count, COALESCE(SUM(length(CAST(envelope AS BLOB))), 0)
+          + (SELECT COALESCE(SUM(length(envelope)), 0) FROM secrex_recipient) AS totalBytes
+        FROM secrex_payload
+      `);
       let { count, totalBytes } = usageQuery.get();
       if (count >= this.maxRecords || totalBytes + envelopeBytes > this.maxTotalBytes) {
         this.sweepExpired(now);
@@ -178,6 +187,9 @@ export class SecrexStore {
       if (saved) this.attachments.record(id, saved);
       if (revokeVerifier) {
         this.db.prepare("INSERT INTO secrex_revocation VALUES (?, ?)").run(id, revokeVerifier);
+      }
+      if (recipientEnvelope !== undefined) {
+        this.db.prepare("INSERT INTO secrex_recipient VALUES (?, ?)").run(id, recipientEnvelope);
       }
       return expiresAt;
     });
@@ -205,6 +217,15 @@ export class SecrexStore {
       return undefined;
     }
     return row;
+  }
+
+  // Returns the recipient envelope of an unread secret, or undefined for any other ID. It only reads, so a
+  // secret that has expired is left for the next sweep.
+  recipientEnvelope(id) {
+    return this.db.prepare(`
+      SELECT r.envelope FROM secrex_recipient r JOIN secrex_payload p ON p.id = r.id
+      WHERE r.id=? AND p.session_hash IS NULL AND p.pending_until > ?
+    `).get(id, this.clock())?.envelope;
   }
 
   // Reads the attachment of a secret before its reading session starts, so that a failure uses nothing up.
@@ -243,6 +264,7 @@ export class SecrexStore {
         this.db.prepare("UPDATE secrex_payload SET session_hash=?, session_until=? WHERE id=?")
           .run(digest, expiresAt, id);
         this.db.prepare("DELETE FROM secrex_revocation WHERE id=?").run(id);
+        this.db.prepare("DELETE FROM secrex_recipient WHERE id=?").run(id);
         this.db.prepare("UPDATE secrex_history SET state='reading' WHERE id=?").run(id);
       }
       return { ...JSON.parse(row.envelope), ...attachment, expiresAt, remainingMs: expiresAt - now };

@@ -402,6 +402,8 @@ func encodeSession(res client.ReceiveResult) ([]byte, error) {
 		ID:        res.ID,
 		Session:   res.Session,
 		ExpiresAt: res.ExpiresAt,
+
+		RecipientEnvelope: crypto.EncodeBase64URL(res.RecipientEnvelope),
 	}, "", "  ")
 	if err != nil {
 		return nil, errors.New("failed to encode session file")

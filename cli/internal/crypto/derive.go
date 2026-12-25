@@ -12,10 +12,11 @@ import (
 const (
 	masterSaltPrefix = "secrex-master-v2:"
 	masterSaltBytes  = 16
-	masterBytes      = 32
-	argon2Memory     = 64 * 1024 // KiB
-	argon2Time       = 3
-	argon2Threads    = 4
+	// MasterBytes is the size of the master secret.
+	MasterBytes   = 32
+	argon2Memory  = 64 * 1024 // KiB
+	argon2Time    = 3
+	argon2Threads = 4
 
 	labelClaim = "secrex-v2-claim"
 	labelWrap  = "secrex-v2-wrap"
@@ -48,12 +49,29 @@ func DeriveSecretKeys(id string, key []byte) (SecretKeys, error) {
 		return SecretKeys{}, fmt.Errorf("%w: the extraction key is empty", ErrInvalidInput)
 	}
 	salt := sha256.Sum256([]byte(masterSaltPrefix + id))
-	master := argon2.IDKey(key, salt[:masterSaltBytes], argon2Time, argon2Memory, argon2Threads, masterBytes)
+	master := argon2.IDKey(key, salt[:masterSaltBytes], argon2Time, argon2Memory, argon2Threads, MasterBytes)
 	defer Wipe(master)
+	return keysFromMaster(master), nil
+}
 
+// NewMaster returns the random master secret of a new secret for recipient keys.
+func NewMaster() ([]byte, error) {
+	return randomBytes(MasterBytes)
+}
+
+// DeriveMasterKeys derives the claim and the wrapping key from the master secret that recipient keys protect.
+// It takes the place of the one that DeriveSecretKeys computes from an extraction key.
+func DeriveMasterKeys(master []byte) (SecretKeys, error) {
+	if len(master) != MasterBytes {
+		return SecretKeys{}, fmt.Errorf("%w: invalid master secret", ErrInvalidInput)
+	}
+	return keysFromMaster(master), nil
+}
+
+func keysFromMaster(master []byte) SecretKeys {
 	claim := deriveLabeled(master, labelClaim)
 	defer Wipe(claim)
-	return SecretKeys{Claim: EncodeBase64URL(claim), wrapKey: deriveLabeled(master, labelWrap)}, nil
+	return SecretKeys{Claim: EncodeBase64URL(claim), wrapKey: deriveLabeled(master, labelWrap)}
 }
 
 func deriveLabeled(secret []byte, label string) []byte {

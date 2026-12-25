@@ -8,6 +8,7 @@ A CI job can send a secret, and a CI job can open one. This page shows both for 
 | --- | --- | --- |
 | [Send](#send-a-certificate) without an account, with a new random password | Yes | Yes |
 | [Open a secret](#receive-in-ci) | Yes | Yes |
+| [Send to a public key](#send-to-a-public-key), without a password | Yes | Yes |
 | [GitHub Actions OIDC](#github-actions-without-a-stored-token), no stored token | No | Yes |
 | [API token](#with-an-api-token) in `SECREX_TOKEN` | No | Yes |
 | [Preset key](#the-preset-key) in `SECREX_KEY` when sending | No | Yes |
@@ -74,9 +75,52 @@ For a secret on `secrex.scaletag.top`, leave out `--host secrex.example.com`. Re
 - With `--attachments-dir`, a text sent along with the attachment is saved as `secrex-text.txt` in a new folder such as `secrex-20300101-091500`. With `--stdout`, it goes to the log instead.
 - A secret opens only once. Running the job again with the same ID ends with exit code `4`. A new secret has a new ID for `SECREX_ID` and, without a preset key, a new password for `SECREX_KEY`.
 
+## Send to a public key
+
+With a public key, there is no password to pass on. The recipient needs only the ID.
+
+**Prepare this once.** Run this on your computer:
+
+```sh
+secrex keygen --out ci-identity.txt > ci-public.txt
+```
+
+- In the GitHub repository of the sender, add the content of `ci-public.txt` as the variable `SECREX_PUBLIC_KEY`.
+- In the GitHub repository of the recipient, add the content of `ci-identity.txt` as the secret `SECREX_IDENTITY`.
+
+**The job that sends** uses this step in place of the one in the [first example](#send-a-certificate):
+
+```yml
+      - name: Send the certificate
+        env:
+          SECREX_PUBLIC_KEY: ${{ vars.SECREX_PUBLIC_KEY }}
+        run: |
+          umask 077
+          secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
+```
+
+To send to a person with SSH keys on GitHub, use `--to-github octocat` with their user name instead of `--to-key`. `secrex.json` then has `publicKeys` instead of `password`.
+
+**The job that receives** uses this step:
+
+```yml
+      - name: Receive the certificate
+        env:
+          SECREX_ID: ${{ vars.SECREX_ID }}
+          SECREX_IDENTITY: ${{ secrets.SECREX_IDENTITY }}
+        run: secrex receive "$SECREX_ID" --host secrex.example.com --attachments-dir received
+```
+
+- `SECREX_IDENTITY` holds the private key itself, not a path. `--identity <path|->` is used before it. If it is set but empty, that is an error, and the secret stays unopened.
+- `SECREX_IDENTITY` cannot be used together with `SECREX_KEY` or `--key-file`, and `--to-key` and `--to-github` cannot either. The exit code is then `2`.
+- An SSH private key with a passphrase cannot be used in a job, because Secrex cannot ask for the passphrase there. The exit code is `2`.
+- The key pair stays the same for every secret; only `SECREX_ID` changes.
+
+All types of keys are listed under [Public keys](CLI_GUIDE.md#public-keys).
+
 ## The output file
 
-`secrex.json` contains the ID, the share link, the expiry time, and the revoke code. Without a preset key, it also contains the password.
+`secrex.json` contains the ID, the share link, the expiry time, and the revoke code. Without a preset key or public keys, it also contains the password.
 
 - `--json > "$RUNNER_TEMP/secrex.json"` writes these values to the file, so they do not appear in the log. With `umask 077`, only the user that runs the job can read the file.
 - On GitHub's own runners, the file is gone when the job ends.
@@ -160,11 +204,13 @@ To replace a key, delete it on the website, add a new one, and change `SECREX_KE
 
 - The examples pass values through `env` and use them as `"$MESSAGE"`, so the shell treats them as plain text. GitHub pastes a `${{ secrets.MESSAGE }}` inside `run` into the script itself, where the shell can run parts of it.
 - Keys and tokens are not accepted in the command. `--key` is an error.
-- `SECREX_KEY`, `SECREX_TOKEN`, and GitHub's request token are not passed on to the programs that Secrex starts.
+- `SECREX_KEY`, `SECREX_IDENTITY`, `SECREX_TOKEN`, and GitHub's request token are not passed on to the programs that Secrex starts.
 
 ## If something fails
 
 - **Exit code `4` when receiving**: the ID or key is wrong, or the secret was already opened, was cancelled, or has expired. The server gives the same answer in all of these cases. A wrong key does not use up the secret.
+  With `SECREX_IDENTITY` or `--identity`, the secret may also need a password instead.
+- **Exit code `5` when receiving with a private key**: the private key does not match the secret. It stays unopened.
 - **Exit code `6` when receiving**: part of the content could not be saved. The log shows what is missing and until when the secret can be received again, at most 5 minutes after opening. See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved).
 - **Exit code `7` when sending with `--email-to`**: the secret was created, but the email was not sent or could not be confirmed. The ID is in the file, as `id`. If `email` in the file is `unconfirmed`, the recipient may or may not have received the email.
 - **The output file cannot be written**, for example because the disk is full: the secret exists, but the values in the output are lost. With `--email-to`, the error says whether the email was sent and whether to send the secret again.

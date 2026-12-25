@@ -16,12 +16,15 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
+	"github.com/ChrisXHLeung/secrex/cli/internal/recipient"
 	"github.com/ChrisXHLeung/secrex/cli/internal/transport"
 )
 
 const (
 	maxControlFileBytes int64 = 4096
 	maxTitleFileBytes   int64 = 4096
+	// maxSessionFileBytes has room for a recipient envelope.
+	maxSessionFileBytes int64 = 65536
 )
 
 // App encapsulates the Secrex CLI command dispatcher and I/O streams.
@@ -107,6 +110,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.handleResult(a.runEnd(ctx, rest))
 	case "revoke":
 		return a.handleResult(a.runRevoke(ctx, rest))
+	case "keygen":
+		return a.handleResult(a.runKeygen(rest))
 	case "token":
 		return a.handleResult(a.runToken(rest))
 	default:
@@ -146,11 +151,14 @@ func (a *App) runHelp(args []string) int {
 	case "revoke":
 		a.printRevokeHelp(a.stdout())
 		return ExitOK
+	case "keygen":
+		a.printKeygenHelp(a.stdout())
+		return ExitOK
 	case "token":
 		a.printTokenHelp(a.stdout())
 		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use send, receive, end, revoke, or token)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use send, receive, end, revoke, keygen, or token)\n")
 		return ExitUsage
 	}
 }
@@ -242,6 +250,9 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	fs.Var(&emailFlags, "email-to", "")
 	keyFile := fs.String("key-file", "", "")
 	oidcRule := fs.String("oidc-rule", "", "")
+	var toKeys, toGitHub stringListFlag
+	fs.Var(&toKeys, "to-key", "")
+	fs.Var(&toGitHub, "to-github", "")
 	refuseKeyFlag(fs)
 
 	if err := parseFlags(fs, args, "send"); err != nil {
@@ -276,6 +287,10 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		}
 	}
 	keys := keySource{file: *keyFile, fileGiven: flagGiven(fs, "key-file"), env: env.key, consequence: nothingCreated}
+	recipients := recipientKeys{keys: toKeys, github: toGitHub}
+	if err := recipients.check(keys, flagGiven(fs, "password-out")); err != nil {
+		return err
+	}
 	if keys.given() && *passwordOut != "" {
 		return &Error{Code: ExitUsage, Message: "--password-out is only for the random password and cannot be used together with " + keys.name() + nothingCreated}
 	}
@@ -309,6 +324,13 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		return err
 	}
 
+	var publicKeySet *recipient.PublicKeys
+	if recipients.given() {
+		if publicKeySet, err = recipients.readLocal(a); err != nil {
+			return err
+		}
+	}
+
 	// Resolve the credentials before reading any input. A broken token file must not fall back to guest.
 	var token sendToken
 	oidc, err := resolveOIDC(origin, *oidcRule, flagGiven(fs, "oidc-rule"), env)
@@ -335,6 +357,23 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 			return err
 		}
 		defer crypto.Wipe(key)
+	}
+
+	// The public keys are complete and known to fit before any content is read.
+	kind := randomPassword
+	if key != nil {
+		kind = presetKey
+	}
+	var master, envelope []byte
+	if publicKeySet != nil {
+		kind = publicKeys
+		if err := recipients.addGitHub(ctx, a, publicKeySet); err != nil {
+			return err
+		}
+		if master, envelope, err = publicKeySet.NewEnvelope(); err != nil {
+			return &Error{Code: ExitUsage, Message: err.Error() + nothingCreated, Err: err}
+		}
+		defer crypto.Wipe(master)
 	}
 
 	var textBytes []byte
@@ -414,6 +453,9 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		APIToken:         token.value,
 		Key:              key,
 		KeyCheck:         keyCheck,
+
+		Master:            master,
+		RecipientEnvelope: envelope,
 	})
 	if err != nil {
 		if key != nil && client.IsPresetKeyMismatch(err) {
@@ -424,6 +466,9 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		}
 		if client.IsPresetKeyLimit(err) {
 			return &Error{Code: ExitServer, Message: err.Error() + nothingCreated, Err: err}
+		}
+		if kind == publicKeys {
+			return explainRefusedRecipients(err, attachment != nil)
 		}
 		if attachment != nil {
 			return explainRefusedAttachment(err)
@@ -446,6 +491,8 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 			RevokeCode string `json:"revokeCode,omitempty"`
 			// Present instead of the password if the sender provided the key.
 			KeyProvided bool `json:"keyProvided,omitempty"`
+			// Present instead of the password if the secret was encrypted for public keys: how many of each type.
+			PublicKeys map[string]int `json:"publicKeys,omitempty"`
 			// Present only with --email-to.
 			Email *client.EmailStatus `json:"email,omitempty"`
 		}{
@@ -456,6 +503,9 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 
 			KeyProvided: key != nil,
 		}
+		if kind == publicKeys {
+			outObj.PublicKeys = publicKeySet.Counts()
+		}
 		if !saved.password {
 			outObj.Password = res.Password
 		}
@@ -464,7 +514,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		}
 		var outcome emailOutcome
 		if emailTo != "" {
-			outcome = a.emailShare(ctx, res, emailTo, token, saveErr)
+			outcome = a.emailShare(ctx, res, emailTo, token, kind, saveErr)
 			outObj.Email = &outcome.status
 		}
 		enc := json.NewEncoder(a.stdout())
@@ -474,7 +524,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 			if emailTo != "" {
 				// Elsewhere, stderr may be a log that others can read.
 				if !isTerminalWriter(a.stderr()) {
-					return lostOutputError(outcome, key != nil || saved.password, err)
+					return lostOutputError(outcome, kind, saved.password, err)
 				}
 				// Do not lose the only copy of the secret's link, password, and revoke code.
 				enc = json.NewEncoder(a.stderr())
@@ -494,6 +544,8 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	}
 	fmt.Fprintf(a.stdout(), "Expires at:  %s\n", formatExpiryISO(res.ExpiresAt))
 	switch {
+	case kind == publicKeys:
+		fmt.Fprintf(a.stdout(), "Public keys: %s\n", publicKeySet.Summary())
 	case key != nil:
 		fmt.Fprintf(a.stdout(), "Key: the one you provided\n")
 	case saved.password:
@@ -512,13 +564,13 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	}
 	fmt.Fprintf(a.stdout(), "Secret ID:   %s\n", res.ID)
 	if emailTo == "" {
-		a.printHandover(res, saved, *passwordOut, "")
+		a.printHandover(res, saved, *passwordOut, "", kind)
 		return nil
 	}
 	// The secret's details are already shown, so nothing that happens to the email can lose them.
-	outcome := a.emailShare(ctx, res, emailTo, token, saveErr)
-	a.printEmailOutcome(emailTo, outcome, key != nil)
-	a.printHandover(res, saved, *passwordOut, outcome.status)
+	outcome := a.emailShare(ctx, res, emailTo, token, kind, saveErr)
+	a.printEmailOutcome(emailTo, outcome, kind)
+	a.printHandover(res, saved, *passwordOut, outcome.status, kind)
 	return outcome.err
 }
 
@@ -535,6 +587,7 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 	attachmentsDir := fs.String("attachments-dir", "", "")
 	sessionOut := fs.String("session-out", "", "")
 	endAfter := fs.Bool("end", false, "")
+	identityFile := fs.String("identity", "", "")
 	fs.Var(&refusedFlag{message: "--attachment" + removedAttachment + "use the ID in the email: secrex receive <ID>"}, "attachment", "")
 	refuseKeyFlag(fs)
 
@@ -558,6 +611,10 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 		fileGiven:   flagGiven(fs, "key-file") || flagGiven(fs, "password-file"),
 		env:         env.key,
 		consequence: notOpened,
+	}
+	identity := identitySource{file: *identityFile, fileGiven: flagGiven(fs, "identity"), env: env.identity}
+	if keys.given() && identity.given() {
+		return &Error{Code: ExitUsage, Message: keys.name() + " and " + identity.name() + " cannot be used together; keep only one of them" + notOpened}
 	}
 
 	var origin, id string
@@ -593,15 +650,13 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 	if id == "" && *urlFile == "" && *sessionFile == "" {
 		return &Error{Code: ExitUsage, Message: "give an ID or share link, or use --url-file <path|->"}
 	}
-	if err := checkSingleStdin(*urlFile, *keyFile, *sessionFile); err != nil {
+	if err := checkSingleStdin(*urlFile, *keyFile, *sessionFile, *identityFile); err != nil {
 		return err
 	}
-	// A link in a file may contain the key, which is known only after reading it.
+	// Whether the key must be typed is known only after reading a link, which may contain it, and after asking
+	// the server, because a private key may open the secret.
 	stdinUsed := *urlFile == "-" || *sessionFile == "-"
 	stdinError := &Error{Code: ExitUsage, Message: "cannot ask for the key, because stdin is already in use; use " + keyFlag + " <path> or " + keyEnv}
-	if stdinUsed && *urlFile == "" && !keys.given() {
-		return stdinError
-	}
 
 	var err error
 	expectedOrigin := protocol.DefaultOrigin
@@ -647,8 +702,9 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 	}
 
 	session := ""
+	var envelope []byte
 	if *sessionFile != "" {
-		rawSession, err := filesafe.ReadLimitedInput(*sessionFile, a.stdin(), maxControlFileBytes)
+		rawSession, err := filesafe.ReadLimitedInput(*sessionFile, a.stdin(), maxSessionFileBytes)
 		if err != nil {
 			return &Error{Code: ExitFile, Message: "failed to read session file", Err: err}
 		}
@@ -658,6 +714,11 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 			return &Error{Code: ExitUsage, Message: err.Error(), Err: err}
 		}
 		session = rec.Session
+		if rec.RecipientEnvelope != "" {
+			if envelope, err = crypto.DecodeBase64URL(rec.RecipientEnvelope); err != nil {
+				return &Error{Code: ExitUsage, Message: "invalid session file", Err: err}
+			}
+		}
 		if fromJSON {
 			if origin == "" {
 				origin = rec.Origin
@@ -684,14 +745,26 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 	if key != nil && keys.given() {
 		return &Error{Code: ExitUsage, Message: "the share URL already contains the password; do not provide " + keys.name() + " as well"}
 	}
+	if key != nil && identity.given() {
+		return &Error{Code: ExitUsage, Message: "the share URL already contains the password; do not provide " + identity.name() + " as well"}
+	}
 	askKey := key == nil && (!keys.given() || (*keyFile == "-" && a.stdinIsTerminal()))
-	if askKey && stdinUsed {
+	tryIdentity := key == nil && !keys.given()
+	if askKey && stdinUsed && !tryIdentity {
 		return stdinError
 	}
 	if keys.given() && !askKey {
 		if key, err = a.readKey(keys); err != nil {
 			return err
 		}
+	}
+
+	var chosenIdentity *recipient.PrivateKeys
+	if identity.given() {
+		if chosenIdentity, err = a.readIdentity(identity); err != nil {
+			return err
+		}
+		defer chosenIdentity.Wipe()
 	}
 
 	targets := receiveTargets{
@@ -715,6 +788,16 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 		Key:     key,
 		Session: session,
 	}
+	if tryIdentity {
+		if err := a.openWithIdentity(ctx, &input, envelope, identity, chosenIdentity); err != nil {
+			return err
+		}
+		defer crypto.Wipe(input.Master)
+		askKey = input.Master == nil
+		if askKey && stdinUsed {
+			return stdinError
+		}
+	}
 	var res client.ReceiveResult
 	if askKey {
 		res, err = a.receiveWithTypedKey(ctx, input)
@@ -722,6 +805,9 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 		res, err = a.client().Receive(ctx, input)
 		if client.IsUnavailable(err) && keys.given() && !keys.fileGiven {
 			err = &Error{Code: ExitServer, Message: err.Error() + " The key came from " + keyEnv + "; unset it to type the key instead.", Err: err}
+		}
+		if client.IsUnavailable(err) && input.Master != nil {
+			err = &Error{Code: ExitServer, Message: err.Error() + " Your private key matches, so the secret was opened or cancelled, or has expired.", Err: err}
 		}
 	}
 	if err != nil {
@@ -808,7 +894,7 @@ func (a *App) runEnd(ctx context.Context, args []string) error {
 		}
 	}
 
-	rawSession, err := filesafe.ReadLimitedInput(*sessionFile, a.stdin(), maxControlFileBytes)
+	rawSession, err := filesafe.ReadLimitedInput(*sessionFile, a.stdin(), maxSessionFileBytes)
 	if err != nil {
 		return &Error{Code: ExitFile, Message: "failed to read session file", Err: err}
 	}
@@ -929,21 +1015,27 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  secrex send                                 Type a text and send it\n")
 	b.WriteString("  secrex send --email-to sam@example.com      The same, and email it (closed-source server only, needs an account)\n")
 	b.WriteString("  secrex receive <ID>                         Open a secret by its ID\n")
+	b.WriteString("  secrex keygen                               Create a key pair to receive without a password\n")
+	b.WriteString("  secrex send --to-key age1pq1...             Send to a public key\n")
+	b.WriteString("  secrex send --to-github octocat             Send to the public SSH keys of a GitHub user\n")
 	b.WriteString("\n")
 	b.WriteString("Commands:\n")
 	b.WriteString("  send     Encrypt and create a new one-time secret\n")
 	b.WriteString("  receive  Claim a reading session and decrypt a secret\n")
 	b.WriteString("  end      End and destroy an active claimed reading session\n")
 	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
+	b.WriteString("  keygen   Create a post-quantum key pair to receive secrets without a password\n")
 	b.WriteString("  token    Save, check, or delete the API token used by send (closed-source server only)\n")
 	b.WriteString("  help     Show help for a command\n\n")
 	b.WriteString("API tokens, preset keys, GitHub Actions OIDC, and 'send --email-to' work only with the closed-source\n")
 	b.WriteString("server secrex.scaletag.top, not with the open-source server. Everything else works with both.\n\n")
 	b.WriteString("Security model:\n")
 	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
+	b.WriteString("  - Only 'send --to-github' connects to another server: it gets public keys from https://github.com.\n")
 	b.WriteString("  - Keys, tokens, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
-	b.WriteString("  - SECREX_TOKEN and SECREX_KEY can hold an API token and an extraction key. Child processes do not get them.\n")
-	b.WriteString("  - Only the text to send can be an argument (send --message). Arguments stay in the shell history, and other processes may see them.\n")
+	b.WriteString("  - SECREX_TOKEN, SECREX_KEY, and SECREX_IDENTITY can hold an API token, an extraction key, and a private key.\n")
+	b.WriteString("    Child processes do not get them.\n")
+	b.WriteString("  - Only the text to send can be an argument (send --message), besides public keys. Arguments stay in the shell history, and other processes may see them.\n")
 	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', and only to the host it belongs to.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
 	b.WriteString("Exit codes:\n")
@@ -992,7 +1084,21 @@ a saved token and cannot be combined with SECREX_TOKEN.
 Text given with --message stays in the shell history, and other processes on this computer may
 see it. For sensitive text, use --message-file -, or in CI a variable filled from a CI secret.
 
-Every secret is encrypted with an extraction key, which the recipient must enter. By default it is a
+With --to-key and --to-github, the secret is encrypted for public keys. There is no password: the
+recipient opens it with the ID and a private key. Every one of the keys can open it, but only the first
+to do so gets it. Both flags can be given more than once.
+  --to-key      A value that starts with "age1", or with an SSH key type such as "ssh-ed25519" and a
+                space, is a public key. Anything else is the path of a file with one public key per
+                line, where empty lines and lines that start with "#" are ignored. For a file whose name
+                starts like a key, write ./ in front of it. Supported: age1pq1... (post-quantum, from
+                'secrex keygen'), age1..., ssh-ed25519, and ssh-rsa.
+  --to-github   Gets the keys from https://github.com/<user name>.keys and uses all ssh-ed25519 and
+                ssh-rsa keys.
+SSH keys of other types are left out, and you are told how many. Keys that start with age1pq1 cannot be
+used together with any other type. Neither flag can be used with --key-file, SECREX_KEY, or
+--password-out. The server needs a version that supports public keys.
+
+Otherwise the secret is encrypted with an extraction key, which the recipient must enter. By default it is a
 random password, new for every secret and shown only to you. Give it to the recipient by phone or
 chat, never by email.
 
@@ -1015,6 +1121,8 @@ Flags:
   --expires <ttl>         Unread link lifetime: 15m (15), 1h (60), 1d (1440), or 7d (10080, default)
   --url-out <file>        Save share URL to a new 0600 file
   --key-file <path|->     Read a preset key from file or '-' for stdin, where it is hidden if you type it
+  --to-key <key|path>     Encrypt for a public key, or for those in a file, instead of using a password
+  --to-github <user name> Encrypt for the public SSH keys of a GitHub user instead of using a password
   --password-out <file>   Save the random password to a new 0600 file (omitted from stdout)
   --revoke-out <file>     Save private revoke JSON record to a new 0600 file (omitted from stdout)
   --email-to <address>    Email the ID and instructions to one recipient (closed-source server only,
@@ -1027,8 +1135,8 @@ Flags:
 
 func (a *App) printReceiveHelp(w io.Writer) {
 	fmt.Fprintf(w, `Usage:
-  secrex receive <ID> [flags]          Asks for the key
-  secrex receive <share link> [flags]  Asks for the key
+  secrex receive <ID> [flags]          Uses your private key, or asks for the password
+  secrex receive <share link> [flags]  The same
   secrex receive [flags]               For scripts: --url-file
 
 Claims a single-read Secrex session, authenticates and decrypts the bundle in memory,
@@ -1045,6 +1153,18 @@ With an argument and none of --out, --stdout, --title-out, --attachments-dir, an
 the text is shown as with --stdout. Without an argument, at least one of them is required.
 In a terminal, control characters in the text are shown as codes such as \x1b; use --out to
 get the exact text.
+
+Without a password from --key-file, SECREX_KEY, or the link, the server is asked first whether the secret
+was sent to a public key. If so, it is opened with a private key, and no password is asked for. The
+private key is read with --identity, then from the environment variable SECREX_IDENTITY, which holds the
+key itself and not a path. Without either, these files are tried:
+  secrex/identity.txt in your configuration directory (see 'secrex keygen --help')
+  ~/.ssh/id_ed25519
+  ~/.ssh/id_rsa
+A private key is an age key (AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1...) or an SSH key of the type
+ssh-ed25519 or ssh-rsa. If an SSH key has a passphrase, it is asked for only if the key matches the secret,
+with up to 3 tries. If no private key matches, the secret stays unread. --identity and SECREX_IDENTITY cannot
+be used together with a password.
 
 The extraction key is the password or preset key that you got from the sender. It is never an argument.
 It is read with --key-file, then from the environment variable SECREX_KEY, both with one try, and
@@ -1067,6 +1187,8 @@ Flags:
   --key-file <path|->      Read the extraction key from file or stdin (default: SECREX_KEY, then hidden
                            prompt; omit if the URL file contains #<password>)
   --password-file <path|-> The same as --key-file
+  --identity <path|->      Read the private key from file or stdin (default: SECREX_IDENTITY, then the
+                           files above)
   --session-file <path|->  Reuse an existing reading session file or raw session token
   --host <host>            Expected Secrex HTTPS host (default: secrex.scaletag.top)
   --out <file>             Write decrypted text to a new 0600 file (mutually exclusive with --stdout)

@@ -8,6 +8,7 @@ CI 的 job 可以发送密信，也可以打开密信。这一页以 GitHub Acti
 | --- | --- | --- |
 | 不用账户[发送](#发送证书)，每次随机生成新密码 | 可以 | 可以 |
 | [打开密信](#在-ci-里接收) | 可以 | 可以 |
+| [用公钥发送](#用公钥发送)，不需要密码 | 可以 | 可以 |
 | [GitHub Actions OIDC](#github-actions-里不用存-token)，不用存 token | 不可以 | 可以 |
 | 把 [API token](#使用-api-token) 放在 `SECREX_TOKEN` 里 | 不可以 | 可以 |
 | 发送时把[预设 key](#预设-key) 放在 `SECREX_KEY` 里 | 不可以 | 可以 |
@@ -74,9 +75,52 @@ jobs:
 - 使用 `--attachments-dir` 时，和附件一起发来的文字会存成 `secrex-text.txt`，放在新建的文件夹里，例如 `secrex-20300101-091500`。加上 `--stdout`，文字会改为输出到日志。
 - 密信只能打开一次，用同一个 ID 重跑 job 会以退出码 `4` 结束。新的密信有新的 ID，要放进 `SECREX_ID`；没有用预设 key 时，还有新的密码，要放进 `SECREX_KEY`。
 
+## 用公钥发送
+
+使用公钥时没有密码要转交，收件人只需要 ID。
+
+**先准备一次。** 在你的电脑上运行：
+
+```sh
+secrex keygen --out ci-identity.txt > ci-public.txt
+```
+
+- 在发件人的 GitHub 仓库里，把 `ci-public.txt` 的内容存成变量（variables）`SECREX_PUBLIC_KEY`。
+- 在收件人的 GitHub 仓库里，把 `ci-identity.txt` 的内容存成 secret `SECREX_IDENTITY`。
+
+**发送的 job** 用这个 step 代替[第一个例子](#发送证书)里的：
+
+```yml
+      - name: Send the certificate
+        env:
+          SECREX_PUBLIC_KEY: ${{ vars.SECREX_PUBLIC_KEY }}
+        run: |
+          umask 077
+          secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
+```
+
+如果要发给在 GitHub 上有 SSH 公钥的人，把 `--to-key` 换成 `--to-github octocat`，写对方的用户名。这时 `secrex.json` 里没有 `password`，而是有 `publicKeys`。
+
+**接收的 job** 用这个 step：
+
+```yml
+      - name: Receive the certificate
+        env:
+          SECREX_ID: ${{ vars.SECREX_ID }}
+          SECREX_IDENTITY: ${{ secrets.SECREX_IDENTITY }}
+        run: secrex receive "$SECREX_ID" --host secrex.example.com --attachments-dir received
+```
+
+- `SECREX_IDENTITY` 的值是私钥本身，不是路径。`--identity <path|->` 优先于它。如果设置了但内容为空，会报错，密信仍是未打开的状态。
+- `SECREX_IDENTITY` 不能和 `SECREX_KEY` 或 `--key-file` 一起用，`--to-key` 和 `--to-github` 也不能，否则退出码是 `2`。
+- 带口令的 SSH 私钥不能在 job 里使用，因为 Secrex 在那里无法询问口令，退出码是 `2`。
+- 每封密信都用同一对密钥，只有 `SECREX_ID` 会变。
+
+支持的全部公钥类型见[公钥](CLI_GUIDE.zh-CN.md#公钥)。
+
 ## 输出文件
 
-`secrex.json` 里有 ID、分享链接、到期时间和撤回码。没有用预设 key 时，还有密码。
+`secrex.json` 里有 ID、分享链接、到期时间和撤回码。没有用预设 key 或公钥时，还有密码。
 
 - `--json > "$RUNNER_TEMP/secrex.json"` 把这些值写进文件，所以它们不会出现在日志里。用了 `umask 077`，只有运行 job 的用户能读取这个文件。
 - 在 GitHub 提供的 runner 上，job 结束后这个文件就没有了。
@@ -160,11 +204,13 @@ secrex send --attach certificates --email-to sam@example.com --json > "$RUNNER_T
 
 - 例子通过 `env` 传入内容，写成 `"$MESSAGE"`，shell 只把它当作普通文字。如果在 `run` 里写 `${{ secrets.MESSAGE }}`，GitHub 会把文字原样放进脚本，其中的一部分可能被 shell 当成命令执行。
 - 命令里不接受 key 和 token，写 `--key` 会报错。
-- `SECREX_KEY`、`SECREX_TOKEN` 和 GitHub 的请求凭证都不会传给 Secrex 启动的其他程序。
+- `SECREX_KEY`、`SECREX_IDENTITY`、`SECREX_TOKEN` 和 GitHub 的请求凭证都不会传给 Secrex 启动的其他程序。
 
 ## 出错时
 
 - **接收时退出码 `4`**：ID 或 key 不对，或者密信已经被打开、撤回或到期。这几种情况，服务器的回答都一样。key 不对不会用掉密信。
+  使用 `SECREX_IDENTITY` 或 `--identity` 时，也可能是密信需要的是密码。
+- **用私钥接收时退出码 `5`**：私钥和密信对不上。密信仍是未打开的状态。
 - **接收时退出码 `6`**：有一部分内容没能保存。日志里会写明缺了什么，以及在什么时间之前可以重新接收，最多是打开后 5 分钟。见[有内容没能保存时](CLI_GUIDE.zh-CN.md#有内容没能保存时)。
 - **使用 `--email-to` 发送时退出码 `7`**：密信已经创建，但邮件没有发出或无法确认。文件里的 `id` 就是密信的 ID。如果文件里的 `email` 是 `unconfirmed`，收件人可能收到了邮件，也可能没有收到。
 - **输出文件写不进去**，例如磁盘已满：密信已经创建，但输出里的值会丢失。使用 `--email-to` 时，报错会说明邮件有没有发出，以及要不要重新发送。

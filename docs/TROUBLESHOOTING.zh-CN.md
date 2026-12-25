@@ -44,6 +44,26 @@
 | `Too many secrets are being created. Try again shortly.` | 等一分钟再发送。 |
 | `Secrex is currently at capacity.` | 服务器暂时已满，请稍后再试。 |
 
+## 公钥
+
+出现下面的提示时，密信没有发出，或者还没有打开。详细说明见[公钥](CLI_GUIDE.zh-CN.md#公钥)。
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| `This server may be an older version that does not support --to-key and --to-github` | 需要服务器的管理员[更新](SELF_HOSTING.zh-CN.md#更新)。使用密码仍然可以发送。 |
+| `no file with this name can be read` | 检查路径，或公钥的开头。SSH 公钥要加引号。 |
+| `this is a private key, not a public key` | 改用公钥。`secrex keygen` 生成的，在以 `# public key:` 开头的那一行；SSH 的，在以 `.pub` 结尾的文件里。 |
+| `cannot be used together with other public keys` | 为以 `age1pq1` 开头的公钥发一封密信，为其他公钥另发一封。 |
+| `there are too many public keys` | 分成几封密信，每封用一部分公钥。 |
+| `GitHub does not have this user` | 检查用户名。 |
+| `has no supported public key (ssh-ed25519 or ssh-rsa)` | 这个 GitHub 用户没有 Secrex 能用的公钥。用 `--to-key` 指定收件人的其他公钥。 |
+| 运行 `secrex keygen` 后出现 `already exists and was not changed` | 这个位置已经有私钥，它的公钥在以 `# public key:` 开头的那一行。要生成另一对密钥，用 `--out`。 |
+| `no private key for this secret was found` | 用 `--identity` 指定存放私钥的文件。这条提示上面几行列出了试过哪些文件。 |
+| `does not match any public key that this secret was sent to` | 换一个私钥，或问发件人用的是哪个公钥。 |
+| `there is no unread secret for a public key with this ID` | 如果发件人给了你密码，去掉 `--identity`，或取消设置 `SECREX_IDENTITY`。否则检查 ID 和 `--host`。密信也可能已经被打开、撤回或过期。 |
+| `it has a passphrase, which cannot be asked for` | 在终端里运行，或使用没有口令的私钥。 |
+| `could not check how to open the secret` | 连不上服务器，或服务器的回答不正常。请重新运行命令。 |
+
 ## 预设 key 和 GitHub Actions
 
 只有闭源 Server（`secrex.scaletag.top`）才有这些功能。下面的情况都没有创建密信。

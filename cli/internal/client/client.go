@@ -87,10 +87,14 @@ type SendInput struct {
 	Key []byte
 	// KeyCheck is set together with Key. See transport.Request.
 	KeyCheck string
+	// Master and RecipientEnvelope are set together for a secret that the recipient opens with a private key.
+	// The envelope is the master secret encrypted for the recipient's public keys. Key must be nil then.
+	Master            []byte
+	RecipientEnvelope []byte
 }
 
 // SendResult holds the share link and optional private revoke code returned by Send. Password is the random
-// key, and empty if SendInput has a Key.
+// key, and empty if SendInput has a Key or a Master.
 type SendResult struct {
 	Origin     string
 	ID         string
@@ -107,6 +111,9 @@ type ReceiveInput struct {
 	ID      string
 	Key     []byte
 	Session string
+	// Master is the decrypted RecipientEnvelope and takes the place of Key.
+	Master            []byte
+	RecipientEnvelope []byte
 }
 
 // ReceiveResult holds the active session metadata and decrypted bundle returned by Receive.
@@ -118,6 +125,8 @@ type ReceiveResult struct {
 	ExpiresAt   int64
 	RemainingMs int64
 	Bundle      *crypto.DecryptedBundle
+	// RecipientEnvelope is that of ReceiveInput. Receiving again needs it, and the server no longer has it.
+	RecipientEnvelope []byte
 }
 
 // EndInput holds inputs for ending and destroying an active Secrex reading session.
@@ -231,11 +240,18 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 		return SendResult{}, fmt.Errorf("%w: unsupported lifetime %d minutes", protocol.ErrInvalidLifetime, lifetime)
 	}
 
-	sealed, err := crypto.EncryptSecretBundle(crypto.BundleInput{
-		Title:   in.Title,
-		Text:    in.Text,
-		Archive: in.Archive,
-	}, in.Key)
+	recipientMode := in.Master != nil || in.RecipientEnvelope != nil
+	if recipientMode && (in.Key != nil || in.KeyCheck != "" ||
+		len(in.RecipientEnvelope) == 0 || len(in.RecipientEnvelope) > crypto.MaxRecipientEnvelopeBytes) {
+		return SendResult{}, fmt.Errorf("%w: invalid recipient envelope", crypto.ErrInvalidInput)
+	}
+	bundle := crypto.BundleInput{Title: in.Title, Text: in.Text, Archive: in.Archive}
+	var sealed crypto.SealedSecret
+	if recipientMode {
+		sealed, err = crypto.EncryptSecretBundleWithMaster(bundle, in.Master)
+	} else {
+		sealed, err = crypto.EncryptSecretBundle(bundle, in.Key)
+	}
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -255,6 +271,8 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 		Attachment:       sealed.Payload.Attachment,
 		AttachmentNonce:  sealed.Payload.AttachmentNonce,
 		ExpiresInMinutes: lifetime,
+
+		RecipientEnvelope: crypto.EncodeBase64URL(in.RecipientEnvelope),
 	})
 	if err != nil {
 		return SendResult{}, fmt.Errorf("%w: failed to encode request", crypto.ErrInvalidInput)
@@ -298,6 +316,46 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 	return res, nil
 }
 
+// maxUnlockResponseBytes is far above the largest envelope in base64url and JSON.
+const maxUnlockResponseBytes = 65536
+
+// Unlock gets the recipient envelope of an unread secret without opening it. It returns nil if the server
+// answers 404: the secret has a password, is not available, or the server is too old for recipient keys.
+// Everything else that is not a valid envelope is an error.
+func (c *Client) Unlock(ctx context.Context, rawOrigin, id string) ([]byte, error) {
+	origin, err := protocol.ValidateOrigin(rawOrigin)
+	if err != nil {
+		return nil, err
+	}
+	if !crypto.IsValidID(id) {
+		return nil, fmt.Errorf("%w: invalid secret id", crypto.ErrInvalidInput)
+	}
+	resp, err := c.transport().Do(ctx, transport.Request{
+		Origin:           origin,
+		Path:             "/api/secrex/" + id + "/unlock",
+		MaxResponseBytes: maxUnlockResponseBytes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case 200:
+	case 404:
+		return nil, nil
+	default:
+		return nil, parseServerError(resp)
+	}
+	var answer protocol.UnlockResponse
+	if json.Unmarshal(resp.Body, &answer) != nil {
+		return nil, &transport.Error{Message: "invalid unlock response from server"}
+	}
+	envelope, err := crypto.DecodeBase64URLRange(answer.RecipientEnvelope, 1, crypto.MaxRecipientEnvelopeBytes)
+	if err != nil {
+		return nil, &transport.Error{Message: "invalid unlock response from server"}
+	}
+	return envelope, nil
+}
+
 // Receive claims the reading session via POST /api/secrex/<id>/claim and authenticates/decrypts
 // the payload entirely in memory before returning any plaintext. If the server opened the secret but its
 // content did not arrive or is damaged, the result has a Session together with the error, so that the
@@ -321,7 +379,12 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 		return ReceiveResult{}, fmt.Errorf("%w: invalid session token", protocol.ErrInvalidSessionRecord)
 	}
 
-	keys, err := crypto.DeriveSecretKeys(in.ID, in.Key)
+	var keys crypto.SecretKeys
+	if in.Master != nil {
+		keys, err = crypto.DeriveMasterKeys(in.Master)
+	} else {
+		keys, err = crypto.DeriveSecretKeys(in.ID, in.Key)
+	}
 	if err != nil {
 		return ReceiveResult{}, err
 	}
@@ -336,7 +399,7 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 	}
 	defer crypto.Wipe(reqBody)
 
-	opened := ReceiveResult{Origin: origin, ID: in.ID, Session: session}
+	opened := ReceiveResult{Origin: origin, ID: in.ID, Session: session, RecipientEnvelope: in.RecipientEnvelope}
 	resp, err := c.transport().Do(ctx, transport.Request{
 		Origin:           origin,
 		Path:             "/api/secrex/" + in.ID + "/claim",
