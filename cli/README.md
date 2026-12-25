@@ -142,7 +142,7 @@ Without a key, `send` creates a random password of 256 bits. It is shown once, i
 - Closed-source server only. The CLI sends `{"email": "..."}` to `POST /api/secrex/public-keys/lookup`, without credentials, and encrypts for all keys in the answer (1 to 5), each of which must be a valid `age1pq1...` key. The CLI cannot check whose keys they are.
 - The address follows the rules of `--email-to`. It is never part of a URL.
 - `--expires` can be `15m`, `1h`, or `1d` (default). `7d` exits with `2` before any network request.
-- No published key exits with `4`; the server does not say whether the account exists. A server without this feature also exits with `4`. Nothing is created.
+- If the account does not exist or has published no key, `secrex.scaletag.top` still returns a valid public key, but nobody has its private key. The secret is created as usual with exit code `0` and without a notice, and nobody can open it. An empty list of keys, or a server without this feature, exits with `4`, and nothing is created.
 - An API token is not needed. If there is one, it is used only to create the secret. `--email-to`, `--oidc-rule`, and `--attach` can be added.
 - **Exits with `2`** if given more than once, or together with `--to-code`, `--to-key`, `--to-github`, `--key-file`, `SECREX_KEY`, or `--password-out`.
 

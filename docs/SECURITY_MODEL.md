@@ -42,7 +42,7 @@ sequenceDiagram
 | `--to-code` | From the Secrex server, which got it from the `secrex receive --wait` that shows the code |
 | `--to` (closed-source server only) | From the Secrex server, on which it was published with an API token of the account with this email address |
 
-With `--to-code` and `--to`, the CLI encrypts for the public key that the server sends. It checks that this is a valid post-quantum key, but it cannot check whose key it is. If the server sent a different key, whoever has the private key for that one could decrypt the content. With `--to-key`, the server has no part in choosing the key.
+With `--to-code` and `--to`, the CLI encrypts for the public key that the server sends. It checks that this is a valid post-quantum key, but it cannot check whose key it is. If the server sent a different key, whoever has the private key for that one could decrypt the content. With `--to-key`, the server has no part in choosing the key. If there is no account with the email address given with `--to`, or it has published no key, the server returns a valid public key for which nobody has the private key. Nobody can open a secret that was sent to it.
 
 The code is not a part of the encryption. Anyone who has it can get the public key from the server, and can send the one secret that it allows. `secrex receive --wait` does not show who sent the secret.
 
