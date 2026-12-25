@@ -86,7 +86,8 @@ Only the closed-source server (`secrex.scaletag.top`) has these. Details are und
 
 | What you see | What it means and what to do |
 | --- | --- |
-| `no public key is published for` | There is no account with this email address, or it has published no key. Nothing was sent. The recipient can run `secrex keygen --publish` or `secrex key publish`. |
+| `no public key is published for` | The server returned an empty list of public keys for this email address. Nothing was sent, and the exit code is `4`. `secrex.scaletag.top` does not answer this way; see the next entry. |
+| `secrex send --to` succeeds, but the recipient cannot open the secret | One possible cause: when the secret was sent, there was no account with this email address, or it had published no key. `secrex send` does not show this, and nobody can open that secret. The recipient first publishes a key with `secrex keygen --publish` or `secrex key publish`, and then the sender sends the content again. |
 | `--expires can be at most 1d with --to` | Use `15m`, `1h`, or `1d`, or leave out `--expires`. |
 | `requires an API token, but none is saved` | Run `secrex token set`, or set `SECREX_TOKEN`. |
 | `this server does not support public keys of accounts` | You are using an open-source server or an older version. Use `--to-key` or `--to-code`. |

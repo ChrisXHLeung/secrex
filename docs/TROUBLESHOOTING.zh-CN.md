@@ -86,7 +86,8 @@
 
 | 看到的提示或现象 | 含义和处理方法 |
 | --- | --- |
-| `no public key is published for` | 这个邮箱没有账户，或账户没有发布公钥。什么都没有发出。收件人可以运行 `secrex keygen --publish` 或 `secrex key publish`。 |
+| `no public key is published for` | 服务器为这个邮箱返回的公钥列表是空的。什么都没有发出，退出码是 `4`。`secrex.scaletag.top` 不会这样回答，见下一条。 |
+| `secrex send --to` 发送成功，但收件人打不开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥。`secrex send` 不会显示这一点，那封密信没有人能打开。收件人先用 `secrex keygen --publish` 或 `secrex key publish` 发布公钥，然后发件人重新发送内容。 |
 | `--expires can be at most 1d with --to` | 改用 `15m`、`1h` 或 `1d`，或不写 `--expires`。 |
 | `requires an API token, but none is saved` | 运行 `secrex token set`，或设置 `SECREX_TOKEN`。 |
 | `this server does not support public keys of accounts` | 你连接的是开源 Server，或版本较旧。可以用 `--to-key` 或 `--to-code`。 |

@@ -446,7 +446,7 @@ secrex send --to sam@example.com
 - The secret is encrypted for all published keys of the account. Each of them can open it, but it opens only once.
 - The recipient opens it with `secrex receive` and the ID, as [above](#open-with-a-private-key). `--email-to` can be added to email the ID.
 - `--expires` can be `15m`, `1h`, or `1d`. The default is `1d`.
-- If there is no account with this address, or it has published no key, nothing is sent, and the exit code is `4`. Secrex does not say which of the two it is.
+- If there is no account with this address, or it has published no key, the server still returns a public key that looks valid, but nobody has its private key. The secret is sent as usual, with exit code `0` and no notice, but nobody can open it. It is deleted when `--expires` runs out, after 1 day at most.
 - `--to` can be used once. It cannot be combined with `--to-code`, `--to-key`, `--to-github`, `--key-file`, `SECREX_KEY`, or `--password-out`.
 
 [Who provides the public key](SECURITY_MODEL.md#who-provides-the-public-key) describes the role of the server.
