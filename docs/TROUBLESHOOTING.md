@@ -2,7 +2,7 @@
 
 [中文](TROUBLESHOOTING.zh-CN.md) · [Back to the README](../README.md)
 
-Find the message you see, or part of it, and follow the advice next to it. API tokens, preset keys, GitHub Actions OIDC, and email exist only on the closed-source server (`secrex.scaletag.top`), not on the open-source server that you run yourself.
+Find the message you see, or part of it, and follow the advice next to it. API tokens, preset keys, published public keys, GitHub Actions OIDC, and email exist only on the closed-source server (`secrex.scaletag.top`), not on the open-source server that you run yourself.
 
 ## Installing
 
@@ -44,6 +44,22 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | `Too many secrets are being created. Try again shortly.` | Wait a minute and send again. |
 | `Secrex is currently at capacity.` | The server is full for now. Try again later. |
 
+## Sending with a code
+
+Details are under [Send with a code](CLI_GUIDE.md#send-with-a-code).
+
+| What you see | What it means and what to do |
+| --- | --- |
+| `invalid code: a code has 12 letters and digits` | Copy the whole code. No request was sent. |
+| `this code was already used or cancelled, or has expired, or it was never valid on this server` | No secret was created. The recipient runs `secrex receive --wait` again for a new code. If the recipient uses `--host`, use the same one. |
+| `this server does not support waiting for a secret with a code` | The server is an older version, and its operator can [update it](SELF_HOSTING.md#update). Nothing was created. |
+| `it is not known whether the secret was created` | The connection broke while sending. If the recipient's command shows the secret, it was sent. Otherwise, send it again with a new code. |
+| `no secret was received: the code has expired or is no longer valid` | Nobody sent a secret in time. Run `secrex receive --wait` again. `--expires 1h` makes the code work for 1 hour. |
+| `could not ask the server for the secret` | The connection is interrupted. Secrex goes on trying until the code expires. |
+| `It cannot be received again, because its private key existed only in this command.` | The secret arrived, but not all of it could be received or saved. The sender sends it again with a new code. |
+| `Too many requests. Try again shortly.` | Wait a minute and run the command again. On your own server, see [Client addresses](SELF_HOSTING.md#client-addresses). |
+| `--wait creates its own key for a new secret and cannot be used together with` | Leave out the option that the message names, or unset the environment variable. No code was created. |
+
 ## Public keys
 
 In all of these cases, nothing was sent, or the secret was not opened. Details are under [Public keys](CLI_GUIDE.md#public-keys).
@@ -63,6 +79,22 @@ In all of these cases, nothing was sent, or the secret was not opened. Details a
 | `there is no unread secret for a public key with this ID` | If the sender gave you a password, leave out `--identity` or unset `SECREX_IDENTITY`. Otherwise check the ID and `--host`. The secret may have been opened or cancelled, or has expired. |
 | `it has a passphrase, which cannot be asked for` | Run the command in a terminal, or use a private key without a passphrase. |
 | `could not check how to open the secret` | The server could not be reached or gave an unexpected answer. Run the command again. |
+
+## Public keys of an account
+
+Only the closed-source server (`secrex.scaletag.top`) has these. Details are under [Public keys of an account](CLI_GUIDE.md#public-keys-of-an-account).
+
+| What you see | What it means and what to do |
+| --- | --- |
+| `no public key is published for` | There is no account with this email address, or it has published no key. Nothing was sent. The recipient can run `secrex keygen --publish` or `secrex key publish`. |
+| `--expires can be at most 1d with --to` | Use `15m`, `1h`, or `1d`, or leave out `--expires`. |
+| `requires an API token, but none is saved` | Run `secrex token set`, or set `SECREX_TOKEN`. |
+| `this server does not support public keys of accounts` | You are using an open-source server or an older version. Use `--to-key` or `--to-code`. |
+| `The key pair was created, and the private key is saved in` | The public key was not published. `secrex key publish` publishes it. |
+| `may have been published` or `may have been deleted` | The answer of the server did not arrive. `secrex key list` shows the published keys. |
+| `this public key is already published for your account` | `secrex key list` shows it. |
+| `your account already has 5 public keys` | `secrex key delete` with an ID from `secrex key list` deletes one. |
+| `your account has no public key with this ID` | Copy the ID from `secrex key list`. |
 
 ## Preset keys and GitHub Actions
 

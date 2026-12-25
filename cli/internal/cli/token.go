@@ -54,8 +54,9 @@ type sendToken struct {
 
 // resolveToken returns the token for origin: the one in SECREX_TOKEN if it belongs to that host, and the
 // saved one otherwise. SECREX_TOKEN belongs to the default host unless SECREX_TOKEN_HOST names another one.
-// A token that is set but unusable is an error and never falls back to another one or to guest.
-func (a *App) resolveToken(origin, envToken string) (sendToken, error) {
+// A token that is set but unusable is an error and never falls back to another one or to guest. consequence ends the
+// message about such a token.
+func (a *App) resolveToken(origin, envToken, consequence string) (sendToken, error) {
 	if envToken != "" {
 		owner := protocol.DefaultOrigin
 		if host := os.Getenv(tokenHostEnv); host != "" {
@@ -67,7 +68,7 @@ func (a *App) resolveToken(origin, envToken string) (sendToken, error) {
 		if owner == origin {
 			value := strings.TrimSpace(envToken)
 			if !protocol.IsValidAPIToken(value) {
-				return sendToken{}, &Error{Code: ExitUsage, Message: "invalid API token format in " + tokenEnv + " (expected sxt_ followed by 43 characters); no secret was created"}
+				return sendToken{}, &Error{Code: ExitUsage, Message: "invalid API token format in " + tokenEnv + " (expected sxt_ followed by 43 characters)" + consequence}
 			}
 			return sendToken{
 				value: value,
@@ -226,16 +227,16 @@ func (a *App) printTokenHelp(w io.Writer) {
   secrex token status [--host <host>]
   secrex token delete [--host <host>]
 
-Manages the optional API token that 'secrex send' uses to identify you. One token can be
-saved per host, and it is sent only to that host. Without a token, secrets are sent as a
-guest. receive, end, and revoke never use a token.
+Manages the optional API token that 'secrex send', 'secrex key', and 'secrex keygen --publish' use
+to identify you. One token can be saved per host, and it is sent only to that host. Without a token,
+secrets are sent as a guest. receive, end, and revoke never use a token.
 
 API tokens work only with the closed-source server secrex.scaletag.top, not with the
 open-source server.
 
-For CI, 'secrex send' can take the token from the environment variable SECREX_TOKEN instead,
-or do without one with --oidc-rule (see 'secrex send --help'). The commands below are only
-about saved tokens.
+For CI, these commands can take the token from the environment variable SECREX_TOKEN instead,
+and 'secrex send' can do without one with --oidc-rule (see 'secrex send --help'). The commands
+below are only about saved tokens.
 
 Commands:
   set     Save a token, replacing any previous one. Type it at the hidden prompt or pass it

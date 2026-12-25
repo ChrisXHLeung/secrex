@@ -2,7 +2,7 @@
 
 **[中文](README.zh-CN.md)**
 
-Send a password, a note, or a small file or folder that can be opened only once. Everything is encrypted on your computer before it is uploaded, so the server cannot read it.
+Send a password, a note, or a small file or folder that can be opened only once. Everything is encrypted on your computer before it is uploaded, and the server stores only the encrypted content.
 
 This repository contains two open-source programs ([MIT](LICENSE)):
 
@@ -20,6 +20,33 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
 Run it in Git Bash or WSL on Windows (x64), or in the terminal on Linux (x64) or a Mac with Apple silicon. If its last line says so, open a new terminal afterwards. [More about installing](docs/CLI_GUIDE.md#install)
+
+## Send with a code
+
+The recipient runs this command and leaves it open:
+
+```sh
+secrex receive --wait --host secrex.example.com
+```
+
+It shows a code:
+
+```text
+Code: ABCD-EFGH-2345
+It works for one secret, until 2030-01-01T09:15:00Z. The sender runs:
+
+  secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
+
+Waiting for the secret. Press Ctrl+C to stop.
+```
+
+The recipient gives the code to the sender, who runs the command that is shown:
+
+```sh
+secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
+```
+
+The sender types the text, and it appears in the recipient's terminal a few seconds later. There is no password and no ID to pass on. The code works for 15 minutes, or for 1 hour with `--expires 1h`. To send a file or folder, add `--attach certificates`. Details: [Send with a code](docs/CLI_GUIDE.md#send-with-a-code)
 
 ## Example: send a certificate from CI
 
@@ -151,7 +178,7 @@ The sender and the recipient then add `--host` with your domain name to every co
 
 ```mermaid
 flowchart LR
-    A["Sender's computer<br>encrypts"] -->|encrypted content| S["Secrex server<br>cannot read it"]
+    A["Sender's computer<br>encrypts"] -->|encrypted content| S["Secrex server<br>stores only encrypted content"]
     S -->|once| B["Recipient's computer<br>decrypts"]
     A -.->|ID and password, given by the sender| B
 ```
@@ -159,6 +186,8 @@ flowchart LR
 The CLI creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
 
 With `--to-key` or `--to-github`, a random key takes the place of the password. The CLI encrypts it for the recipient's public keys, and the server passes it on in this form. Only a matching private key can decrypt it.
+
+With `--to-code`, the public key comes from the recipient's `secrex receive --wait` by way of the server. The server provides this key, and the CLI cannot check whose key it is. See [Security and privacy](docs/SECURITY_MODEL.md#who-provides-the-public-key).
 
 ## The closed-source service secrex.scaletag.top
 
@@ -168,6 +197,7 @@ With `--to-key` or `--to-github`, a random key takes the place of the password. 
 - **Sent secrets page**, which shows whether each secret was read.
 - **Email.** `--email-to sam@example.com` emails the ID and instructions to the recipient. The email does not contain the password; you give it to the recipient separately. An account can send at most 10 emails in any 24 hours, and the **Sent secrets** page shows how many are left. Sending without email does not count.
 - **Preset keys**, to use one agreed key for many secrets.
+- **Published public keys.** `secrex keygen --publish` creates a key pair and publishes the public key for your account. `secrex key publish`, `secrex key list`, and `secrex key delete` manage the published keys. `secrex send --to sam@example.com` encrypts for the keys of the account with this email address, and the sender needs no account. [Details](docs/CLI_GUIDE.md#public-keys-of-an-account)
 - **GitHub Actions OIDC**, to send from a job [without a stored token](docs/CI.md#github-actions-without-a-stored-token).
 - **Website in 9 languages**, with optional two-factor authentication for signing in.
 
@@ -175,7 +205,7 @@ How to register and use them: <https://secrex.scaletag.top/help>
 
 ## More
 
-- [Send files](docs/CLI_GUIDE.md#send-files) · [Public keys](docs/CLI_GUIDE.md#public-keys) · [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret) · [Use in CI](docs/CI.md) · [All options](docs/CLI_GUIDE.md)
+- [Send files](docs/CLI_GUIDE.md#send-files) · [Send with a code](docs/CLI_GUIDE.md#send-with-a-code) · [Public keys](docs/CLI_GUIDE.md#public-keys) · [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret) · [Use in CI](docs/CI.md) · [All options](docs/CLI_GUIDE.md)
 - [Common problems](docs/TROUBLESHOOTING.md) · [Security and privacy](docs/SECURITY_MODEL.md)
 - [Development](docs/DEVELOPMENT.md) · [CLI reference for scripts](cli/README.md)
 

@@ -99,7 +99,7 @@ secrex keygen --out ci-identity.txt > ci-public.txt
           secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-To send to a person with SSH keys on GitHub, use `--to-github octocat` with their user name instead of `--to-key`. `secrex.json` then has `publicKeys` instead of `password`.
+To send to a person with SSH keys on GitHub, use `--to-github octocat` with their user name instead of `--to-key`. To send to a person who waits with [`secrex receive --wait`](CLI_GUIDE.md#send-with-a-code), use `--to-code` with their code; the recipient's command then receives the secret by itself. On `secrex.scaletag.top`, `--to sam@example.com` sends to the [public keys of an account](CLI_GUIDE.md#public-keys-of-an-account), with or without a token. In all of these cases, `secrex.json` has `publicKeys` instead of `password`.
 
 **The job that receives** uses this step:
 
@@ -112,7 +112,8 @@ To send to a person with SSH keys on GitHub, use `--to-github octocat` with thei
 ```
 
 - `SECREX_IDENTITY` holds the private key itself, not a path. `--identity <path|->` is used before it. If it is set but empty, that is an error, and the secret stays unopened.
-- `SECREX_IDENTITY` cannot be used together with `SECREX_KEY` or `--key-file`, and `--to-key` and `--to-github` cannot either. The exit code is then `2`.
+- `SECREX_IDENTITY` cannot be used together with `SECREX_KEY` or `--key-file`, and `--to-key`, `--to-github`, `--to-code`, and `--to` cannot either. The exit code is then `2`.
+- `secrex receive --wait` creates its own key. Together with `SECREX_IDENTITY` or `SECREX_KEY`, the exit code is `2`.
 - An SSH private key with a passphrase cannot be used in a job, because Secrex cannot ask for the passphrase there. The exit code is `2`.
 - The key pair stays the same for every secret; only `SECREX_ID` changes.
 
@@ -175,6 +176,7 @@ The recipient gets an email with the ID and enters the preset key. If the recipi
 
 - `--oidc-rule sxg_...` does the same as `SECREX_OIDC_RULE` and is used before it.
 - Setting `SECREX_TOKEN` at the same time is an error.
+- The short-lived token cannot manage [published public keys](CLI_GUIDE.md#public-keys-of-an-account). `secrex key` and `secrex keygen --publish` need an API token.
 - A token saved with `secrex token set` is not used while a rule is given.
 - Jobs for pull requests from forks usually cannot get an identity token.
 

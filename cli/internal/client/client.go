@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
@@ -20,6 +21,8 @@ type ServerError struct {
 	Message    string
 	// Code is the machine-readable reason, such as "not_found". It is empty if the server sent a sentence.
 	Code string
+	// RetryAfter is how long the server asks to wait, or 0 if that is not known.
+	RetryAfter time.Duration
 }
 
 func (e *ServerError) Error() string {
@@ -91,6 +94,8 @@ type SendInput struct {
 	// The envelope is the master secret encrypted for the recipient's public keys. Key must be nil then.
 	Master            []byte
 	RecipientEnvelope []byte
+	// WaitCode is the code of a waiting recipient, whose public key the envelope is for, or empty.
+	WaitCode string
 }
 
 // SendResult holds the share link and optional private revoke code returned by Send. Password is the random
@@ -189,6 +194,11 @@ func defaultStatusMessage(statusCode int) string {
 var codeMessages = map[string]string{
 	"preset_key_limit": "too many attempts with a key that is not one of your preset keys; check the key, wait a while, and try again",
 	"oidc_limit":       "too many failed GitHub Actions sign-ins; check the rule ID and the rule, wait a while, and run the job again",
+
+	"public_key_exists": "this public key is already published for your account",
+	"public_key_count":  "your account already has 5 public keys, which is the most it can have",
+	"public_key_limit":  "too many requests for public keys; try again later",
+	"token_scope":       "this token can only send secrets",
 }
 
 // isErrorCode reports whether an error text is a machine-readable code, such as "not_found".
@@ -202,7 +212,11 @@ func isErrorCode(text string) bool {
 }
 
 func parseServerError(resp transport.Response) *ServerError {
-	result := &ServerError{StatusCode: resp.StatusCode, Message: defaultStatusMessage(resp.StatusCode)}
+	result := &ServerError{
+		StatusCode: resp.StatusCode,
+		Message:    defaultStatusMessage(resp.StatusCode),
+		RetryAfter: resp.RetryAfter,
+	}
 	var errResp protocol.ErrorResponse
 	if json.Unmarshal(resp.Body, &errResp) != nil {
 		return result
@@ -241,6 +255,9 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 	}
 
 	recipientMode := in.Master != nil || in.RecipientEnvelope != nil
+	if in.WaitCode != "" && !recipientMode {
+		return SendResult{}, fmt.Errorf("%w: a code needs a recipient envelope", crypto.ErrInvalidInput)
+	}
 	if recipientMode && (in.Key != nil || in.KeyCheck != "" ||
 		len(in.RecipientEnvelope) == 0 || len(in.RecipientEnvelope) > crypto.MaxRecipientEnvelopeBytes) {
 		return SendResult{}, fmt.Errorf("%w: invalid recipient envelope", crypto.ErrInvalidInput)
@@ -273,6 +290,7 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 		ExpiresInMinutes: lifetime,
 
 		RecipientEnvelope: crypto.EncodeBase64URL(in.RecipientEnvelope),
+		WaitCode:          in.WaitCode,
 	})
 	if err != nil {
 		return SendResult{}, fmt.Errorf("%w: failed to encode request", crypto.ErrInvalidInput)

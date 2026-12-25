@@ -22,6 +22,12 @@ const (
 	PresetKeySaltPath = "/api/secrex/preset-keys/salt"
 	// OIDCPath exchanges a GitHub Actions identity token for a short-lived token (closed-source server only).
 	OIDCPath = "/api/auth/github-oidc"
+	// WaitPath creates a code under which a recipient waits for a secret.
+	WaitPath = "/api/secrex/wait"
+	// LookupPath returns the public keys of an account (closed-source server only).
+	LookupPath = "/api/secrex/public-keys/lookup"
+	// AccountKeysPath lists and adds the public keys of an account (closed-source server only).
+	AccountKeysPath = "/api/secrex/account-keys"
 )
 
 var (
@@ -161,24 +167,60 @@ func ValidateOrigin(raw string) (string, error) {
 	return "https://" + host, nil
 }
 
-func isValidAPIPath(path string) bool {
-	switch path {
-	case CreatePath, PresetKeySaltPath, OIDCPath:
-		return true
+// TokenUse says which tokens a request may carry.
+type TokenUse int
+
+const (
+	// NoToken means that the request must not have an Authorization header.
+	NoToken TokenUse = iota
+	// SendToken allows an API token or a short-lived token.
+	SendToken
+	// AccountToken requires an API token. A short-lived token can only send.
+	AccountToken
+)
+
+// CheckEndpoint reports whether the CLI may send a request with this method to this path, and with which tokens.
+// It is the complete list of requests to a Secrex server.
+func CheckEndpoint(method, path string) (use TokenUse, ok bool) {
+	switch method + " " + path {
+	case "POST " + CreatePath, "GET " + PresetKeySaltPath:
+		return SendToken, true
+	case "POST " + OIDCPath, "POST " + WaitPath, "POST " + LookupPath:
+		return NoToken, true
+	case "GET " + AccountKeysPath, "POST " + AccountKeysPath:
+		return AccountToken, true
 	}
-	if !strings.HasPrefix(path, "/api/secrex/") {
-		return false
+	rest, found := strings.CutPrefix(path, "/api/secrex/")
+	if !found {
+		return NoToken, false
 	}
-	rest := strings.TrimPrefix(path, "/api/secrex/")
 	parts := strings.Split(rest, "/")
-	if len(parts) != 2 {
-		return false
+	switch {
+	case len(parts) == 2 && parts[0] == "wait":
+		return NoToken, method == "GET" && isWaitCode(parts[1])
+	case len(parts) == 3 && parts[0] == "wait":
+		return NoToken, method == "POST" && isWaitCode(parts[1]) && (parts[2] == "poll" || parts[2] == "cancel")
+	case len(parts) == 2 && parts[0] == "account-keys":
+		return AccountToken, method == "DELETE" && IsValidAccountKeyID(parts[1])
+	case len(parts) != 2 || !crypto.IsValidID(parts[0]):
+		return NoToken, false
 	}
-	id, action := parts[0], parts[1]
-	if !crypto.IsValidID(id) {
-		return false
+	switch method + " " + parts[1] {
+	case "GET unlock", "POST claim", "POST end", "POST revoke":
+		return NoToken, true
+	case "POST email":
+		return SendToken, true
 	}
-	return action == "claim" || action == "end" || action == "revoke" || action == "email" || action == "unlock"
+	return NoToken, false
+}
+
+func isValidAPIPath(path string) bool {
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		if _, ok := CheckEndpoint(method, path); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateEndpointURL strictly validates a full Secrex API URL against the HTTPS/port-443/path rules.

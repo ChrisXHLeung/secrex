@@ -33,6 +33,8 @@ var (
 	ErrTooMany = errors.New("there are too many public keys")
 	// ErrNoKeys indicates that no usable public key was given.
 	ErrNoKeys = errors.New("no supported public key was found")
+	// ErrNotPostQuantum indicates something else where a post-quantum public key belongs.
+	ErrNotPostQuantum = errors.New("this is not a complete post-quantum public key (age1pq1...)")
 )
 
 // PublicKeys is a set of public keys without duplicates.
@@ -114,6 +116,35 @@ func (k *PublicKeys) AddLines(text []byte) (added, skipped int, err error) {
 		}
 	}
 	return added, skipped, nil
+}
+
+// AddPostQuantum adds one key, which must be post-quantum.
+func (k *PublicKeys) AddPostQuantum(publicKey string) error {
+	key, err := age.ParseHybridRecipient(publicKey)
+	if err != nil {
+		return ErrNotPostQuantum
+	}
+	if k.classic {
+		return ErrMixed
+	}
+	k.add(TypePostQuantum, key)
+	return nil
+}
+
+// SinglePostQuantum returns the only public key in text, which has one key per line. Empty lines and comments are
+// ignored. Anything but exactly one post-quantum key is an error.
+func SinglePostQuantum(text []byte) (string, error) {
+	set := &PublicKeys{}
+	if _, _, err := set.AddLines(text); err != nil {
+		return "", err
+	}
+	switch {
+	case set.classic || set.Len() == 0:
+		return "", ErrNotPostQuantum
+	case set.Len() > 1:
+		return "", errors.New("there is more than one public key")
+	}
+	return set.recipients[0].(fmt.Stringer).String(), nil
 }
 
 // AddGitHub adds every supported SSH key in the answer of GitHub and counts all others in skipped.

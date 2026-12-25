@@ -33,6 +33,11 @@ const (
 	bodyFileName = "body.json"
 	// statusTrailer makes curl print the HTTP status code after the body.
 	statusTrailer = "\n%{http_code}"
+	// retryAfterTrailer makes curl also print the Retry-After header. Before version 7.84, curl prints the text
+	// "%header{retry-after}" itself, which then counts as no header.
+	retryAfterTrailer = "\n%header{retry-after}"
+	// maxRetryAfterBytes is the room for that line.
+	maxRetryAfterBytes int64 = 256
 )
 
 var (
@@ -44,14 +49,15 @@ var (
 	ErrMalformedResponse = errors.New("malformed curl response")
 )
 
-// Request represents a request to a Secrex API endpoint: a JSON POST request, or GET without a Body.
+// Request represents a request to a Secrex API endpoint: a JSON POST request, GET without a Body, or DELETE.
 type Request struct {
-	Origin         string
-	Path           string
-	Body           []byte
+	Origin string
+	Path   string
+	Body   []byte
+	// Delete makes this a DELETE request. Body must be nil then.
+	Delete         bool
 	RevokeVerifier string
-	// APIToken is an API token or a short-lived token. It is only permitted for creating and emailing
-	// secrets and for the salt of the preset keys.
+	// APIToken is an API token or a short-lived token. protocol.CheckEndpoint says where it is permitted.
 	APIToken string
 	// KeyCheck is the check value of a preset key. It is only permitted for creating secrets, together with
 	// APIToken, and as confidential as the token.
@@ -61,6 +67,18 @@ type Request struct {
 	AcceptAttachment bool
 	// MaxResponseBytes lowers the limit for the response body. 0 means the limit of the transport.
 	MaxResponseBytes int64
+	// ReadRetryAfter sets RetryAfter in the response.
+	ReadRetryAfter bool
+}
+
+func (r Request) method() string {
+	switch {
+	case r.Delete:
+		return "DELETE"
+	case r.Body != nil:
+		return "POST"
+	}
+	return "GET"
 }
 
 // IdentityRequest represents a GET request for a GitHub Actions identity token. The server at URL belongs
@@ -74,6 +92,8 @@ type IdentityRequest struct {
 type Response struct {
 	StatusCode int
 	Body       []byte
+	// RetryAfter is how long the server asks to wait, or 0 if it does not say or Request.ReadRetryAfter is not set.
+	RetryAfter time.Duration
 }
 
 // Transport executes HTTPS requests.
@@ -156,6 +176,13 @@ func baseCurlArgs(connectTimeoutSec, maxTimeSec int) []string {
 }
 
 func checkCredentials(req Request) error {
+	if req.Delete && req.Body != nil {
+		return errors.New("a DELETE request cannot have a body")
+	}
+	tokenUse, ok := protocol.CheckEndpoint(req.method(), req.Path)
+	if !ok {
+		return errors.New("this method is not permitted for this API path")
+	}
 	if req.RevokeVerifier != "" {
 		if req.Path != protocol.CreatePath {
 			return errors.New("X-Secrex-Revoke-Verifier header is only permitted on secret creation")
@@ -164,13 +191,16 @@ func checkCredentials(req Request) error {
 			return errors.New("invalid X-Secrex-Revoke-Verifier header value")
 		}
 	}
-	if req.APIToken != "" {
-		if req.Path != protocol.CreatePath && req.Path != protocol.PresetKeySaltPath && !strings.HasSuffix(req.Path, "/email") {
-			return errors.New("API token is only permitted for sending secrets")
+	switch {
+	case tokenUse == protocol.AccountToken:
+		if !protocol.IsValidAPIToken(req.APIToken) {
+			return errors.New("this request requires an API token")
 		}
-		if !protocol.IsValidAPIToken(req.APIToken) && !protocol.IsValidShortToken(req.APIToken) {
-			return errors.New("invalid API token format")
-		}
+	case req.APIToken == "":
+	case tokenUse == protocol.NoToken:
+		return errors.New("this request must not have an API token")
+	case !protocol.IsValidAPIToken(req.APIToken) && !protocol.IsValidShortToken(req.APIToken):
+		return errors.New("invalid API token format")
 	}
 	if req.KeyCheck != "" {
 		if req.Path != protocol.CreatePath || req.APIToken == "" {
@@ -191,10 +221,11 @@ func checkCredentials(req Request) error {
 //   - Only validated HTTPS origins (default https://secrex.scaletag.top) on port 443.
 //   - Request body is piped via stdin (--data-binary @-), never placed in argv.
 //   - An API token is never placed in argv or the environment. It takes over stdin as a curl config
-//     (-K -), and the body moves to a private temporary file. Such a body holds only encrypted content
-//     or, for email, the recipient address. This is preferred over a header file because older curl
+//     (-K -), and the body moves to a private temporary file. Such a body holds only encrypted content,
+//     the recipient address for email, or a public key. This is preferred over a header file because older curl
 //     versions only warn when "-H @file" cannot be read and would then silently send the request
 //     without the token.
+//   - Only the methods, paths, and uses of a token that protocol.CheckEndpoint lists are possible.
 //   - The check value of a preset key goes the same way as the token and is refused without one.
 //   - Origin header matches the validated origin; Content-Type and Accept are application/json.
 func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, error) {
@@ -207,8 +238,8 @@ func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, er
 	}
 
 	args := baseCurlArgs(connectTimeoutSec, maxTimeSec)
-	if req.Body != nil {
-		args = append(args, "-X", "POST")
+	if method := req.method(); method != "GET" {
+		args = append(args, "-X", method)
 	}
 	args = append(args, "-H", "Origin: "+origin)
 	if req.Body != nil {
@@ -232,7 +263,11 @@ func BuildCurlArgs(req Request, connectTimeoutSec, maxTimeSec int) ([]string, er
 	if req.Body != nil {
 		args = append(args, "--data-binary", bodySource)
 	}
-	return append(args, "-w", statusTrailer, "--", endpointURL), nil
+	trailer := statusTrailer
+	if req.ReadRetryAfter {
+		trailer = retryAfterTrailer + statusTrailer
+	}
+	return append(args, "-w", trailer, "--", endpointURL), nil
 }
 
 // buildIdentityArgs is BuildCurlArgs for an IdentityRequest. The token goes through stdin as a curl config.
@@ -294,6 +329,21 @@ func ParseCurlResponse(raw []byte) (Response, error) {
 		StatusCode: code,
 		Body:       body,
 	}, nil
+}
+
+// takeRetryAfter moves the line that retryAfterTrailer added from the body to RetryAfter. Only a number of seconds
+// counts, not a date.
+func takeRetryAfter(resp Response) Response {
+	idx := bytes.LastIndexByte(resp.Body, '\n')
+	if idx < 0 {
+		return resp
+	}
+	seconds, err := strconv.ParseUint(strings.TrimSpace(string(resp.Body[idx+1:])), 10, 31)
+	if err == nil {
+		resp.RetryAfter = time.Duration(seconds) * time.Second
+	}
+	resp.Body = resp.Body[:idx]
+	return resp
 }
 
 type limitedBuffer struct {
@@ -394,7 +444,19 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 		t = &limited
 	}
 	if req.APIToken == "" {
-		return t.run(ctx, args, req.Body, "")
+		if !req.ReadRetryAfter {
+			return t.run(ctx, args, req.Body, "")
+		}
+		limited := *t
+		if limited.MaxResponseBytes <= 0 {
+			limited.MaxResponseBytes = DefaultMaxResponseBytes
+		}
+		limited.MaxResponseBytes += maxRetryAfterBytes
+		resp, err := limited.run(ctx, args, req.Body, "")
+		if err != nil {
+			return resp, err
+		}
+		return takeRetryAfter(resp), nil
 	}
 
 	workDir := ""

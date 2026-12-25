@@ -1,0 +1,163 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	"github.com/ChrisXHLeung/secrex/cli/internal/client"
+	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
+	"github.com/ChrisXHLeung/secrex/cli/internal/recipient"
+	"github.com/ChrisXHLeung/secrex/cli/internal/transport"
+)
+
+const (
+	toCodeFlag = "--to-code"
+	toFlag     = "--to"
+)
+
+// serverKeys holds the values of --to-code and --to. With both, the public key comes from the Secrex server. After
+// check, at most one of them is set.
+type serverKeys struct {
+	codes  []string
+	emails []string
+
+	code  string // in the form of protocol.ParseWaitCode
+	email string
+}
+
+func (s *serverKeys) given() bool {
+	return len(s.codes) > 0 || len(s.emails) > 0
+}
+
+// check finds values that cannot be used and combinations with other flags, and sets code or email. No error repeats
+// a value.
+func (s *serverKeys) check(fs *flag.FlagSet, others recipientKeys, keys keySource) error {
+	if !s.given() {
+		return nil
+	}
+	usage := func(message string) error {
+		return &Error{Code: ExitUsage, Message: message + nothingCreated}
+	}
+	name := toCodeFlag
+	if len(s.codes) == 0 {
+		name = toFlag
+	}
+	other := ""
+	switch {
+	case len(s.codes) > 0 && len(s.emails) > 0:
+		other = toFlag
+	case len(others.keys) > 0:
+		other = toKeyFlag
+	case len(others.github) > 0:
+		other = toGitHubFlag
+	case keys.fileGiven:
+		other = keyFlag
+	case keys.env.set:
+		other = "the environment variable " + keyEnv
+	case flagGiven(fs, "password-out"):
+		other = "--password-out"
+	case len(s.codes) > 0 && flagGiven(fs, "email-to"):
+		other = "--email-to"
+	}
+	switch {
+	case other != "":
+		return usage(name + " cannot be used together with " + other)
+	case len(s.codes) > 1 || len(s.emails) > 1:
+		return usage(name + " can be given only once")
+	case len(s.codes) == 1:
+		code, err := protocol.ParseWaitCode(s.codes[0])
+		if err != nil {
+			return &Error{Code: ExitUsage, Message: toCodeFlag + ": " + err.Error() + nothingCreated, Err: err}
+		}
+		s.code = code
+		return nil
+	}
+	if err := protocol.ValidateEmail(s.emails[0]); err != nil {
+		return &Error{Code: ExitUsage, Message: toFlag + " requires one plain email address, such as name@example.com" + nothingCreated, Err: err}
+	}
+	s.email = s.emails[0]
+	return nil
+}
+
+// lifetime returns the lifetime of a secret. With --to, it is at most 1 day, which is also the default then.
+func (s *serverKeys) lifetime(minutes int, given bool) (int, error) {
+	switch {
+	case s.email == "" || given && minutes <= protocol.Lifetime1Day:
+		return minutes, nil
+	case !given:
+		return protocol.Lifetime1Day, nil
+	}
+	return 0, &Error{Code: ExitUsage, Message: "--expires can be at most 1d with " + toFlag + nothingCreated}
+}
+
+// fetch gets the public keys from the server. Every key must be a valid post-quantum key.
+func (s *serverKeys) fetch(ctx context.Context, a *App, origin string) (*recipient.PublicKeys, error) {
+	var keys []string
+	var err error
+	source := "the recipient with this code"
+	if s.code != "" {
+		var key string
+		key, err = a.client().WaitKey(ctx, origin, s.code)
+		keys = []string{key}
+		if client.IsCodeUnavailable(err) {
+			return nil, unavailableCodeError(err)
+		}
+	} else {
+		source = s.email
+		keys, err = a.client().LookupPublicKeys(ctx, origin, s.email)
+	}
+	if err != nil {
+		return nil, &Error{Code: ClassifyError(err), Message: fmt.Sprintf("could not get the public key of %s: %v%s", source, err, nothingCreated), Err: err}
+	}
+	if len(keys) == 0 {
+		return nil, &Error{Code: ExitServer, Message: fmt.Sprintf("no public key is published for %s on %s%s", s.email, hostOf(origin), nothingCreated)}
+	}
+	set := &recipient.PublicKeys{}
+	for _, key := range keys {
+		if err := set.AddPostQuantum(key); err != nil {
+			return nil, &Error{Code: ExitServer, Message: "the server returned an invalid public key for " + source + nothingCreated, Err: err}
+		}
+	}
+	return set, nil
+}
+
+func unavailableCodeError(err error) error {
+	return &Error{
+		Code: ExitServer,
+		Message: "this code was already used or cancelled, or has expired, or it was never valid on this server" + nothingCreated +
+			"; the recipient gets a new code with 'secrex receive --wait'",
+		Err: err,
+	}
+}
+
+// explainRefused describes why the server did not create a secret for its own public keys.
+func (s *serverKeys) explainRefused(err error, attachment bool) error {
+	var transportErr *transport.Error
+	switch {
+	case s.code != "" && client.IsCodeUnavailable(err):
+		return unavailableCodeError(err)
+	case s.code != "" && errors.As(err, &transportErr) && !transportErr.NotSent:
+		return &Error{Code: ExitNetwork, Message: err.Error() + "; it is not known whether the secret was created. If it was, the waiting recipient gets it", Err: err}
+	case attachment:
+		return explainRefusedAttachment(err)
+	}
+	return err
+}
+
+// printCodeHandover is printHandover for a recipient who waits with a code.
+func (a *App) printCodeHandover(res client.SendResult) {
+	if !a.interactiveOutput() {
+		return
+	}
+	printCodeHandover(a.stderr(), res.Revocable)
+}
+
+func printCodeHandover(w io.Writer, revocable bool) {
+	fmt.Fprintf(w, "\nThe waiting 'secrex receive --wait' of the recipient receives the secret by itself. The recipient does not need the ID.\n")
+	if revocable {
+		fmt.Fprintf(w, "The revoke code cancels the secret as long as nobody has opened it.\n")
+	}
+}

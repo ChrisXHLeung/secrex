@@ -6,6 +6,7 @@ import { Algorithm, hash, verify } from "@node-rs/argon2";
 import { AttachmentStore } from "./attachment-store.js";
 import { openDatabase } from "./database.js";
 import { AppError } from "./errors.js";
+import { WaitStore, codeUnavailable } from "./wait-store.js";
 
 const ARGON = { algorithm: Algorithm.Argon2id, memoryCost: 65536, timeCost: 3, parallelism: 1 };
 // Protocol v1 domain-separation prefix kept identical to Secrex_cli for wire compatibility.
@@ -32,6 +33,7 @@ export class SecrexStore {
       maxTotalBytes = 256 * 1024 * 1024,
       attachmentsDir = dbPath === ":memory:" ? undefined : join(dirname(dbPath), "attachments"),
       maxAttachmentTotalBytes = 512 * 1024 * 1024,
+      maxWaits,
     } = {},
   ) {
     if (!attachmentsDir) throw new Error("An in-memory database needs attachmentsDir");
@@ -44,6 +46,7 @@ export class SecrexStore {
     this.hashesInFlight = 0;
     this.db = null;
     this.attachments = new AttachmentStore(attachmentsDir, { maxTotalBytes: maxAttachmentTotalBytes });
+    this.waits = new WaitStore({ maxWaits });
     this.endedFiles = [];
   }
 
@@ -89,6 +92,7 @@ export class SecrexStore {
         CREATE INDEX IF NOT EXISTS secrex_pending ON secrex_payload(pending_until);
         CREATE INDEX IF NOT EXISTS secrex_sessions ON secrex_payload(session_until);
       `);
+      this.waits.open(this.db);
       await this.attachments.open(this.db);
       await this.sweep();
     } catch (error) {
@@ -131,10 +135,13 @@ export class SecrexStore {
     { id, claim, attachment, attachmentNonce, recipientEnvelope, ...envelope },
     revokeVerifier,
     lifetime = this.pendingMs,
+    waitCode,
   ) {
+    // insert() decides. This only avoids useless work for a code that is not available.
+    if (waitCode !== undefined) this.findWait(waitCode);
     const verifier = await this.argon(() => hash(claim, { ...ARGON, salt: randomBytes(16) }));
     const insert = saved =>
-      this.insert({ id, verifier, envelope, recipientEnvelope, revokeVerifier, lifetime, saved });
+      this.insert({ id, verifier, envelope, recipientEnvelope, revokeVerifier, lifetime, waitCode, saved });
     if (attachment === undefined) return insert();
 
     const data = Buffer.from(attachment, "base64url");
@@ -159,14 +166,15 @@ export class SecrexStore {
   }
 
   // `saved` describes the attachment's file, if there is one.
-  insert({ id, verifier, envelope, recipientEnvelope, revokeVerifier, lifetime, saved }) {
+  insert({ id, verifier, envelope, recipientEnvelope, revokeVerifier, lifetime, waitCode, saved }) {
     const serializedEnvelope = JSON.stringify(envelope);
     const envelopeBytes = Buffer.byteLength(serializedEnvelope, "utf8") + (recipientEnvelope?.length ?? 0);
     return this.commit(() => {
+      const now = this.clock();
+      if (waitCode !== undefined && !this.waits.findOpen(waitCode, now)) throw codeUnavailable();
       if (this.db.prepare("SELECT 1 FROM secrex_history WHERE id=?").get(id)) {
         throw new AppError(409, "This share address already exists.");
       }
-      const now = this.clock();
       const usageQuery = this.db.prepare(`
         SELECT count(*) AS count, COALESCE(SUM(length(CAST(envelope AS BLOB))), 0)
           + (SELECT COALESCE(SUM(length(envelope)), 0) FROM secrex_recipient) AS totalBytes
@@ -191,8 +199,31 @@ export class SecrexStore {
       if (recipientEnvelope !== undefined) {
         this.db.prepare("INSERT INTO secrex_recipient VALUES (?, ?)").run(id, recipientEnvelope);
       }
+      if (waitCode !== undefined) this.waits.take(waitCode, id, now);
       return expiresAt;
     });
+  }
+
+  createWait(input) {
+    return this.commit(() => this.waits.create(input, this.clock()));
+  }
+
+  // Returns the public key and expiry of a code for which a secret can still be created.
+  findWait(code) {
+    const wait = this.waits.findOpen(code, this.clock());
+    if (!wait) throw codeUnavailable();
+    return wait;
+  }
+
+  // Returns the ID of the secret that has arrived, or null if none has.
+  pollWait(code, waitToken) {
+    const wait = this.waits.findOwn(code, waitToken, this.clock());
+    if (!wait) throw codeUnavailable();
+    return wait.secretId;
+  }
+
+  async cancelWait(code, waitToken) {
+    if (!(await this.commit(() => this.waits.cancel(code, waitToken, this.clock())))) throw codeUnavailable();
   }
 
   createdCount(after, now) {
@@ -265,6 +296,7 @@ export class SecrexStore {
           .run(digest, expiresAt, id);
         this.db.prepare("DELETE FROM secrex_revocation WHERE id=?").run(id);
         this.db.prepare("DELETE FROM secrex_recipient WHERE id=?").run(id);
+        this.waits.release(id);
         this.db.prepare("UPDATE secrex_history SET state='reading' WHERE id=?").run(id);
       }
       return { ...JSON.parse(row.envelope), ...attachment, expiresAt, remainingMs: expiresAt - now };
@@ -316,6 +348,7 @@ export class SecrexStore {
     for (const { id } of rows) {
       this.finish(id, now, "expired");
     }
+    this.waits.sweep(now);
   }
 
   async sweep() {

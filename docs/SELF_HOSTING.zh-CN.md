@@ -71,6 +71,8 @@ curl https://secrex.example.com/readyz
 
 如果用 nginx，请设置 `client_max_body_size 10m;`，默认的 1 MB 会拦住较大的附件。不要对请求做跳转或改写，CLI 会拒绝跳转。
 
+如果要使用 `TRUST_PROXY_HOPS`（见[客户端地址](#客户端地址)），nginx 还要设置 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`。Caddy 会自动设置这个请求头。
+
 ## 5. 使用自己的服务器
 
 按[命令行指南](CLI_GUIDE.zh-CN.md#安装)安装 CLI，然后在**每条**命令里加上 `--host`。不加的话，CLI 会使用 `secrex.scaletag.top` 的闭源 Server。
@@ -93,7 +95,7 @@ secrex revoke --host secrex.example.com --revoke-file revoke.txt
 
 自己部署的服务器没有用户账户，能访问你服务器的人都可以在上面创建内容。如果只想自己人用，请用防火墙或 VPN 限制访问。
 
-`secrex token` 和 `--email-to` 只对 `secrex.scaletag.top` 的闭源 Server 有用，CLI 的其余功能都可以配合你的服务器使用。
+`secrex token`、`secrex key`、`secrex keygen --publish`、`--to` 和 `--email-to` 只对 `secrex.scaletag.top` 的闭源 Server 有用，CLI 的其余功能都可以配合你的服务器使用。
 
 ## 备份
 
@@ -132,6 +134,8 @@ docker rm -f secrex
 
 **用公钥发送也需要两者都是新版。** 旧服务器会用 `400` 拒绝 `--to-key` 和 `--to-github`，不会保存任何内容。旧版 CLI 打不开这种密信：它会询问密码，但输入什么都不对，密信仍是未打开的状态。
 
+**`secrex receive --wait` 和 `--to-code` 也需要两者都是新版。** 连接旧服务器时，这两条命令都会提示服务器不支持用短码等待密信，不会创建任何内容。其他命令照常可用。旧版 CLI 可以照常使用新服务器。
+
 ## 其他设置
 
 把需要的设置加到 `.env`，然后删除容器并重新启动：
@@ -142,8 +146,19 @@ docker rm -f secrex
 | `MAX_TOTAL_BYTES` | `268435456` | 数据库里加密文字，以及用公钥加密的密钥的总容量，单位为字节（256 MiB） |
 | `MAX_ATTACHMENT_TOTAL_BYTES` | `536870912` | 加密附件文件的总容量，单位为字节（512 MiB）。请确保磁盘有这么多空间 |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | 整个服务器每分钟最多创建多少条 |
+| `MAX_WAITS` | `5000` | `secrex receive --wait` 的短码最多同时有多少个 |
+| `WAIT_CREATE_LIMIT_PER_MINUTE` | `10` | 每个客户端地址每分钟最多生成多少个短码 |
+| `WAIT_LOOKUP_LIMIT_PER_MINUTE` | `60` | 每个客户端地址每分钟最多用短码查询多少次公钥。取消短码的请求单独计数，上限相同 |
+| `WAIT_POLL_LIMIT_PER_MINUTE` | `1200` | 每个客户端地址每分钟最多询问多少次密信有没有到。一个等待中的收件人大约发 30 次 |
+| `TRUST_PROXY_HOPS` | `0` | 服务器前面有几层反向代理，见下文 |
 
 完整列表见[开发文档](DEVELOPMENT.zh-CN.md#环境变量)。
+
+### 客户端地址
+
+短码的各项限制按客户端地址计数：一个 IPv4 地址，或 IPv6 地址的前 64 位。`TRUST_PROXY_HOPS` 默认是 `0`，服务器使用直接连接它的地址。前面有反向代理时，这就是代理的地址，所以全部客户端共用这些限制。按默认值，一共每分钟能生成 10 个短码，大约能有 40 个收件人同时等待。
+
+设为 `TRUST_PROXY_HOPS=1` 时，服务器从反向代理设置的请求头 `X-Forwarded-For` 读取客户端地址，每个客户端单独计数。[第 4 步](#4-配置-https)的部署方式对应的就是这个数字。如果那个代理前面还有一层代理，并且两层都会在请求头里追加地址，就是 `2`。如果数字大于实际的代理层数，客户端可以自己决定用哪个地址计数。地址只在内存里，不会写进数据库或日志。
 
 ## 常见问题
 
@@ -155,6 +170,8 @@ docker rm -f secrex
 | 发送附件时出现 `413` | 把反向代理的请求大小上限调到 10 MB，并更新服务器和 CLI。 |
 | 发送附件时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
 | 用 `--to-key` 或 `--to-github` 发送时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
+| `this server does not support waiting for a secret with a code` | 服务器版本较旧，请[更新](#更新)。 |
+| 使用的人不多，`--wait` 或 `--to-code` 却出现 `429` | 全部客户端共用了限制。设置 `TRUST_PROXY_HOPS`，见[客户端地址](#客户端地址)。 |
 | `410` 或 `The attachment is no longer available.` | `attachments` 里缺少对应的文件，例如只恢复了数据库。请发件人重新发送。 |
 | `503` 或 `Secrex is currently at capacity.` | 达到了容量上限，或磁盘已满。请腾出空间，或调高[其他设置](#其他设置)里的上限。 |
 | CLI 提示与默认服务器不一致（`share URL host does not match default host`），或者提示本该存在的密信不可用 | 加上 `--host secrex.example.com`。 |

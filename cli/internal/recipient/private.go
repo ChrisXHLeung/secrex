@@ -59,6 +59,37 @@ func GeneratePrivateKey(now time.Time) (file []byte, publicKey string, err error
 	return file, publicKey, nil
 }
 
+// NewTemporaryKey returns a new post-quantum key pair that exists only in memory. The age package gives no access to
+// the private key, so Wipe can only drop it.
+func NewTemporaryKey() (key *PrivateKeys, publicKey string, err error) {
+	identity, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return nil, "", errors.New("failed to generate a key pair")
+	}
+	return &PrivateKeys{identities: []age.Identity{identity}}, identity.Recipient().String(), nil
+}
+
+// PostQuantumPublicKey computes the public key of the only post-quantum private key in k. Other private keys are
+// ignored.
+func (k *PrivateKeys) PostQuantumPublicKey() (string, error) {
+	found := ""
+	for _, identity := range k.identities {
+		hybrid, ok := identity.(*age.HybridIdentity)
+		if !ok {
+			continue
+		}
+		publicKey := hybrid.Recipient().String()
+		if found != "" && found != publicKey {
+			return "", errors.New("it has more than one post-quantum private key")
+		}
+		found = publicKey
+	}
+	if found == "" {
+		return "", errors.New("it has no post-quantum private key (AGE-SECRET-KEY-PQ-1...)")
+	}
+	return found, nil
+}
+
 // ParsePrivateKeys reads an SSH private key, or age private keys with one per line. The caller can wipe data
 // afterwards. sshPublicKey returns the content of the .pub file, or nil. Only keys in an old format need it,
 // and only with a passphrase. ask is called if a key with a passphrase matches an envelope.

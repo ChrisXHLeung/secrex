@@ -99,7 +99,7 @@ secrex keygen --out ci-identity.txt > ci-public.txt
           secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-如果要发给在 GitHub 上有 SSH 公钥的人，把 `--to-key` 换成 `--to-github octocat`，写对方的用户名。这时 `secrex.json` 里没有 `password`，而是有 `publicKeys`。
+如果要发给在 GitHub 上有 SSH 公钥的人，把 `--to-key` 换成 `--to-github octocat`，写对方的用户名。如果收件人正在用 [`secrex receive --wait`](CLI_GUIDE.zh-CN.md#用短码发送) 等待，用 `--to-code` 写对方的短码，对方的命令会自动接收密信。在 `secrex.scaletag.top` 上，`--to sam@example.com` 发给[账户的公钥](CLI_GUIDE.zh-CN.md#账户的公钥)，有没有 token 都可以。这几种情况下，`secrex.json` 里都没有 `password`，而是有 `publicKeys`。
 
 **接收的 job** 用这个 step：
 
@@ -112,7 +112,8 @@ secrex keygen --out ci-identity.txt > ci-public.txt
 ```
 
 - `SECREX_IDENTITY` 的值是私钥本身，不是路径。`--identity <path|->` 优先于它。如果设置了但内容为空，会报错，密信仍是未打开的状态。
-- `SECREX_IDENTITY` 不能和 `SECREX_KEY` 或 `--key-file` 一起用，`--to-key` 和 `--to-github` 也不能，否则退出码是 `2`。
+- `SECREX_IDENTITY` 不能和 `SECREX_KEY` 或 `--key-file` 一起用，`--to-key`、`--to-github`、`--to-code` 和 `--to` 也不能，否则退出码是 `2`。
+- `secrex receive --wait` 会自己生成密钥。同时设置了 `SECREX_IDENTITY` 或 `SECREX_KEY` 时，退出码是 `2`。
 - 带口令的 SSH 私钥不能在 job 里使用，因为 Secrex 在那里无法询问口令，退出码是 `2`。
 - 每封密信都用同一对密钥，只有 `SECREX_ID` 会变。
 
@@ -175,6 +176,7 @@ secrex send --attach certificates --email-to sam@example.com --json > "$RUNNER_T
 
 - `--oidc-rule sxg_...` 与 `SECREX_OIDC_RULE` 作用相同，并且优先使用。
 - 同时设置 `SECREX_TOKEN` 会报错。
+- 短时 token 不能管理[账户的公钥](CLI_GUIDE.zh-CN.md#账户的公钥)。`secrex key` 和 `secrex keygen --publish` 需要 API token。
 - 指定了规则时，不会使用 `secrex token set` 保存的 token。
 - 来自 fork 的 pull request 的 job 通常拿不到身份 token。
 

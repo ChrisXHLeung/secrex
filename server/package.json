@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "check": "node --check src/errors.js && node --check src/encryption.js && node --check src/database.js && node --check src/secrex-store.js && node --check src/secrex.js && node --check src/app.js && node --check src/server.js"
+    "check": "node --check src/errors.js && node --check src/encryption.js && node --check src/database.js && node --check src/age-key.js && node --check src/rate-limit.js && node --check src/wait-store.js && node --check src/secrex-store.js && node --check src/secrex.js && node --check src/app.js && node --check src/server.js"
   },
   "dependencies": {
     "@node-rs/argon2": "2.0.2",

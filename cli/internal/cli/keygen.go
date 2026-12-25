@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
+	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
 	"github.com/ChrisXHLeung/secrex/cli/internal/recipient"
 	"github.com/ChrisXHLeung/secrex/cli/internal/tokenstore"
 )
@@ -25,10 +27,13 @@ func defaultIdentityPath() (string, error) {
 	return filepath.Join(dir, identityFileName), nil
 }
 
-func (a *App) runKeygen(args []string) error {
+func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	out := fs.String("out", "", "")
 	useStdout := fs.Bool("stdout", false, "")
+	publish := fs.Bool("publish", false, "")
+	nameFlag := fs.String("name", "", "")
+	hostFlag := fs.String("host", protocol.DefaultHost, "")
 	if err := parseFlags(fs, args, "keygen"); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			a.printKeygenHelp(a.stdout())
@@ -37,6 +42,14 @@ func (a *App) runKeygen(args []string) error {
 		return err
 	}
 	const noKey = "; no key was created"
+	switch {
+	case *publish && *useStdout:
+		return &Error{Code: ExitUsage, Message: "--publish and --stdout cannot be used together" + noKey}
+	case !*publish && flagGiven(fs, "name"):
+		return &Error{Code: ExitUsage, Message: "keygen accepts --name only together with --publish" + noKey}
+	case !*publish && flagGiven(fs, "host"):
+		return &Error{Code: ExitUsage, Message: "keygen accepts --host only together with --publish" + noKey}
+	}
 	path := *out
 	if flagGiven(fs, "out") {
 		switch {
@@ -49,6 +62,21 @@ func (a *App) runKeygen(args []string) error {
 		var err error
 		if path, err = defaultIdentityPath(); err != nil {
 			return &Error{Code: ExitFile, Message: err.Error() + "; use --out <file>" + noKey, Err: err}
+		}
+	}
+
+	var origin, name string
+	var token sendToken
+	if *publish {
+		var err error
+		if name, err = parseKeyName(fs, *nameFlag, noKey); err != nil {
+			return err
+		}
+		if origin, err = protocol.ValidateHost(*hostFlag); err != nil {
+			return &Error{Code: ExitUsage, Message: err.Error() + noKey, Err: err}
+		}
+		if token, err = a.accountToken(origin, env, "keygen --publish", noKey); err != nil {
+			return err
 		}
 	}
 
@@ -79,14 +107,37 @@ func (a *App) runKeygen(args []string) error {
 	}
 	fmt.Fprintf(a.stderr(), "Private key: saved to %s (0600)\nPublic key:\n", saved)
 	if _, err := fmt.Fprintln(a.stdout(), publicKey); err != nil {
-		return &Error{Code: ExitFile, Message: "failed to write the public key to stdout; it is also in the file with the private key", Err: err}
+		message := "failed to write the public key to stdout; it is also in the file with the private key"
+		if *publish {
+			message += notPublished
+		}
+		return &Error{Code: ExitFile, Message: message, Err: err}
 	}
+	if !*publish {
+		return nil
+	}
+	key, err := a.publishKey(ctx, origin, token, publicKey, name)
+	if err != nil {
+		argument := ""
+		if flagGiven(fs, "out") {
+			argument = " <public key>"
+		}
+		return &Error{
+			Code: ClassifyError(err),
+			Message: fmt.Sprintf("%v. The key pair was created, and the private key is saved in %s. 'secrex key publish%s%s' publishes the public key without creating a new pair",
+				err, saved, argument, hostArg(origin)),
+			Err: err,
+		}
+	}
+	fmt.Fprintf(a.stderr(), "Published for your account on %s:\n", hostOf(origin))
+	a.printAccountKey(a.stderr(), key)
 	return nil
 }
 
 func (a *App) printKeygenHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex keygen [--out <file> | --stdout]
+  secrex keygen --publish [--name <name>] [--host <host>] [--out <file>]
 
 Creates a key pair to receive secrets without a password. The sender uses the public key with
 'secrex send --to-key', and 'secrex receive' opens the secret with the private key.
@@ -103,9 +154,17 @@ Output:
   With --stdout  stdout has the content of a private key file: the lines "# created: ..." and
                  "# public key: ...", then the private key. stderr has "Public key: " and the public key.
 
+With --publish, the public key is also published for your account, so that 'secrex send --to <email>' finds
+it. The private key is not sent. This works only with the closed-source server secrex.scaletag.top and needs
+an API token (see 'secrex key --help'). Without a token, no key is created. If the key cannot be published,
+the key pair stays saved, and 'secrex key publish' publishes it later.
+
 Flags:
   --out <file>  Save the private key in this new 0600 file. A missing folder is created
   --stdout      Write the private key to stdout and save nothing
+  --publish     Also publish the public key for your account (closed-source server only)
+  --name <name> Name of the published key, 1 to 64 characters (only with --publish)
+  --host <host> Secrex HTTPS host (only with --publish, default: secrex.scaletag.top)
   -h, --help    Show this help
 `)
 }

@@ -10,6 +10,10 @@ export function createApp(
   {
     origin = "http://127.0.0.1:9999",
     createLimit = 20,
+    waitCreateLimit,
+    waitLookupLimit,
+    waitPollLimit,
+    proxyHops = 0,
     instance = "single",
     revision = "v1",
     ready = () => store.ready(),
@@ -23,6 +27,7 @@ export function createApp(
   const app = express();
   app.disable("x-powered-by");
   app.disable("etag");
+  app.set("trust proxy", proxyHops);
 
   app.use((_req, res, next) => {
     res.set({
@@ -66,7 +71,9 @@ export function createApp(
     res.set("Content-Type", "text/plain; charset=utf-8").send(installScript);
   });
 
-  app.use("/api/secrex", createSecrexRouter(store, { createLimit }));
+  app.use("/api/secrex", createSecrexRouter(store, {
+    createLimit, waitCreateLimit, waitLookupLimit, waitPollLimit,
+  }));
 
   app.use((_req, _res, next) => {
     next(new AppError(404, "Endpoint not found."));

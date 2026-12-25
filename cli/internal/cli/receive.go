@@ -41,6 +41,8 @@ type receiveTargets struct {
 	sessionOut     string
 	sessionFile    string
 	end            bool
+	// once means that the secret cannot be received again, because its private key is gone afterwards.
+	once bool
 }
 
 // check finds local problems by really creating files in every destination and removing them again.
@@ -216,7 +218,7 @@ func (a *App) saveReceived(ctx context.Context, res client.ReceiveResult, t rece
 		attachmentLost = errors.Is(err, archive.ErrInvalid) || errors.Is(err, crypto.ErrAttachment)
 		if err == nil {
 			savedFiles++
-		} else if !attachmentLost {
+		} else if !attachmentLost && !t.once {
 			// Files that the user named would be in the way when the same command is run again.
 			t.out, t.titleOut, t.sessionOut = "", "", ""
 		}
@@ -296,6 +298,13 @@ func (a *App) saveReceived(ctx context.Context, res client.ReceiveResult, t rece
 		}
 	}
 	msg := "part of the secret could not be saved, as listed above. "
+	if t.once {
+		if changed {
+			s.explainChanged(res, false)
+		}
+		s.finishAutoFolder()
+		return savedFiles, &Error{Code: ExitFile, Message: msg + keyIsGone + askForMore, Err: errors.New("incomplete save")}
+	}
 	if attachmentLost {
 		msg += "The attachment itself is the problem, so receiving it again will most likely not help; ask the sender to send it again. "
 	}

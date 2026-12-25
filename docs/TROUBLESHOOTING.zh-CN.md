@@ -2,7 +2,7 @@
 
 [English](TROUBLESHOOTING.md) · [返回 README](../README.zh-CN.md)
 
-找到你看到的提示（或其中一部分），按右边的说明处理。API token、预设 key、GitHub Actions OIDC 和邮件只有闭源 Server（`secrex.scaletag.top`）才有，自己部署的开源 Server 没有。
+找到你看到的提示（或其中一部分），按右边的说明处理。API token、预设 key、账户的公钥、GitHub Actions OIDC 和邮件只有闭源 Server（`secrex.scaletag.top`）才有，自己部署的开源 Server 没有。
 
 ## 安装
 
@@ -44,6 +44,22 @@
 | `Too many secrets are being created. Try again shortly.` | 等一分钟再发送。 |
 | `Secrex is currently at capacity.` | 服务器暂时已满，请稍后再试。 |
 
+## 用短码发送
+
+详细说明见[用短码发送](CLI_GUIDE.zh-CN.md#用短码发送)。
+
+| 看到的提示或现象 | 含义和处理方法 |
+| --- | --- |
+| `invalid code: a code has 12 letters and digits` | 短码不完整或有误，请重新复制。没有发出任何请求。 |
+| `this code was already used or cancelled, or has expired, or it was never valid on this server` | 没有创建密信。收件人重新运行 `secrex receive --wait`，会得到新的短码。如果收件人用了 `--host`，发件人也要用同样的。 |
+| `this server does not support waiting for a secret with a code` | 服务器版本较旧，管理员可以[更新](SELF_HOSTING.zh-CN.md#更新)。没有创建任何内容。 |
+| `it is not known whether the secret was created` | 发送时网络断了。如果收件人的命令显示了密信，就是已经发出；否则用新的短码重新发送。 |
+| `no secret was received: the code has expired or is no longer valid` | 有效期内没有人发送密信。重新运行 `secrex receive --wait`。加上 `--expires 1h`，短码的有效期是 1 小时。 |
+| `could not ask the server for the secret` | 网络中断。Secrex 会继续重试，直到短码过期。 |
+| `It cannot be received again, because its private key existed only in this command.` | 密信已经到了，但没能全部收到或保存。发件人需要用新的短码重新发送。 |
+| `Too many requests. Try again shortly.` | 等一分钟再运行。如果是自己部署的服务器，见[客户端地址](SELF_HOSTING.zh-CN.md#客户端地址)。 |
+| `--wait creates its own key for a new secret and cannot be used together with` | 去掉提示里写的选项，或取消设置对应的环境变量。没有生成短码。 |
+
 ## 公钥
 
 出现下面的提示时，密信没有发出，或者还没有打开。详细说明见[公钥](CLI_GUIDE.zh-CN.md#公钥)。
@@ -63,6 +79,22 @@
 | `there is no unread secret for a public key with this ID` | 如果发件人给了你密码，去掉 `--identity`，或取消设置 `SECREX_IDENTITY`。否则检查 ID 和 `--host`。密信也可能已经被打开、撤回或过期。 |
 | `it has a passphrase, which cannot be asked for` | 在终端里运行，或使用没有口令的私钥。 |
 | `could not check how to open the secret` | 连不上服务器，或服务器的回答不正常。请重新运行命令。 |
+
+## 账户的公钥
+
+只有闭源 Server（`secrex.scaletag.top`）才有这个功能。详细说明见[账户的公钥](CLI_GUIDE.zh-CN.md#账户的公钥)。
+
+| 看到的提示或现象 | 含义和处理方法 |
+| --- | --- |
+| `no public key is published for` | 这个邮箱没有账户，或账户没有发布公钥。什么都没有发出。收件人可以运行 `secrex keygen --publish` 或 `secrex key publish`。 |
+| `--expires can be at most 1d with --to` | 改用 `15m`、`1h` 或 `1d`，或不写 `--expires`。 |
+| `requires an API token, but none is saved` | 运行 `secrex token set`，或设置 `SECREX_TOKEN`。 |
+| `this server does not support public keys of accounts` | 你连接的是开源 Server，或版本较旧。可以用 `--to-key` 或 `--to-code`。 |
+| `The key pair was created, and the private key is saved in` | 公钥没有发布。运行 `secrex key publish` 可以发布。 |
+| `may have been published` 或 `may have been deleted` | 没有收到服务器的回答。`secrex key list` 会显示已发布的公钥。 |
+| `this public key is already published for your account` | `secrex key list` 里可以看到它。 |
+| `your account already has 5 public keys` | 用 `secrex key delete` 和 `secrex key list` 里的 ID 可以删除一个。 |
+| `your account has no public key with this ID` | 从 `secrex key list` 里复制 ID。 |
 
 ## 预设 key 和 GitHub Actions
 

@@ -13,6 +13,11 @@ function positive(name, fallback, max = Number.MAX_SAFE_INTEGER) {
   return value;
 }
 
+const proxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 0);
+if (!Number.isSafeInteger(proxyHops) || proxyHops < 0 || proxyHops > 10) {
+  throw new Error("Invalid TRUST_PROXY_HOPS");
+}
+
 const port = positive("PORT", 9999, 65535);
 const host = process.env.HOST ?? "127.0.0.1";
 if (!["127.0.0.1", "0.0.0.0", "::1"].includes(host)) {
@@ -41,6 +46,7 @@ const store = new SecrexStore(dbPath, {
   maxTotalBytes: positive("MAX_TOTAL_BYTES", 256 * 1024 * 1024),
   attachmentsDir,
   maxAttachmentTotalBytes: positive("MAX_ATTACHMENT_TOTAL_BYTES", 512 * 1024 * 1024),
+  maxWaits: positive("MAX_WAITS", 5000),
 });
 await store.init();
 
@@ -48,6 +54,10 @@ let draining = false;
 const app = createApp(store, {
   origin,
   createLimit: positive("CREATE_LIMIT_PER_MINUTE", 20),
+  waitCreateLimit: positive("WAIT_CREATE_LIMIT_PER_MINUTE", 10),
+  waitLookupLimit: positive("WAIT_LOOKUP_LIMIT_PER_MINUTE", 60),
+  waitPollLimit: positive("WAIT_POLL_LIMIT_PER_MINUTE", 1200),
+  proxyHops,
   instance: process.env.INSTANCE_ID ?? "single",
   revision: process.env.APP_REVISION ?? "v1",
   ready: () => !draining && store.ready(),

@@ -43,6 +43,8 @@ type CreateRequest struct {
 	// RecipientEnvelope is the master secret encrypted for the recipient's public keys. A secret with a
 	// password has none.
 	RecipientEnvelope string `json:"recipientEnvelope,omitempty"`
+	// WaitCode is the code of the recipient who waits for this secret. It is only valid with a RecipientEnvelope.
+	WaitCode string `json:"waitCode,omitempty"`
 }
 
 // CreateResponse is the JSON response body for HTTP 201 from POST /api/secrex/.

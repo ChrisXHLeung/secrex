@@ -2,7 +2,7 @@
 
 **[English](README.md)**
 
-用来发送只能打开一次的密码、文字、小文件或文件夹。内容先在你的电脑上加密，再上传，服务器看不到原文。
+用来发送只能打开一次的密码、文字、小文件或文件夹。内容先在你的电脑上加密，再上传，服务器只保存加密后的内容。
 
 本仓库包含两个开源程序（[MIT](LICENSE)）：
 
@@ -20,6 +20,33 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
 Windows（x64）在 Git Bash 或 WSL 里运行，Linux（x64）和 Apple 芯片的 Mac 在终端里运行。如果最后一行提示 `Open a new terminal`，请重新打开终端。[安装的更多说明](docs/CLI_GUIDE.zh-CN.md#安装)
+
+## 用短码发送
+
+收件人运行这条命令，并让它一直开着：
+
+```sh
+secrex receive --wait --host secrex.example.com
+```
+
+屏幕上会显示一个短码（`Code`）：
+
+```text
+Code: ABCD-EFGH-2345
+It works for one secret, until 2030-01-01T09:15:00Z. The sender runs:
+
+  secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
+
+Waiting for the secret. Press Ctrl+C to stop.
+```
+
+收件人把短码告诉发件人，发件人运行上面显示的命令：
+
+```sh
+secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
+```
+
+发件人输入文字，几秒后文字就会出现在收件人的终端里。不需要转告密码，也不需要转告 ID。短码的有效期是 15 分钟，加上 `--expires 1h` 则是 1 小时。要发送文件或文件夹，加上 `--attach certificates`。详细说明见[用短码发送](docs/CLI_GUIDE.zh-CN.md#用短码发送)。
 
 ## 示例：从 CI 发送证书
 
@@ -151,7 +178,7 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 
 ```mermaid
 flowchart LR
-    A["发件人的电脑<br>加密"] -->|加密后的内容| S["Secrex Server<br>看不到内容"]
+    A["发件人的电脑<br>加密"] -->|加密后的内容| S["Secrex Server<br>只保存加密后的内容"]
     S -->|只给一次| B["收件人的电脑<br>解密"]
     A -.->|由发件人告知 ID 和密码| B
 ```
@@ -159,6 +186,8 @@ flowchart LR
 CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后的内容，从来收不到密码。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
 
 使用 `--to-key` 或 `--to-github` 时，用一个随机密钥代替密码。CLI 用收件人的公钥加密这个密钥，Server 转交的是加密后的密钥，只有对应的私钥能解开。
+
+使用 `--to-code` 时，公钥由收件人的 `secrex receive --wait` 交给 Server，再由 Server 提供给发件人。CLI 无法核实这个公钥是谁的。见[安全与隐私](docs/SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
 
 ## 闭源服务 secrex.scaletag.top
 
@@ -168,6 +197,7 @@ CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后
 - **发送记录页面**，可以看到每封密信有没有被读过。
 - **邮件。** `--email-to sam@example.com` 把 ID 和打开方法发到收件人的邮箱。邮件里没有密码，由你另外告诉收件人。每个账户在任意 24 小时内最多发 10 封，**发送记录**页面会显示还剩几封。不发邮件的发送不计入。
 - **预设 key**，约定一个 key，用于多封密信。
+- **发布公钥。** `secrex keygen --publish` 生成密钥对，并把公钥发布到你的账户。`secrex key publish`、`secrex key list` 和 `secrex key delete` 管理已发布的公钥。`secrex send --to sam@example.com` 用这个邮箱对应账户的公钥加密，发件人不需要账户。[详细说明](docs/CLI_GUIDE.zh-CN.md#账户的公钥)
 - **GitHub Actions OIDC**，job 里[不用存 token](docs/CI.zh-CN.md#github-actions-里不用存-token) 就能发送。
 - **网站有 9 种语言**，登录时可以选用两步验证。
 
@@ -175,7 +205,7 @@ CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后
 
 ## 更多
 
-- [发送文件](docs/CLI_GUIDE.zh-CN.md#发送文件) · [公钥](docs/CLI_GUIDE.zh-CN.md#公钥) · [撤回密信](docs/CLI_GUIDE.zh-CN.md#撤回密信) · [在 CI 里使用](docs/CI.zh-CN.md) · [全部选项](docs/CLI_GUIDE.zh-CN.md)
+- [发送文件](docs/CLI_GUIDE.zh-CN.md#发送文件) · [用短码发送](docs/CLI_GUIDE.zh-CN.md#用短码发送) · [公钥](docs/CLI_GUIDE.zh-CN.md#公钥) · [撤回密信](docs/CLI_GUIDE.zh-CN.md#撤回密信) · [在 CI 里使用](docs/CI.zh-CN.md) · [全部选项](docs/CLI_GUIDE.zh-CN.md)
 - [常见问题](docs/TROUBLESHOOTING.zh-CN.md) · [安全与隐私](docs/SECURITY_MODEL.zh-CN.md)
 - [开发文档](docs/DEVELOPMENT.zh-CN.md) · [供脚本使用的 CLI 参考（英文）](cli/README.md)
 

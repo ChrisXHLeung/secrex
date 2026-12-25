@@ -71,6 +71,8 @@ curl https://secrex.example.com/readyz
 
 If you use nginx instead, set `client_max_body_size 10m;`. Its default limit of 1 MB blocks larger attachments. Do not redirect or rewrite requests, because the CLI refuses redirects.
 
+With nginx, also set `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` if you use `TRUST_PROXY_HOPS`, which is described under [Client addresses](#client-addresses). Caddy sets this header by itself.
+
 ## 5. Use your server
 
 Install the CLI as described in the [CLI guide](CLI_GUIDE.md#install), then add `--host` to **every** command. Without it, the CLI uses the closed-source server at `secrex.scaletag.top`.
@@ -93,7 +95,7 @@ Tell your recipients to use `--host` too. The command that `secrex send` shows f
 
 Anyone who can reach your server can create secrets on it. There are no user accounts. To keep it private, restrict access with a firewall or VPN.
 
-`secrex token` and `--email-to` are useful only with the closed-source server at `secrex.scaletag.top`. Every other CLI feature works with yours.
+`secrex token`, `secrex key`, `secrex keygen --publish`, `--to`, and `--email-to` are useful only with the closed-source server at `secrex.scaletag.top`. Every other CLI feature works with yours.
 
 ## Back up
 
@@ -132,6 +134,8 @@ Start it again with the `docker run` command from step 3. Your data stays in the
 
 **Sending to a public key also needs both.** An older server refuses `--to-key` and `--to-github` with `400`, and nothing is stored. An older CLI cannot open such a secret: it asks for a password, no password is right, and the secret stays unopened.
 
+**`secrex receive --wait` and `--to-code` need both as well.** With an older server, both commands say that this server does not support waiting for a secret with a code, and nothing is created. All other commands work as before. An older CLI works with the current server as before.
+
 ## Other settings
 
 Add any of these to `.env`, then remove and start the container again:
@@ -142,8 +146,19 @@ Add any of these to `.env`, then remove and start the container again:
 | `MAX_TOTAL_BYTES` | `268435456` | Most encrypted text, and keys encrypted for public keys, stored in the database, in bytes (256 MiB) |
 | `MAX_ATTACHMENT_TOTAL_BYTES` | `536870912` | Most encrypted attachments stored as files, in bytes (512 MiB). Make sure that the disk has this much space |
 | `CREATE_LIMIT_PER_MINUTE` | `20` | Most new secrets per minute, for the whole server |
+| `MAX_WAITS` | `5000` | Most codes of `secrex receive --wait` that exist at once |
+| `WAIT_CREATE_LIMIT_PER_MINUTE` | `10` | Most new codes per minute for each client address |
+| `WAIT_LOOKUP_LIMIT_PER_MINUTE` | `60` | Most requests for the public key of a code per minute for each client address. Requests to cancel a code have a separate limit with the same number |
+| `WAIT_POLL_LIMIT_PER_MINUTE` | `1200` | Most requests per minute for each client address that ask whether a secret has arrived. One waiting recipient sends about 30 |
+| `TRUST_PROXY_HOPS` | `0` | Number of reverse proxies in front of the server. See below |
 
 The full list is in [Development](DEVELOPMENT.md#environment-variables).
+
+### Client addresses
+
+The limits for codes count requests for each client address: an IPv4 address, or the first 64 bits of an IPv6 address. With the default `TRUST_PROXY_HOPS=0`, the server uses the address that connects to it. Behind a reverse proxy, that is the address of the proxy, so all clients share the limits. The default limits then allow 10 new codes per minute and about 40 waiting recipients in total.
+
+With `TRUST_PROXY_HOPS=1`, the server takes the client address from the header `X-Forwarded-For` that the reverse proxy sets, and the limits apply to each client. This is the number for the setup in [step 4](#4-add-https). With another proxy in front of that one, and if both add an address to the header, the number is `2`. If the number is higher than the number of proxies, clients can choose the address that is counted. The addresses are only in memory, not in the database or the logs.
 
 ## Troubleshooting
 
@@ -155,6 +170,8 @@ The full list is in [Development](DEVELOPMENT.md#environment-variables).
 | `413` when sending attachments | Raise the request size limit in your reverse proxy to 10 MB, and update the server and the CLI. |
 | `400` when sending attachments | The server is an older version. [Update](#update) it. |
 | `400` when sending with `--to-key` or `--to-github` | The server is an older version. [Update](#update) it. |
+| `this server does not support waiting for a secret with a code` | The server is an older version. [Update](#update) it. |
+| `429` with `--wait` or `--to-code` although few people use the server | All clients share the limits. Set `TRUST_PROXY_HOPS`; see [Client addresses](#client-addresses). |
 | `410` or `The attachment is no longer available.` | The file is missing from `attachments`, for example after restoring only the database. The sender must send the secret again. |
 | `503` or `Secrex is currently at capacity.` | A storage limit is reached or the disk is full. Free some space, or raise the limits under [Other settings](#other-settings). |
 | `share URL host does not match default host`, or a secret that should exist is reported as unavailable | Add `--host secrex.example.com`. |
