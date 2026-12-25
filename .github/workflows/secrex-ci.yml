@@ -33,7 +33,7 @@ jobs:
           node-version: '24.24.0'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.22.12'
+          go-version: '1.26.12'
           cache: false
       - name: Download and verify the Go modules
         working-directory: cli
@@ -102,7 +102,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.22.12'
+          go-version: '1.26.12'
           cache: false
       - name: Download and verify the Go modules
         working-directory: cli
@@ -120,13 +120,15 @@ jobs:
             [[ "$2" == "$3" ]] || { result=FAIL; failed=1; }
             printf '[%s] %s | expected: %s | actual: %s\n' "$result" "$1" "$2" "$3"
           }
-          report 'go version' 'go1.22.12' "$(go env GOVERSION)"
+          report 'go version' 'go1.26.12' "$(go env GOVERSION)"
           report 'module settings' '-mod=readonly sum.golang.org' "$(go env GOFLAGS) $(go env GOSUMDB)"
           report 'no exceptions from the checksum database' '' "$(go env GONOSUMDB)$(go env GOPRIVATE)"
           # go mod verify compares the modules with go.sum, and this compares go.sum with the public database.
           while read -r module version hash; do
             found=no
-            curl -fsS --retry 3 --max-time 30 "https://sum.golang.org/lookup/$module@${version%/go.mod}" |
+            # The database wants every capital letter as "!" and the small letter: CCTV becomes !c!c!t!v.
+            lookup=$(LC_ALL=C sed 's/[A-Z]/!\l&/g' <<<"$module@${version%/go.mod}")
+            curl -fsS --retry 3 --max-time 30 "https://sum.golang.org/lookup/$lookup" |
               grep -xF "$module $version $hash" >/dev/null && found=yes
             report "sum.golang.org lists $module $version" 'yes' "$found"
           done <cli/go.sum
@@ -169,7 +171,7 @@ jobs:
           node-version: '24.24.0'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.22.12'
+          go-version: '1.26.12'
           cache: false
       - name: Download and verify the Go modules
         working-directory: cli
