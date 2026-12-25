@@ -436,6 +436,8 @@ Only the public key is sent. `--name laptop` gives it a name, and `--out` works 
 
 `key publish` also accepts `--name`, and all of these accept `--host`. An account can have up to 5 public keys. The fingerprint is the SHA-256 hash of the text of the public key.
 
+After you sign in, you can also see, add, and delete these public keys on the public keys page of the website, without a token.
+
 The sender runs:
 
 ```sh
@@ -615,7 +617,7 @@ secrex token delete   # delete it and send as a guest again
 
 - The token is sent only to the host it was saved for, and only by `secrex send`, `secrex key`, and `secrex keygen --publish`.
 - In CI, use the environment variable `SECREX_TOKEN` or GitHub Actions OIDC instead. See [Use Secrex in CI](CI.md).
-- The token is stored unencrypted [in your user folder](SECURITY_MODEL.md#your-api-token). If it may have leaked, press **Revoke** next to it on the **API tokens** page. `secrex token delete` alone does not stop it from working. Revoking a token does not delete public keys that were published with it; `secrex key list` shows them, and `secrex key delete` deletes one. See [Your API token](SECURITY_MODEL.md#your-api-token).
+- The token is stored unencrypted [in your user folder](SECURITY_MODEL.md#your-api-token). If it may have leaked, press **Revoke** next to it on the **API tokens** page. `secrex token delete` alone does not stop it from working. Revoking a token does not delete public keys that were published with it; `secrex key list` shows them, and `secrex key delete` deletes one. The public keys page of the website does both too, without a token. See [Your API token](SECURITY_MODEL.md#your-api-token).
 - Secrex never needs your account password in the terminal. Do not enter it there.
 
 Secrex keeps one token per server name. Without `--host`, `secrex token set`, `secrex token status`, and `secrex token delete` are about `secrex.scaletag.top`.

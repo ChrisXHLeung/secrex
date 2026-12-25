@@ -436,6 +436,8 @@ Created at:  2030-01-01T09:00:00Z
 
 `key publish` 也可以用 `--name`，这几条命令都可以用 `--host`。每个账户最多有 5 个公钥。指纹是公钥文字的 SHA-256 哈希值。
 
+登录网站后，也可以在网站的公钥页面查看、添加和删除这些公钥，不需要 token。
+
 发件人运行：
 
 ```sh
@@ -615,7 +617,7 @@ secrex token delete   # 删除 token，恢复访客发送
 
 - token 只会发往保存时对应的服务器，而且只有 `secrex send`、`secrex key` 和 `secrex keygen --publish` 会使用它。
 - 在 CI 里请改用环境变量 `SECREX_TOKEN` 或 GitHub Actions OIDC，见[在 CI 里使用 Secrex](CI.zh-CN.md)。
-- token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。吊销 token 不会删除用它发布的公钥，`secrex key list` 可以查看，`secrex key delete` 可以删除。见[你的 API token](SECURITY_MODEL.zh-CN.md#你的-api-token)。
+- token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。吊销 token 不会删除用它发布的公钥，`secrex key list` 可以查看，`secrex key delete` 可以删除。在网站的公钥页面也可以查看和删除，不需要 token。见[你的 API token](SECURITY_MODEL.zh-CN.md#你的-api-token)。
 - 在终端里使用 Secrex 不需要你的账户密码，请不要在终端里输入。
 
 Secrex 为每个服务器域名各保存一个 token。不加 `--host` 时，`secrex token set`、`secrex token status` 和 `secrex token delete` 操作的都是 `secrex.scaletag.top` 的 token。

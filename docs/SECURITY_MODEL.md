@@ -40,7 +40,7 @@ sequenceDiagram
 | `--to-key` | From the sender, who got it from the recipient without Secrex |
 | `--to-github` | From GitHub |
 | `--to-code` | From the Secrex server, which got it from the `secrex receive --wait` that shows the code |
-| `--to` (closed-source server only) | From the Secrex server, on which it was published with an API token of the account with this email address |
+| `--to` (closed-source server only) | From the Secrex server, on which the account with this email address published it, on the website or with its API token |
 
 With `--to-code` and `--to`, the CLI encrypts for the public key that the server sends. It checks that this is a valid post-quantum key, but it cannot check whose key it is. If the server sent a different key, whoever has the private key for that one could decrypt the content. With `--to-key`, the server has no part in choosing the key. If there is no account with the email address given with `--to`, or it has published no key, the server returns a valid public key for which nobody has the private key. Nobody can open a secret that was sent to it.
 
@@ -137,4 +137,4 @@ Someone who gets the token can send secrets and emails in your account's name, a
 
 It can give access to later secrets that are sent with `--to` and your email address. Someone who has the token can publish a public key of their own for your account. From then on, `secrex send --to` encrypts for this key too. If they also get the ID of such a secret, they can open it with their private key, if they are the first to open it. Secrets that were sent before the key was published are not affected.
 
-If the token may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer. Revoking a token does not delete public keys that were published with it. `secrex key list` shows the published keys, and `secrex key delete` deletes one; both need a valid API token of the account. Deleting a key does not change secrets that were already encrypted for it.
+If the token may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer. Revoking a token does not delete public keys that were published with it. `secrex key list` shows the published keys, and `secrex key delete` deletes one; both need a valid API token of the account. The public keys page of the website also shows and deletes them, without a token. Deleting a key does not change secrets that were already encrypted for it.
