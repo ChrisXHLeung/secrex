@@ -19,6 +19,18 @@ import {
 } from './tar.mjs';
 
 if (process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
+
+// Without arguments, everything runs. With --shard N/4, only the groups of that shard run, see the list at the end.
+const shardCount = 4;
+const shardNames = Array.from({ length: shardCount }, (_, i) => `${i + 1}/${shardCount}`);
+const shardArgs = process.argv.slice(2);
+if (shardArgs.length > 0 && !(shardArgs.length === 2 && shardArgs[0] === '--shard' && shardNames.includes(shardArgs[1]))) {
+  console.error(`error: invalid arguments ${JSON.stringify(shardArgs)}; use no arguments to run everything, or --shard with one of: `
+    + shardNames.join(', '));
+  process.exit(2);
+}
+const shard = shardArgs.length > 0 ? shardNames.indexOf(shardArgs[1]) + 1 : null; // null runs everything
+
 const windows = process.platform === 'win32';
 const mac = process.platform === 'darwin';
 const linux = process.platform === 'linux';
@@ -29,10 +41,12 @@ const work = join(root, 'work');
 const bin = join(root, `secrex${exe}`);
 const recorder = join(root, 'recorder');
 const ca = join(root, 'ca.pem');
+const emptyPath = join(root, 'empty'); // a PATH without any program
 const defaultHost = 'secrex.scaletag.top';
 const crlPort = 18080;
 const [A, B, C, untrusted] = ['secrex.ci.test', 'other.ci.test', 'third.ci.test', 'untrusted.ci.test'];
 mkdirSync(work);
+mkdirSync(emptyPath);
 
 const newToken = () => `sxt_${randomBytes(32).toString('base64url')}`;
 const tokenA = newToken();
@@ -491,10 +505,8 @@ async function hiddenInput() {
 
   if (windows) return;
   // Without stty, echo cannot be turned off.
-  const empty = join(root, 'empty');
-  mkdirSync(empty);
   home = makeHome('tty-refuse');
-  result = await terminal(home, setArgs, [], { PATH: empty });
+  result = await terminal(home, setArgs, [], { PATH: emptyPath });
   check('echo cannot be disabled', { ...common, exit_code: 2, prompt_shown: false, message_shown: true, saved: false },
     summary(home, result, 'cannot hide typed input in this terminal'), result);
 }
@@ -1770,7 +1782,10 @@ async function sendTyped(home, steps, options, env = {}) {
   return { result, name, outcome, text: received.exit_code === 0 ? read(join(work, `${name}.out`), 'utf8') : 'not received' };
 }
 
-async function typedText() {
+// With several parts, each part runs every parts-th check, so that all parts together run every check once.
+async function typedText({ part, parts }) {
+  let count = 0;
+  const inThisPart = () => count++ % parts === part;
   const home = makeHome('typed');
   const wrapped = 'x'.repeat(247); // a row has 250 cells, so the second of the wide characters after it does not fit
   const backspaces = count => '\x7f'.repeat(count);
@@ -1863,6 +1878,7 @@ async function typedText() {
       ...narrow([['the size of the window is not known', type('密码错', '\x7f', `对${sendKeys}`), '密码对']], [0, 0]),
     ] : []),
   ]) {
+    if (!inThisPart()) continue;
     const started = Date.now();
     const { result, outcome, text } = await sendTyped(home, steps, options);
     if (name.includes('12,000')) console.log(`    ${((Date.now() - started) / 1000).toFixed(1)} s, with sending and receiving`);
@@ -1872,7 +1888,7 @@ async function typedText() {
     }, result);
   }
 
-  {
+  if (inThisPart()) {
     const { result, outcome, text } = await sendTyped(home, [...type('half', '\x04'), { text: typing, wait: 1.5, send: '\x04' }]);
     const [first, second] = result.sent_at.slice(-2);
     check('nothing is sent until the second Ctrl+D', {
@@ -1884,12 +1900,14 @@ async function typedText() {
   }
 
   for (const setting of windows ? [] : ['quit', 'susp', '-iexten', '-ixon', '-istrip']) {
+    if (!inThisPart()) continue;
     const { env, refused } = sttyWithout(setting);
     const { result, outcome, text } = await sendTyped(home, type(`no ${setting}`, sendKeys), {}, env);
     check(`stty does not know ${setting}`, { ...created(A, 'none'), ...terminalClean, text: `no ${setting}`, refused: true },
       { ...outcome, text: text ?? 'not sent', refused: existsSync(refused) }, result);
   }
 
+  if (!inThisPart()) return;
   const path = join(root, 'typed.stderr');
   const { result, outcome, text } = await sendTyped(home, [{ file: path, text: typing, send: `正文 text${sendKeys}` }],
     { redirect: { stderr: path } });
@@ -1994,7 +2012,7 @@ async function typedTextRefused() {
   const setupFailed = 'error: cannot set up the terminal for typing; save the text in a file and use --message-file <path>; '
     + 'no secret was created';
   for (const [name, env, message] of [
-    ['no stty', { PATH: join(root, 'empty') }, noContent], // made by the hidden input checks
+    ['no stty', { PATH: emptyPath }, noContent],
     ['stty cannot change the settings', sttyWithout('-icanon').env, setupFailed],
   ]) {
     const { result, outcome } = await sendTyped(home, [], {}, env);
@@ -3025,9 +3043,10 @@ async function githubActionsExamples() {
   }
 }
 
+const idsWithDash = () => [...createdIds].filter(id => id.startsWith('-')).length;
 function newIds() {
   check('no new ID starts with "-"', { starting_with_dash: 0, enough: true },
-    { starting_with_dash: [...createdIds].filter(id => id.startsWith('-')).length, enough: createdIds.size >= 60 });
+    { starting_with_dash: idsWithDash(), enough: createdIds.size >= 60 });
   console.log(`    ${createdIds.size} IDs`);
 }
 
@@ -3127,70 +3146,90 @@ function docs() {
   }
 }
 
+// [shard, name, checks] in the order in which they run. Each group is in one shard, chosen so that all shards take about
+// equally long. T1 takes too long for one shard, so its checks are dealt out in turn to several.
+// C5 needs at least 60 new IDs, so it stays in shard 1, whose groups create more than that on every system.
+const groups = [
+  [1, '2 token set input', tokenInput],
+  [1, '3 hidden input', hiddenInput],
+  [1, '4 token storage', storage],
+  [1, '4+10 corrupted token file', corruptFiles],
+  [1, '5 token status', statusOutput],
+  [1, '6 host binding', hostBinding],
+  [1, '7 send with a token', sendWithToken],
+  [1, '8 guest', guest],
+  [1, '9 receive, end, revoke', otherCommands],
+  [1, '10 rejected token', rejectedToken],
+  [1, '11 temporary request body', temporaryBody],
+  windows && [1, '11 Chinese user name', chineseProfile],
+  [1, '12 send output', sendOutput],
+  [1, 'E1 --email-to is refused before creating', emailRefused],
+  [1, 'E2 email sent', emailSent],
+  [1, 'E3 email not sent', emailNotSent],
+  !windows && [1, 'E4 output file cannot be saved', unsavedOutput],
+  linux && [1, 'E5 --json output cannot be written', lostJson],
+  [1, 'K1 send with a preset key', presetKeySent],
+  [1, 'K2 accepted preset keys', acceptedKeys],
+  [1, 'K3 the same key for two secrets', sameKeyTwice],
+  [1, 'K4 preset key is refused before any request', presetKeyRefused],
+  [1, 'K5 preset key is not accepted by the server', presetKeyNotAccepted],
+  [1, 'K6 receive with a key', receiveWithKey],
+  [1, 'K7 refused flags and variables', refusedFlags],
+  [1, 'O1 send with GitHub Actions OIDC', oidcSent],
+  [1, 'O2 OIDC is refused before any request', oidcRefused],
+  [1, 'O3 OIDC fails', oidcFailed],
+  [1, 'R1 automatic folder', automaticFolder],
+  [1, 'R2 taken names', takenNames],
+  [1, 'R3 dangerous names', dangerousNames],
+  [1, 'R4 refused before claiming', refusedBeforeClaiming],
+  [1, 'R5 partly saved', partlySaved],
+  [1, 'A1 attachment is refused before any request', attachRefused],
+  [1, 'A2 attachment is sent', attachmentSent],
+  [1, 'A3 attachment is received', attachmentReceived],
+  [1, 'A4 receiving an attachment again', attachmentAgain],
+  [1, 'A5 archives that are refused', badArchives],
+  [1, 'A6 changed attachments', changedAttachments],
+  [[2, 3, 4], 'T1 typed text', typedText],
+  linux && [1, 'T1 screen while typing', typedScreen],
+  [3, 'T2 nothing is sent', typedTextRefused],
+  [1, 'T3 send without a terminal', sendWithoutTerminal],
+  [3, 'T4 problems reported before the prompt', beforeTextPrompt],
+  [1, 'T5 receive with one argument', oneArgument],
+  [1, 'T6 how the argument is read', argumentForms],
+  [1, 'T7 refused arguments', refusedArguments],
+  [2, 'T8 typed key', typedKey],
+  [1, 'T9 key prompt stopped or impossible', stoppedPrompt],
+  [4, 'T10 what to give to the recipient', handover],
+  [4, 'T11 control characters', controlCharacters],
+  [1, 'M1 --message', messageArgument],
+  [1, 'M2 --message is refused', messageRefused],
+  [1, 'V1 SECREX_TOKEN', tokenFromEnvironment],
+  [1, 'V2 secret variables stay in the process', environmentOfChildren],
+  linux && [1, 'V3 GitHub Actions examples', githubActionsExamples],
+  !windows && [1, 'C4 user guides', docs],
+  [1, 'C5 new IDs', newIds],
+].filter(Boolean);
+for (const [shards, name] of groups) {
+  if (![shards].flat().every(number => shardNames[number - 1])) throw Error(`"${name}" is in a shard that does not exist`);
+}
+
 let ready = false;
 await group('setup', async () => {
   await setup();
   ready = true;
 });
 if (ready) {
-  await group('2 token set input', tokenInput);
-  await group('3 hidden input', hiddenInput);
-  await group('4 token storage', storage);
-  await group('4+10 corrupted token file', corruptFiles);
-  await group('5 token status', statusOutput);
-  await group('6 host binding', hostBinding);
-  await group('7 send with a token', sendWithToken);
-  await group('8 guest', guest);
-  await group('9 receive, end, revoke', otherCommands);
-  await group('10 rejected token', rejectedToken);
-  await group('11 temporary request body', temporaryBody);
-  if (windows) await group('11 Chinese user name', chineseProfile);
-  await group('12 send output', sendOutput);
-  await group('E1 --email-to is refused before creating', emailRefused);
-  await group('E2 email sent', emailSent);
-  await group('E3 email not sent', emailNotSent);
-  if (!windows) await group('E4 output file cannot be saved', unsavedOutput);
-  if (linux) await group('E5 --json output cannot be written', lostJson);
-  await group('K1 send with a preset key', presetKeySent);
-  await group('K2 accepted preset keys', acceptedKeys);
-  await group('K3 the same key for two secrets', sameKeyTwice);
-  await group('K4 preset key is refused before any request', presetKeyRefused);
-  await group('K5 preset key is not accepted by the server', presetKeyNotAccepted);
-  await group('K6 receive with a key', receiveWithKey);
-  await group('K7 refused flags and variables', refusedFlags);
-  await group('O1 send with GitHub Actions OIDC', oidcSent);
-  await group('O2 OIDC is refused before any request', oidcRefused);
-  await group('O3 OIDC fails', oidcFailed);
-  await group('R1 automatic folder', automaticFolder);
-  await group('R2 taken names', takenNames);
-  await group('R3 dangerous names', dangerousNames);
-  await group('R4 refused before claiming', refusedBeforeClaiming);
-  await group('R5 partly saved', partlySaved);
-  await group('A1 attachment is refused before any request', attachRefused);
-  await group('A2 attachment is sent', attachmentSent);
-  await group('A3 attachment is received', attachmentReceived);
-  await group('A4 receiving an attachment again', attachmentAgain);
-  await group('A5 archives that are refused', badArchives);
-  await group('A6 changed attachments', changedAttachments);
-  await group('T1 typed text', typedText);
-  if (linux) await group('T1 screen while typing', typedScreen);
-  await group('T2 nothing is sent', typedTextRefused);
-  await group('T3 send without a terminal', sendWithoutTerminal);
-  await group('T4 problems reported before the prompt', beforeTextPrompt);
-  await group('T5 receive with one argument', oneArgument);
-  await group('T6 how the argument is read', argumentForms);
-  await group('T7 refused arguments', refusedArguments);
-  await group('T8 typed key', typedKey);
-  await group('T9 key prompt stopped or impossible', stoppedPrompt);
-  await group('T10 what to give to the recipient', handover);
-  await group('T11 control characters', controlCharacters);
-  await group('M1 --message', messageArgument);
-  await group('M2 --message is refused', messageRefused);
-  await group('V1 SECREX_TOKEN', tokenFromEnvironment);
-  await group('V2 secret variables stay in the process', environmentOfChildren);
-  if (linux) await group('V3 GitHub Actions examples', githubActionsExamples);
-  if (!windows) await group('C4 user guides', docs);
-  await group('C5 new IDs', newIds);
+  console.log(`shard: ${shard ? shardNames[shard - 1] : 'none, everything runs'}`);
+  for (const [shards, name, fn] of groups) {
+    const all = [shards].flat();
+    if (shard === null) await group(name, () => fn({ part: 0, parts: 1 }));
+    else if (all.includes(shard)) await group(name, () => fn({ part: all.indexOf(shard), parts: all.length }));
+  }
+  // The other shards count their IDs, and report C5 only if one of them is wrong. So C5 is not repeated when all is well.
+  if (shard !== null && shard !== 1) {
+    console.log(`\n${createdIds.size} new IDs in this shard, ${idsWithDash()} starting with "-"`);
+    if (idsWithDash() > 0) await group('C5 new IDs', newIds);
+  }
 }
 console.log('\nNOT VERIFIED here: a real Git Bash (mintty) window; the older console of Windows 10; '
   + 'a real email service; a real GitHub Actions identity token; installing this version with the real install.sh'
