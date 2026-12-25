@@ -29,7 +29,7 @@ To paste in Git Bash, press Shift+Insert, or right-click and choose Paste.
 When it is done, you see something like this:
 
 ```text
-Downloading Secrex CLI (secrex-68176e4e4d5e)...
+Downloading Secrex CLI (secrex-74d2a2d734ea)...
 Installed Secrex CLI at /home/alex/.local/bin/secrex
 
 Secrex is ready. Run: secrex --help
