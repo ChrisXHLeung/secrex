@@ -200,7 +200,7 @@
     esac
   }
 
-  release=secrex-9afa06c73969
+  release=secrex-68176e4e4d5e
   os=$(uname -s) || fail 'could not detect the operating system.'
   arch=$(uname -m) || fail 'could not detect the machine architecture.'
   # Pinned SHA-256 digests of the release assets.
@@ -208,17 +208,17 @@
     Linux:x86_64|Linux:amd64)
       platform=linux
       asset="secrex_${release}_linux_amd64.tar.gz"
-      expected=a3575ead7c2acec047273ff34b31abfc78454e057ddf0df6ff03d859ef2b721b
+      expected=bed67dbe5eeb66285513b83dabeb752a8750ffc7c2fa44dfa26da71aea084351
       ;;
     Darwin:arm64)
       platform=macos
       asset="secrex_${release}_darwin_arm64.tar.gz"
-      expected=f08ed24e4017e9ae98f610b89b9608ca26d6cd26b6a6d59fd43fccce3751c96c
+      expected=5b7f7dc23acebe5c0761c4cfa7658e5cf29fbea945443afe3c21160dd5ad9b0b
       ;;
     MINGW64_NT-*:x86_64|MSYS_NT-*:x86_64)
       platform=windows
       asset="secrex_${release}_windows_amd64.zip"
-      expected=225cce714de0a5c0fab99c729807398869a130f74528062ee9ede5c695a7491b
+      expected=fd7b9bf1f9dbbe666cc480a68e56779098b9b899f7f6573fbe9fadace6c51c34
       ;;
     *)
       fail "unsupported platform ($os $arch). Supported: Linux x64 (including WSL), macOS arm64, and Windows x64 in Git Bash."
