@@ -3291,7 +3291,7 @@ async function waitRefused() {
   const noCode = 'no code was created';
   const together = other => `error: --wait creates its own key for a new secret and cannot be used together with ${other}; ${noCode}\n`;
   for (const [name, args, stderr, env = {}, exit_code = 2] of [
-    ['--out that exists', waitArgs('--out', 'taken'), null, {}, 6],
+    ['--out that exists', waitArgs('--out', 'taken'), 'error: destination file already exists: output file already exists\n', {}, 6],
     ...['--url-file', '--identity', '--key-file', '--password-file', '--session-file', '--session-out']
       .map(flag => [flag, waitArgs(flag, 'taken'), together(flag)]),
     ['ID', waitArgs(randomBytes(16).toString('hex').slice(0, 21) + 'A'), together('an ID or share link')],
@@ -3301,8 +3301,8 @@ async function waitRefused() {
     ['--expires without --wait', ['receive', ...at(A), '--expires', '15m'], 'error: receive accepts --expires only together with --wait\n'],
   ]) {
     const result = await run(home, args, { cwd, env });
-    check(name, { exit_code, requests: [], stdout: '', stderr: stderr ?? 'error: cannot write output file taken: <reason>\n', files: { taken: 'existing' } }, {
-      ...sent(result), stdout: result.stdout, stderr: stderr ? result.stderr : result.stderr.replace(/(file taken: ).+/, '$1<reason>'),
+    check(name, { exit_code, requests: [], stdout: '', stderr, files: { taken: 'existing' } }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr,
       files: Object.fromEntries(readdirSync(cwd).map(file => [file, read(join(cwd, file), 'utf8')])),
     }, result);
   }
@@ -3587,10 +3587,10 @@ async function oidcSent() {
     const body = JSON.parse(exchange?.body.toString() || '{}');
     check(name, {
       exit_code: 0, requests: expected, stderr: '', identity_url: `${url}${encodeURIComponent(`https://${A}`)}`,
-      exchange: { origin: `https://${A}`, content_type: 'application/json', fields: ['ruleId', 'token'], rule: oidcRule, identity_token: true },
+      exchange: { origin: `https://${A}`, content_type: 'application/json', fields: ['ruleId', 'token'], right_rule: true, identity_token: true },
     }, {
       ...sent(result), stderr: result.stderr, identity_url: identity?.url,
-      exchange: { origin: exchange?.origin, content_type: exchange?.content_type, fields: Object.keys(body).sort(), rule: body.ruleId,
+      exchange: { origin: exchange?.origin, content_type: exchange?.content_type, fields: Object.keys(body).sort(), right_rule: body.ruleId === oidcRule,
         identity_token: body.token === identityToken },
     }, result);
 
@@ -3674,7 +3674,7 @@ async function oidcFailed() {
     ['a token of another kind', { oidc: [200, { token: tokenA }] }, 3, atExchange(200), failed('invalid sign-in response from server')],
     ['short token rejected', { create: [401, { error: 'invalid_token' }] }, 4, atCreate(401), server(401, 'the short-lived token for this '
       + `job is invalid or has been revoked, so ${nothingCreated}; run the job again`)],
-    ['token_scope', { create: [403, { error: 'token_scope' }] }, 4, atCreate(403), server(403, 'the server refused the request (token_scope)')],
+    ['token_scope', { create: [403, { error: 'token_scope' }] }, 4, atCreate(403), server(403, 'this token can only send secrets')],
   ]) {
     replies = answers;
     const output = `oidc-failed-${++inputCount}`;
