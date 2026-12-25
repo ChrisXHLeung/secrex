@@ -40,7 +40,7 @@ sequenceDiagram
 | `--to-key` | From the sender, who got it from the recipient without Secrex |
 | `--to-github` | From GitHub |
 | `--to-code` | From the Secrex server, which got it from the `secrex receive --wait` that shows the code |
-| `--to` (closed-source server only) | From the Secrex server, on which the account with this email address published it |
+| `--to` (closed-source server only) | From the Secrex server, on which it was published with an API token of the account with this email address |
 
 With `--to-code` and `--to`, the CLI encrypts for the public key that the server sends. It checks that this is a valid post-quantum key, but it cannot check whose key it is. If the server sent a different key, whoever has the private key for that one could decrypt the content. With `--to-key`, the server has no part in choosing the key.
 
@@ -133,4 +133,8 @@ On macOS and Linux, only your user can open the file. On Windows, the permission
 
 In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. `secrex key` and `secrex keygen --publish` can use it too. The same is true of a key in `SECREX_KEY` or `SECREX_IDENTITY`. A GitHub Actions job can also do without a stored token: it gets one that lasts 5 minutes and can only send secrets. See [Use Secrex in CI](CI.md).
 
-Someone who gets the token can send secrets and emails in your account's name, and can list, publish, and delete the public keys of your account. The token alone does not let them read a secret or sign in to your account. If it may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer.
+Someone who gets the token can send secrets and emails in your account's name, and can list, publish, and delete the public keys of your account. The token does not let them sign in to your account, and it does not open secrets that were already sent.
+
+It can give access to later secrets that are sent with `--to` and your email address. Someone who has the token can publish a public key of their own for your account. From then on, `secrex send --to` encrypts for this key too. If they also get the ID of such a secret, they can open it with their private key, if they are the first to open it. Secrets that were sent before the key was published are not affected.
+
+If the token may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer. Revoking a token does not delete public keys that were published with it. `secrex key list` shows the published keys, and `secrex key delete` deletes one; both need a valid API token of the account. Deleting a key does not change secrets that were already encrypted for it.

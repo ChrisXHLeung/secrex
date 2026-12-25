@@ -602,7 +602,7 @@ error: part of the secret could not be saved, as listed above. It was not destro
 
 **只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 开源 Server 没有账户、网站和 API token，收到 token 也会忽略。
 
-**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送。请在闭源 Server 的网站上[创建](https://secrex.scaletag.top/help#setup)。运行 `secrex token set` 保存之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
+**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送，或在管理[账户的公钥](#账户的公钥)。请在闭源 Server 的网站上[创建](https://secrex.scaletag.top/help#setup)。运行 `secrex token set` 保存之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
 
 要查看记录，请登录网站，打开**发送记录**。那里能看到密信有没有被读过，但看不到内容。密信过期 90 天后，对应的记录会被清除。
 
@@ -615,7 +615,7 @@ secrex token delete   # 删除 token，恢复访客发送
 
 - token 只会发往保存时对应的服务器，而且只有 `secrex send`、`secrex key` 和 `secrex keygen --publish` 会使用它。
 - 在 CI 里请改用环境变量 `SECREX_TOKEN` 或 GitHub Actions OIDC，见[在 CI 里使用 Secrex](CI.zh-CN.md)。
-- token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。
+- token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。吊销 token 不会删除用它发布的公钥，`secrex key list` 可以查看，`secrex key delete` 可以删除。见[你的 API token](SECURITY_MODEL.zh-CN.md#你的-api-token)。
 - 在终端里使用 Secrex 不需要你的账户密码，请不要在终端里输入。
 
 Secrex 为每个服务器域名各保存一个 token。不加 `--host` 时，`secrex token set`、`secrex token status` 和 `secrex token delete` 操作的都是 `secrex.scaletag.top` 的 token。

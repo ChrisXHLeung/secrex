@@ -40,7 +40,7 @@ sequenceDiagram
 | `--to-key` | 由发件人提供，发件人不经过 Secrex 从收件人那里得到 |
 | `--to-github` | 从 GitHub 取得 |
 | `--to-code` | 从 Secrex 服务器取得，服务器从显示这个短码的 `secrex receive --wait` 得到 |
-| `--to`（只有闭源 Server 支持） | 从 Secrex 服务器取得，由这个邮箱对应的账户发布 |
+| `--to`（只有闭源 Server 支持） | 从 Secrex 服务器取得，公钥是用这个邮箱对应账户的 API token 发布的 |
 
 使用 `--to-code` 和 `--to` 时，CLI 用服务器发来的公钥加密。它会检查这是不是有效的后量子公钥，但无法核实公钥是谁的。如果服务器发来的是另一个公钥，那么拥有对应私钥的人就能解开内容。使用 `--to-key` 时，用哪个公钥与服务器无关。
 
@@ -133,4 +133,8 @@ API token 只有闭源 Server（`secrex.scaletag.top`）才有。
 
 在 CI 里，`secrex send` 可以改从环境变量 `SECREX_TOKEN` 读取 token，不会保存它，`secrex key` 和 `secrex keygen --publish` 也可以。`SECREX_KEY` 和 `SECREX_IDENTITY` 里的 key 也一样。GitHub Actions 的 job 还可以不存 token，它会得到一个 5 分钟内有效、只能用来发送的 token。见[在 CI 里使用 Secrex](CI.zh-CN.md)。
 
-拿到 token 的人可以用你的账户发送密信和邮件，也可以查看、发布和删除你账户的公钥，但只凭 token 不能读取密信，也不能登录你的账户。如果 token 可能泄露，请登录 <https://secrex.scaletag.top>，打开 **API token** 页面，点**吊销**。`secrex token delete` 只会从你的电脑上删除它。
+拿到 token 的人可以用你的账户发送密信和邮件，也可以查看、发布和删除你账户的公钥。token 不能用来登录你的账户，也打不开已经发出的密信。
+
+但对于之后用 `--to` 和你的邮箱发送的密信，token 可能让人读到内容。拿到 token 的人可以把自己的公钥发布到你的账户，此后 `secrex send --to` 也会为这个公钥加密。如果他们又得到这种密信的 ID，并且第一个打开，就能用自己的私钥解开。这个公钥发布之前已经发出的密信不受影响。
+
+如果 token 可能泄露，请登录 <https://secrex.scaletag.top>，打开 **API token** 页面，点**吊销**。`secrex token delete` 只会从你的电脑上删除它。吊销 token 不会删除用它发布的公钥。`secrex key list` 显示已发布的公钥，`secrex key delete` 删除其中一个，两条命令都需要这个账户的有效 API token。删除公钥不会改变已经为它加密的密信。
