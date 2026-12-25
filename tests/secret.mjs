@@ -8,9 +8,11 @@ const bundleStartV3 = Buffer.from('005358460300fffe', 'hex');
 const sha256 = data => createHash('sha256').update(data).digest();
 const attachmentKey = dataKey => createHmac('sha256', dataKey).update('secrex-v3-attachment').digest();
 
+// A key that is a Buffer is the master secret itself, as in secrets for public keys.
 function deriveKeys(id, key) {
   const nonce = createHash('sha256').update(`secrex-master-v2:${id}`).digest().subarray(0, 16);
-  const master = argon2Sync('argon2id', { message: key, nonce, memory: 65536, passes: 3, parallelism: 4, tagLength: 32 });
+  const master = Buffer.isBuffer(key) ? key
+    : argon2Sync('argon2id', { message: key, nonce, memory: 65536, passes: 3, parallelism: 4, tagLength: 32 });
   const derive = label => createHmac('sha256', master).update(label).digest();
   return { claim: base64url(derive('secrex-v2-claim')), wrapKey: derive('secrex-v2-wrap') };
 }

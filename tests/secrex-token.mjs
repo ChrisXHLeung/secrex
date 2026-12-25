@@ -1,5 +1,5 @@
-// CI checks for the CLI: API token, preset keys, GitHub Actions OIDC, --message, --email-to, typed input, receive and attachments,
-// run against a mock server on loopback (Linux, Windows and macOS).
+// CI checks for the CLI: API token, preset keys, public keys, GitHub Actions OIDC, --message, --email-to, typed input, receive and
+// attachments, run against a mock server on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -13,6 +13,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { delimiter, join, parse, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { ageKeyPair, ageRecipients, openAge, sealAge } from './age.mjs';
 import { claimOf, openSecret, openText, presetKeyCheck, sealSecret } from './secret.mjs';
 import {
   archive, end as tarEnd, entry, folder as tarFolder, gnuSparse, gzip, pax, paxSparse, readArchive,
@@ -180,6 +181,11 @@ function strictShare(share, action, body) {
 function answer({ action, check_label, accepts_attachment }, id, auth, body) {
   if (replies[action]) return replies[action];
   if (action === 'email') return emailReply;
+  if (action === 'unlock') {
+    const share = shares.get(id);
+    const recipientEnvelope = share?.recipientEnvelope ?? share?.payload.recipientEnvelope;
+    return recipientEnvelope === undefined || share.session ? [404, { error: 'Secret not found.' }] : [200, { recipientEnvelope }];
+  }
   if (action === 'identity') return auth === `Bearer ${requestToken}` ? [200, { count: 1, value: identityToken }] : [401, {}];
   if (action === 'oidc') {
     const { ruleId, token } = JSON.parse(body);
@@ -217,6 +223,9 @@ const mockInstaller = () => `mkdir -p "$HOME/.local/bin" && cp '${bin}' "$HOME/.
 function route({ method, url, headers }) {
   if (method === 'GET') {
     if (headers.host === C && url.startsWith('/runner/idtoken')) return ['identity'];
+    if (headers.host === C && url.endsWith('.keys')) return ['github'];
+    const [, id] = /^\/api\/secrex\/([\w-]+)\/unlock$/.exec(url) ?? [];
+    if (id) return ['unlock', id];
     return [url === '/api/secrex/preset-keys/salt' ? 'salt' : 'unexpected path'];
   }
   if (url === '/api/auth/github-oidc') return ['oidc'];
@@ -257,8 +266,9 @@ function handle(req, res) {
     }
     let status = 500;
     let json;
+    let headers;
     try {
-      [status, json] = answer(record, id, req.headers.authorization, body);
+      [status, json, headers] = answer(record, id, req.headers.authorization, body);
     } catch { /* reported as an unexpected 500 */ }
     record.status = status;
     const share = shares.get(id);
@@ -269,7 +279,8 @@ function handle(req, res) {
       res.write(data.subarray(0, data.length / 2), () => req.socket.destroySoon());
       return;
     }
-    res.writeHead(status, { 'content-type': 'application/json' }).end(json && JSON.stringify(json));
+    if (typeof json === 'string') res.writeHead(status, { 'content-type': 'text/plain', ...headers }).end(json);
+    else res.writeHead(status, { 'content-type': 'application/json' }).end(json && JSON.stringify(json));
   });
 }
 
@@ -364,10 +375,11 @@ function certificates() {
   }
 }
 
+const goBuild = (out, target, cwd, ldflags = '-s -w') => execFileSync('go',
+  ['build', '-trimpath', '-buildvcs=false', `-ldflags=${ldflags}`, '-o', out, target],
+  { cwd, stdio: 'inherit', env: { ...process.env, CGO_ENABLED: '0' } });
+
 async function setup() {
-  const goBuild = (out, target, cwd) => execFileSync('go',
-    ['build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w', '-o', out, target],
-    { cwd, stdio: 'inherit', env: { ...process.env, CGO_ENABLED: '0' } });
   goBuild(bin, './cmd/secrex', 'cli');
   mkdirSync(recorder);
   goBuild(join(recorder, `curl${exe}`), resolve('tests/curl-recorder.go'), root);
@@ -1128,6 +1140,9 @@ function messages(result, item, home) {
   return text.replace(folderNames, 'secrex-<n>').replace(/NOT SAVED: .+/g, 'NOT SAVED: <reason>').split('\n');
 }
 
+// Without a password, receive first asks whether a private key can open the secret.
+const noEnvelope = [['unlock', A, 'none', 404]];
+const envelopeSent = [['unlock', A, 'none', 200]];
 const claimed = [['claim', A, 'none', 200]];
 const claimedAndEnded = [...claimed, ['end', A, 'none', 204]];
 const auto = '<cwd>/secrex-<n>';
@@ -2098,7 +2113,7 @@ async function oneArgument() {
   ]) {
     const item = place(full);
     const result = await receiveTyped(home, item, args(item), [{ text: keyPrompt, send: `${item.password}\r` }]);
-    check(name, { exit_code: 0, requests: claimed, shown: [bodyText], password_shown: false, echo_after: true, files: saved }, {
+    check(name, { exit_code: 0, requests: [...noEnvelope, ...claimed], shown: [bodyText], password_shown: false, echo_after: true, files: saved }, {
       ...sent(result), shown: shownOn(result, [bodyText]), password_shown: passwordShown(result, item),
       echo_after: result.echo_after, files: tree(item.dir),
     }, result);
@@ -2222,7 +2237,8 @@ async function typedKey() {
     const item = place({ text: bodyText, ...secret });
     prepare(item);
     const result = await receiveTyped(home, item, [item.id, ...at(A), ...args], typeKeys(keys(item)));
-    check(name, { exit_code, requests: expected, shown: all.filter(text => messages.includes(text)), password_shown: false,
+    const asked = args.includes('--key-file') ? [] : noEnvelope;
+    check(name, { exit_code, requests: [...asked, ...expected], shown: all.filter(text => messages.includes(text)), password_shown: false,
       echo_after: true }, { ...sent(result), shown: shownOn(result, all), password_shown: passwordShown(result, item),
       echo_after: result.echo_after }, result);
   }
@@ -2232,7 +2248,7 @@ async function typedKey() {
     const result = await receiveTyped(home, item, [item.id, ...at(A)],
       ['密钥错', '\x7f', '对\r'].map(send => ({ text: keyPrompt, send })), withoutIutf8);
     check('iutf8 is off: Backspace deletes a whole Chinese character', {
-      exit_code: 0, requests: claimed, shown: [bodyText], key_characters_shown: [], ...terminalClean,
+      exit_code: 0, requests: [...noEnvelope, ...claimed], shown: [bodyText], key_characters_shown: [], ...terminalClean,
     }, {
       ...sent(result), shown: shownOn(result, [bodyText]), key_characters_shown: shownOn(result, [...'密钥错对']), ...terminalAfter(result),
     }, result);
@@ -2265,7 +2281,7 @@ async function stoppedPrompt() {
   ]) {
     const item = place(full);
     const result = await receiveTyped(home, item, [item.id, ...at(A)], sends.map(send => ({ text: keyPrompt, send })));
-    check(name, { exit_code: 2, requests: [], shown: [message], echo_before: true, echo_after: true, files: {} }, {
+    check(name, { exit_code: 2, requests: noEnvelope, shown: [message], echo_before: true, echo_after: true, files: {} }, {
       ...sent(result), shown: shownOn(result, [message]), echo_before: result.echo_before, echo_after: result.echo_after,
       files: tree(item.dir),
     }, result);
@@ -2278,7 +2294,7 @@ async function stoppedPrompt() {
   ]) {
     const item = place(full);
     const result = await run(home, ['receive', item.id, ...at(A)], { cwd: item.cwd, stdin });
-    check(stdin, { exit_code: 2, requests: [], stdout: '', stderr, files: {} },
+    check(stdin, { exit_code: 2, requests: noEnvelope, stdout: '', stderr, files: {} },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr, files: tree(item.dir) }, result);
   }
 }
@@ -2611,7 +2627,7 @@ async function receiveWithKey() {
       bad(withKey(fromKeyEnv)), newSharePassword()],
     ['link with the password and --key-file', item => [...file(item, `${item.url}#${item.password}`), ...keyInput(key)], {},
       bad(withKey(fromKeyFile)), newSharePassword()],
-    ['--url-file - without a key', () => ['--url-file', '-', '--stdout'], { input: item => item.url }, bad(stdinUsed)],
+    ['--url-file - without a key', () => ['--url-file', '-', '--stdout'], { input: item => item.url }, bad(stdinUsed, 2, noEnvelope)],
   ]) {
     const item = place({ text: bodyText, key: secretKey });
     const { input, ...others } = options;
@@ -2664,6 +2680,440 @@ async function refusedFlags() {
     check(name, { exit_code: 2, requests: [], stdout: '', stderr, value_shown: false },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr, value_shown: leaks(result, marker) }, result);
   }
+}
+
+// ---- Public keys ----
+const keyDir = join(root, 'keys');
+const identityOf = home => join(home.tokens, '..', 'identity.txt'); // where keygen saves the private key
+const toKeys = (...keys) => keys.flatMap(key => ['--to-key', key]);
+const identityEnv = key => ({ SECREX_IDENTITY: key });
+let keyPairs;
+
+// Hides every line of a private key in the log. Short lines could also be a part of other text.
+function choosePrivate(text) {
+  text.split(/\r?\n/).filter(line => line.length >= 16).forEach(choose);
+  return text;
+}
+
+function writeKey(name, content) {
+  const file = join(keyDir, name);
+  writeFileSync(file, content, { mode: 0o600 });
+  return file;
+}
+
+// Key pairs that were not made by the CLI. Each has its public key, its private key, and the file with the private key.
+function testKeys() {
+  if (keyPairs) return keyPairs;
+  mkdirSync(keyDir, { recursive: true });
+  const ssh = (name, type, options = [], passphrase = '') => {
+    execFileSync('ssh-keygen', ['-q', '-t', type, ...options, '-N', passphrase, '-C', `${name}@ci.test`, '-f', name],
+      { cwd: keyDir, stdio: ['ignore', 'ignore', 'pipe'] });
+    const file = join(keyDir, name);
+    return { file, publicKey: read(`${file}.pub`, 'utf8').trim(), privateKey: choosePrivate(read(file, 'utf8')), passphrase };
+  };
+  const age = name => {
+    const pair = ageKeyPair();
+    choose(pair.privateKey);
+    return { ...pair, file: writeKey(name, `# ${name}\n${pair.privateKey}\n`) };
+  };
+  keyPairs = {
+    age: age('age'), otherAge: age('other-age'), ed25519: ssh('ed25519', 'ed25519'), otherEd25519: ssh('other-ed25519', 'ed25519'),
+    rsa: ssh('rsa', 'rsa', ['-b', '2048']), ecdsa: ssh('ecdsa', 'ecdsa'),
+    locked: ssh('locked', 'ed25519', [], choose(`Pass_${randomBytes(12).toString('base64url')}`)),
+  };
+  return keyPairs;
+}
+
+// Makes a post-quantum key pair with the CLI, by default in the default place.
+async function postQuantumKey(home, file = identityOf(home)) {
+  mkdirSync(keyDir, { recursive: true });
+  const result = await run(home, ['keygen', ...(file === identityOf(home) ? [] : ['--out', file])]);
+  if (result.exit_code !== 0) throw Error(`setup: keygen exited with ${result.exit_code}: ${result.stderr}`);
+  return { file, publicKey: result.stdout.trim(), privateKey: choosePrivate(read(file, 'utf8')).trim().split('\n').at(-1) };
+}
+
+const envelopeOf = body => Buffer.from(body.recipientEnvelope ?? '', 'base64url');
+const encryptedFor = body => (body.recipientEnvelope ? ageRecipients(envelopeOf(body)) : 'no envelope');
+const sentKeys = result => (result.exit_code === 0 ? JSON.parse(result.stdout).publicKeys : 'not sent');
+
+// Puts a secret for an age1 key on the mock server, made without the CLI.
+function placeFor(key) {
+  const master = randomBytes(32);
+  const item = place({ text: bodyText, key: master });
+  item.share.recipientEnvelope = sealAge(master, key).toString('base64url');
+  return Object.assign(item, { master });
+}
+
+// Sends a secret to public keys and returns its ID.
+async function sendTo(home, ...keys) {
+  const result = await send(home, A, [...toKeys(...keys), '--json']);
+  if (result.exit_code !== 0) throw Error(`setup: send exited with ${result.exit_code}: ${result.stderr}`);
+  return createBody().id;
+}
+
+async function keygen() {
+  const home = makeHome('keygen');
+  const path = identityOf(home);
+  const describe = (text, publicKey) => text.replaceAll(publicKey, '<public key>').replace(/AGE-SECRET-KEY-PQ-1[02-9AC-HJ-NP-Z]{58}/, '<private key>')
+    .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/, '<time>').split('\n');
+  const content = ['# created: <time>', '# public key: <public key>', '<private key>', ''];
+  const mode = file => (windows ? 'not applicable' : (statSync(file).mode & 0o777).toString(8));
+  const isPublic = text => /^age1pq1[02-9ac-hj-np-z]{1900,}$/.test(text);
+
+  let result = await run(home, ['keygen']);
+  let publicKey = result.stdout.trim();
+  const original = choosePrivate(read(path, 'utf8'));
+  check('in the default place', {
+    exit_code: 0, requests: [], public_key: true, stdout: ['<public key>', ''], stderr: `Private key: saved to ${path} (0600)\nPublic key:\n`,
+    content, file_mode: windows ? 'not applicable' : '600', folder_mode: windows ? 'not applicable' : '700',
+  }, {
+    ...sent(result), public_key: isPublic(publicKey), stdout: describe(result.stdout, publicKey), stderr: result.stderr,
+    content: describe(original, publicKey), file_mode: mode(path), folder_mode: mode(join(path, '..')),
+  }, result);
+
+  result = await run(home, ['keygen']);
+  check('an existing file is not overwritten', {
+    exit_code: 6, stdout: '', unchanged: true,
+    stderr: `error: ${path} already exists and was not changed; no key was created; use --out <file> to save a new key somewhere else\n`,
+  }, { exit_code: result.exit_code, stdout: result.stdout, unchanged: read(path, 'utf8') === original, stderr: result.stderr }, result);
+
+  const empty = makeHome('keygen-stdout');
+  result = await run(empty, ['keygen', '--stdout']);
+  choosePrivate(result.stdout);
+  publicKey = /^Public key: (\S+)\n$/.exec(result.stderr)?.[1] ?? 'missing';
+  check('--stdout saves nothing', { exit_code: 0, public_key: true, stdout: content, file: false }, {
+    exit_code: result.exit_code, public_key: isPublic(publicKey), stdout: describe(result.stdout, publicKey), file: existsSync(identityOf(empty)),
+  }, result);
+
+  const out = join(root, 'cases', 'keygen', 'new-folder', 'key.txt');
+  result = await run(empty, ['keygen', '--out', out, '--stdout']);
+  choosePrivate(result.stdout);
+  check('--out with --stdout', {
+    exit_code: 2, stdout: '', stderr: 'error: --out and --stdout cannot be used together; no key was created\n', file: false,
+  }, { exit_code: result.exit_code, stdout: result.stdout, stderr: result.stderr, file: existsSync(out) }, result);
+  result = await run(empty, ['keygen', '--out', out]);
+  check('--out in a missing folder', { exit_code: 0, file: true, file_mode: windows ? 'not applicable' : '600', default_file: false }, {
+    exit_code: result.exit_code, file: existsSync(out) && choosePrivate(read(out, 'utf8')).includes(result.stdout.trim()),
+    file_mode: existsSync(out) ? mode(out) : 'missing', default_file: existsSync(identityOf(empty)),
+  }, result);
+}
+
+async function sentToPublicKeys() {
+  const home = makeHome('to-keys');
+  const keys = testKeys();
+  const list = writeKey('list.txt', ['# The team', keys.age.publicKey, '', keys.ed25519.publicKey, `  ${keys.rsa.publicKey}\r`,
+    keys.ecdsa.publicKey, keys.ed25519.publicKey, ''].join('\n'));
+  let result = await send(home, A, [...toKeys(list, keys.otherEd25519.publicKey), '--json']);
+  const body = createBody();
+  check('a file and a key, with a duplicate and an unsupported type', {
+    ...created(A, 'none'), stderr: 'Note: public keys from the file given with --to-key that are not supported and not used: 1\n',
+    fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['revokeCode', '<id>.<secret>'],
+      ['publicKeys', { age1: 1, 'ssh-ed25519': 2, 'ssh-rsa': 1 }]],
+    uploaded: ['body', 'bodyNonce', 'claim', 'expiresInMinutes', 'id', 'recipientEnvelope', 'wrapNonce', 'wrapped'],
+    encrypted_for: ['X25519', 'ssh-ed25519', 'ssh-ed25519', 'ssh-rsa'],
+  }, {
+    ...sent(result), stderr: result.stderr, fields: result.exit_code === 0 ? Object.entries(JSON.parse(normalize(result.stdout))) : [],
+    uploaded: Object.keys(body).sort(), encrypted_for: encryptedFor(body),
+  }, result);
+
+  const master = openAge(envelopeOf(body), keys.age);
+  check('opened without the CLI', { master_bytes: 32, text: messageText }, { master_bytes: master.length, text: openText(body, master) });
+
+  for (const name of ['age', 'ed25519', 'otherEd25519', 'rsa']) {
+    result = await run(home, ['receive', body.id, ...at(A), '--identity', keys[name].file]);
+    const claim = requests.find(({ action }) => action === 'claim');
+    check(`opened with one of the private keys: ${name}`, {
+      exit_code: 0, requests: [...envelopeSent, ...claimed], stdout: messageText, claim_as_registered: true,
+    }, {
+      ...sent(result), stdout: result.stdout, claim_as_registered: JSON.parse(claim?.body ?? '{}').claim === body.claim,
+    }, result);
+  }
+
+  const { publicKey } = await postQuantumKey(home);
+  result = await send(home, A, toKeys(publicKey));
+  check('post-quantum key, text output', {
+    ...created(A, 'none'), stderr: '', stdout: [...shareLines.with(2, 'Public keys: 1 (age1pq1: 1)'), ''], encrypted_for: ['mlkem768x25519'],
+  }, { ...sent(result), stderr: result.stderr, stdout: lines(result.stdout), encrypted_for: encryptedFor(createBody()) }, result);
+}
+
+// The mock server stands in for github.com under the host name C, in a CLI built for that.
+async function sentToGitHub() {
+  const home = makeHome('to-github');
+  const keys = testKeys();
+  const command = join(root, `secrex-github${exe}`);
+  goBuild(command, './cmd/secrex', 'cli', `-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/transport.githubOrigin=https://${C}`);
+  const user = 'octo-cat';
+  const asked = code => ['github', C, 'none', code];
+  const failed = cause => `error: could not get the public keys of the GitHub user ${user}: ${cause}; ${nothingCreated}\n`;
+  const noKeys = `error: the GitHub user ${user} has no supported public key (ssh-ed25519 or ssh-rsa); ${nothingCreated}\n`;
+
+  replies = { github: [200, `${keys.ed25519.publicKey}\n${keys.ecdsa.publicKey}\n${keys.rsa.publicKey}\n`] };
+  let result = await send(home, A, ['--to-github', user, '--json'], { command, ...recording(home) });
+  check('supported and unsupported keys', {
+    exit_code: 0, requests: [asked(200), ['create', A, 'none', 201]], public_keys: { 'ssh-ed25519': 1, 'ssh-rsa': 1 },
+    encrypted_for: ['ssh-ed25519', 'ssh-rsa'],
+    stderr: `Note: public keys from the GitHub user ${user} that are not supported and not used: 1\n`,
+  }, {
+    ...sent(result), public_keys: sentKeys(result), encrypted_for: encryptedFor(createBody()), stderr: result.stderr,
+  }, result);
+  check('curl arguments for GitHub', [...curlLimits.with(-1, '30'), '--globoff', '-H', 'Accept: text/plain', '-w', '\n%{http_code}', '--',
+    `https://${C}/${user}.keys`], recorded()[0].args);
+
+  for (const [name, reply, exit_code, stderr] of [
+    ['no keys', [200, ''], 2, noKeys],
+    ['404', [404, 'Not Found'], 4, failed('server error (HTTP 404): GitHub does not have this user')],
+    ['302 redirect', [302, '', { location: `https://${C}/moved.keys` }], 3,
+      failed('network transport error: HTTP redirects are forbidden (HTTP 302)')],
+  ]) {
+    replies = { github: reply };
+    result = await send(home, A, ['--to-github', user], { command });
+    check(name, { exit_code, requests: [asked(reply[0])], stdout: '', stderr },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+
+  replies = { github: [200, `${keys.ed25519.publicKey}\n`] };
+  const invalid = 'error: --to-github requires a GitHub user name: at most 39 letters, digits, hyphens, and underscores, without a hyphen '
+    + `at the start; ${nothingCreated}\n`;
+  for (const name of ['', '-octocat', '../octocat', 'octocat/x', 'octocat?x=1', 'octocat#x', `octocat@${B}`, 'octo cat', 'octocat%2fx',
+    'octocat\r\nX-Header: 1', 'a'.repeat(40)]) {
+    result = await send(home, A, ['--to-github', name], { command });
+    check(`user name ${JSON.stringify(name)}`, { exit_code: 2, requests: [], stdout: '', stderr: invalid },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+}
+
+// Whether the output has any 12 characters in a row of a private key.
+const showsPart = (result, privateKey) => privateKey.split(/\r?\n/).filter(line => line.length >= 16 && !line.startsWith('-----'))
+  .some(line => Array.from({ length: line.length - 11 }, (_, i) => line.slice(i, i + 12)).some(part => leaks(result, part)));
+
+async function publicKeysRefused() {
+  const home = await homeWith('keys-refused', tokenA);
+  const keys = testKeys();
+  const { age, ed25519, ecdsa } = keys;
+  const quantum = await postQuantumKey(home, join(keyDir, 'refused-quantum'));
+  const inFile = 'the file given with --to-key';
+  const refused = (source, reason) => `error: ${source}: ${reason}; ${nothingCreated}\n`;
+  const mixed = (source = '--to-key') => refused(source, 'post-quantum public keys (age1pq1...) cannot be used together with other public keys');
+  const isPrivate = (source = '--to-key') => refused(source, 'this is a private key, not a public key');
+  const together = other => 'error: --to-key and --to-github encrypt for public keys, without a password or preset key, and cannot be used '
+    + `together with ${other}; ${nothingCreated}\n`;
+  const key = newKey();
+  const many = Array.from({ length: 350 }, () => ageKeyPair().publicKey).join('\n');
+  const others = [
+    ['--key-file', keyInput(key), {}, together('--key-file')],
+    ['SECREX_KEY', [], keyEnv(key), together('the environment variable SECREX_KEY')],
+    ['an empty SECREX_KEY', [], keyEnv(''), together('the environment variable SECREX_KEY')],
+    ['--password-out', ['--password-out', 'refused.pw'], {}, together('--password-out')],
+  ];
+  for (const [name, args, stderr, env = {}, privateKey] of [
+    ['age1pq1 and age1', toKeys(quantum.publicKey, age.publicKey), mixed()],
+    ['ssh-ed25519 and age1pq1', toKeys(ed25519.publicKey, quantum.publicKey), mixed()],
+    ['age1pq1 and ssh-rsa in one file', toKeys(writeKey('mixed.txt', `${quantum.publicKey}\n${keys.rsa.publicKey}\n`)), mixed(inFile)],
+    ['age1pq1 and an unsupported type', toKeys(quantum.publicKey, ecdsa.publicKey), mixed()],
+    ['age1pq1 and --to-github', [...toKeys(quantum.publicKey), '--to-github', 'octocat'], mixed('--to-github')],
+    ...others.flatMap(([other, args, env, stderr]) => [['--to-key', age.publicKey], ['--to-github', 'octocat']]
+      .map(option => [`${option[0]} with ${other}`, [...option, ...args], stderr, env])),
+    ['private key of keygen', toKeys(quantum.privateKey), isPrivate(), {}, quantum.privateKey],
+    ['private key of keygen in a file', toKeys(quantum.file), isPrivate(inFile), {}, quantum.privateKey],
+    ['age1 private key in lower case', toKeys(choose(age.privateKey.toLowerCase())), isPrivate(), {}, age.privateKey.toLowerCase()],
+    ['SSH private key', toKeys(ed25519.privateKey), isPrivate(), {}, ed25519.privateKey],
+    ['SSH private key in a file', toKeys(ed25519.file), isPrivate(inFile), {}, ed25519.privateKey],
+    ['only an unsupported type', toKeys(ecdsa.publicKey), refused('--to-key', 'no supported public key was found')],
+    ['a key with a typing error', toKeys(age.publicKey.slice(0, -1) + (age.publicKey.endsWith('q') ? 'p' : 'q')), refused('--to-key',
+      'line 1: this public key (age1...) is incomplete, has a typing error, or is of a type that is not supported')],
+    ['more keys than fit into 32,768 bytes', toKeys(writeKey('many.txt', many)), `error: there are too many public keys; ${nothingCreated}\n`],
+  ]) {
+    const result = await send(home, A, args, { env });
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, private_key_shown: false }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr, private_key_shown: Boolean(privateKey) && showsPart(result, privateKey),
+    }, result);
+  }
+}
+
+async function privateKeyRefused() {
+  const home = makeHome('identity-refused');
+  const { age } = testKeys();
+  const byFile = ['--identity', age.file];
+  const byEnv = identityEnv(age.privateKey);
+  const [fromFile, fromEnv] = ['the private key from --identity', 'the private key in SECREX_IDENTITY'];
+  const notOpened = 'the secret was not opened';
+  const both = (key, identity) => `error: ${key} and ${identity} cannot be used together; keep only one of them; ${notOpened}\n`;
+  const inLink = identity => `error: the share URL already contains the password; do not provide ${identity} as well\n`;
+  const withPassword = item => {
+    const path = join(item.dir, 'link');
+    writeFileSync(path, `${item.url}#${item.password}`);
+    return ['--url-file', path, '--stdout'];
+  };
+  for (const [name, args, env, stderr] of [
+    ['--identity and --key-file', item => [...item.argument, ...byFile], {}, both(fromKeyFile, fromFile)],
+    ['--identity and SECREX_KEY', item => [item.id, ...byFile], keyEnv(newKey()), both(fromKeyEnv, fromFile)],
+    ['--identity and an empty SECREX_KEY', item => [item.id, ...byFile], keyEnv(''), both(fromKeyEnv, fromFile)],
+    ['SECREX_IDENTITY and --key-file', item => item.argument, byEnv, both(fromKeyFile, fromEnv)],
+    ['SECREX_IDENTITY and SECREX_KEY', item => [item.id], { ...byEnv, ...keyEnv(newKey()) }, both(fromKeyEnv, fromEnv)],
+    ['--identity and a link with the password', item => [...withPassword(item), ...byFile], {}, inLink(fromFile)],
+    ['SECREX_IDENTITY and a link with the password', withPassword, byEnv, inLink(fromEnv)],
+    ['an empty SECREX_IDENTITY', item => [item.id], identityEnv(''), `error: ${fromEnv} cannot be used: it is empty; ${notOpened}\n`],
+  ]) {
+    const item = place({ text: bodyText });
+    const result = await run(home, ['receive', ...at(A), ...args(item)], { cwd: item.cwd, env });
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, private_key_shown: false }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr, private_key_shown: showsPart(result, age.privateKey),
+    }, result);
+  }
+}
+
+async function receiveWithPrivateKey() {
+  const { age, otherAge, ed25519, rsa } = testKeys();
+  const home = makeHome('identity');
+  const good = { exit_code: 0, requests: [...envelopeSent, ...claimed] };
+  for (const [name, args, options] of [
+    ['--identity - from a pipe', ['--identity', '-'], { input: `${age.privateKey}\r\n` }],
+    ['--identity before SECREX_IDENTITY', ['--identity', age.file], { env: identityEnv(otherAge.privateKey) }],
+    ['the second key in a file', ['--identity', writeKey('two', `${otherAge.privateKey}\n${age.privateKey}\n`)], {}],
+  ]) {
+    const item = placeFor(age);
+    const result = await run(home, ['receive', item.id, ...at(A), ...args], { cwd: item.cwd, ...options });
+    check(name, { ...good, stdout: bodyText }, { ...sent(result), stdout: result.stdout }, result);
+  }
+
+  const item = placeFor(age);
+  const { env } = recording(home);
+  let result = await run(home, ['receive', item.id, ...at(A)], { cwd: item.cwd, env: { ...env, ...identityEnv(age.privateKey) } });
+  const secrets = [age.privateKey, item.master.toString('base64url')];
+  check('SECREX_IDENTITY, which stays in the process', {
+    ...good, stdout: bodyText, commands: 2, in_process: false, variable: false, in_requests: false, on_stderr: false,
+    unlock: [...curlLimits, '-H', `Origin: https://${A}`, '-H', 'Accept: application/json', '-H', 'Cache-Control: no-store',
+      '-w', '\n%{http_code}', '--', `https://${A}/api/secrex/${item.id}/unlock`],
+  }, {
+    ...sent(result), stdout: result.stdout, commands: recorded().length, in_process: containsAny(processData(), secrets),
+    variable: /^SECREX_IDENTITY=/im.test(processData()), in_requests: requests.some(({ raw }) => containsAny(raw, secrets)),
+    on_stderr: containsAny(result.stderr, secrets), unlock: recorded()[0].args,
+  }, result);
+
+  for (const [name, prepare] of [
+    ['identity.txt from keygen', async own => (await postQuantumKey(own)).publicKey],
+    ...[['id_ed25519', ed25519], ['id_rsa', rsa]].map(([file, key]) => [`~/.ssh/${file}`, own => {
+      const folder = join(own.tmp, '..', '.ssh');
+      mkdirSync(folder);
+      writeFileSync(join(folder, file), key.privateKey, { mode: 0o600 });
+      return key.publicKey;
+    }]),
+  ]) {
+    const own = makeHome(`default-${name.replace(/\W+/g, '-')}`);
+    const id = await sendTo(home, await prepare(own));
+    result = await run(own, ['receive', id, ...at(A)]);
+    check(`default place: ${name}`, { ...good, stdout: messageText }, { ...sent(result), stdout: result.stdout }, result);
+  }
+}
+
+// Nothing here may open the secret on the server, so that the right key can open it afterwards.
+async function notOpenedWithPrivateKey() {
+  const { age, otherAge, rsa } = testKeys();
+  const home = makeHome('identity-wrong');
+  const places = own => [identityOf(own), ...['id_ed25519', 'id_rsa'].map(file => join(own.tmp, '..', '.ssh', file))];
+  const wrongKeys = makeHome('identity-wrong-defaults');
+  await postQuantumKey(wrongKeys);
+  mkdirSync(join(wrongKeys.tmp, '..', '.ssh'));
+  writeFileSync(places(wrongKeys)[1], 'not a key\n');
+  writeFileSync(places(wrongKeys)[2], rsa.privateKey);
+  const noDefault = (own, ...reasons) => ['This secret was sent to a public key. Private keys in the default places:',
+    ...places(own).map((path, i) => `  ${path}: ${reasons[i]}`),
+    'error: no private key for this secret was found; the secret was not opened; use --identity <path> or SECREX_IDENTITY for a key in another '
+      + 'place\n'].join('\n');
+  const damaged = 'error: the encrypted key of this secret is damaged or has an unknown format; the secret was not opened\n';
+  const withKey = ['--identity', age.file];
+  const resized = change => master => sealAge(change(master), age);
+  for (const [name, args, stderr, { from = home, envelope } = {}] of [
+    ['another private key', ['--identity', otherAge.file],
+      'error: the private key from --identity does not match any public key that this secret was sent to; the secret was not opened\n'],
+    ['no key in the default places', [], noDefault(home, 'not found', 'not found', 'not found')],
+    ['only other keys in the default places', [], noDefault(wrongKeys, 'does not match this secret', 'line 1 is not a supported private key',
+      'does not match this secret'), { from: wrongKeys }],
+    ['envelope of random bytes', withKey, damaged, { envelope: () => randomBytes(200) }],
+    ['envelope with 31 bytes', withKey, damaged, { envelope: resized(master => master.subarray(1)) }],
+    ['envelope with 33 bytes', withKey, damaged, { envelope: resized(master => Buffer.concat([master, Buffer.from('x')])) }],
+  ]) {
+    const item = placeFor(age);
+    const right = item.share.recipientEnvelope;
+    if (envelope) item.share.recipientEnvelope = envelope(item.master).toString('base64url');
+    const result = await run(from, ['receive', item.id, ...at(A), ...args], { cwd: item.cwd });
+    const outcome = sent(result);
+    item.share.recipientEnvelope = right;
+    const next = await run(home, ['receive', item.id, ...at(A), ...withKey], { cwd: item.cwd });
+    check(name, { exit_code: 5, requests: envelopeSent, stdout: '', stderr, opened_afterwards: bodyText },
+      { ...outcome, stdout: result.stdout, stderr: result.stderr, opened_afterwards: next.stdout }, result);
+  }
+}
+
+async function lockedPrivateKey() {
+  const { locked } = testKeys();
+  const home = makeHome('identity-locked');
+  const id = await sendTo(home, locked.publicKey);
+  const args = ['receive', id, ...at(A), '--identity', locked.file];
+  const name = 'the private key from --identity';
+  let result = await run(home, args);
+  check('without a terminal', { exit_code: 2, requests: envelopeSent, stdout: '',
+    stderr: `error: ${name} opens this secret, but it has a passphrase, which cannot be asked for because stdin is not a terminal; the secret was `
+      + 'not opened\n' }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+
+  const prompt = `Passphrase for ${name} (input is hidden):`;
+  const again = 'The passphrase is wrong. Try again, or press Ctrl+C to stop.';
+  const stopped = `error: the passphrase for ${name} is wrong; the secret was not opened`;
+  // The same secret, so the first command has not used it up.
+  for (const [label, passphrases, expected] of [
+    ['wrong three times', [newKey(), '', newKey()], { exit_code: 5, requests: envelopeSent, shown: [again, stopped] }],
+    ['wrong, then right', [newKey(), locked.passphrase], { exit_code: 0, requests: [...envelopeSent, ...claimed], shown: [again, messageText] }],
+  ]) {
+    result = await terminal(home, args, passphrases.map((passphrase, i) => ({ text: prompt, times: i + 1, wait: 0.5, send: `${passphrase}\r` })));
+    check(label, { ...expected, passphrase_shown: false, echo_after: true }, {
+      ...sent(result), shown: shownOn(result, [again, stopped, messageText, keyPrompt]),
+      passphrase_shown: passphrases.some(passphrase => passphrase && leaks(result, passphrase.slice(0, 12))), echo_after: result.echo_after,
+    }, result);
+  }
+}
+
+// Only a 404 means that the secret may have a password. Any other problem ends the command.
+async function unlockFails() {
+  const { age } = testKeys();
+  const home = makeHome('unlock-fails');
+  const item = placeFor(age);
+  const receiveIt = (...args) => run(home, ['receive', item.id, ...at(A), ...args], { cwd: item.cwd });
+  const invalid = 'invalid unlock response from server';
+  for (const [name, reply, exit_code, cause] of [
+    ['500', [500, { error: 'mock failure' }], 4, 'server error (HTTP 500): mock failure'],
+    ['connection dropped', 'drop', 3, 'network transport error: curl failed with exit code <n>'],
+    ['200 without an envelope', [200, {}], 3, invalid],
+    ['200 with an empty envelope', [200, { recipientEnvelope: '' }], 3, invalid],
+    ['200 with padding', [200, { recipientEnvelope: `${'A'.repeat(43)}=` }], 3, invalid],
+    ['200 with 32,769 bytes', [200, { recipientEnvelope: randomBytes(32_769).toString('base64url') }], 3, invalid],
+    ['200 that is not JSON', [200, 'not JSON'], 3, invalid],
+  ]) {
+    replies = { unlock: reply };
+    // Asking for a password would end with another message, because stdin is not a terminal.
+    const result = await receiveIt();
+    check(name, { exit_code, requests: [['unlock', A, 'none', reply === 'drop' ? undefined : reply[0]]], stdout: '',
+      stderr: `error: could not check how to open the secret: ${cause}; the secret was not opened\n` },
+    { ...sent(result), stdout: result.stdout, stderr: result.stderr.replace(/exit code \d+/, 'exit code <n>') }, result);
+  }
+
+  replies = { unlock: [404, { error: 'Secret not found.' }] };
+  let result = await receiveIt('--identity', age.file);
+  check('404 with --identity', { exit_code: 4, requests: noEnvelope, stdout: '',
+    stderr: 'error: the private key from --identity cannot be used, because there is no unread secret for a public key with this ID; it may need a '
+      + 'password instead, was opened or cancelled, or has expired, or the server does not support public keys\n' },
+  { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+
+  replies = {};
+  item.share.reply = [404, { error: unavailable }];
+  result = await receiveIt('--identity', age.file);
+  check('opened by someone else in the meantime', { exit_code: 4, requests: [...envelopeSent, ...refusedClaims(1)], stdout: '',
+    stderr: `error: server error (HTTP 404): ${unavailable} Your private key matches, so the secret was opened or cancelled, or has expired.\n` },
+  { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+
+  item.share.reply = undefined;
+  result = await receiveIt('--identity', age.file);
+  check('the secret is still unread after all of these', { exit_code: 0, requests: [...envelopeSent, ...claimed], stdout: bodyText },
+    { ...sent(result), stdout: result.stdout }, result);
 }
 
 // ---- GitHub Actions OIDC ----
@@ -3175,6 +3625,15 @@ const groups = [
   [1, 'K5 preset key is not accepted by the server', presetKeyNotAccepted],
   [1, 'K6 receive with a key', receiveWithKey],
   [1, 'K7 refused flags and variables', refusedFlags],
+  [3, 'P1 keygen', keygen],
+  [3, 'P2 send to public keys', sentToPublicKeys],
+  [3, 'P3 send to the keys of a GitHub user', sentToGitHub],
+  [3, 'P4 public keys are refused before any request', publicKeysRefused],
+  [2, 'P5 private key is refused before any request', privateKeyRefused],
+  [2, 'P6 receive with a private key', receiveWithPrivateKey],
+  [2, 'P7 not opened with a private key', notOpenedWithPrivateKey],
+  [2, 'P8 private key with a passphrase', lockedPrivateKey],
+  [2, 'P9 the server does not say how to open the secret', unlockFails],
   [1, 'O1 send with GitHub Actions OIDC', oidcSent],
   [1, 'O2 OIDC is refused before any request', oidcRefused],
   [1, 'O3 OIDC fails', oidcFailed],

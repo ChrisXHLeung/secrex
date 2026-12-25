@@ -1,9 +1,9 @@
 """Run a command in a real terminal (Unix pty or Windows ConPTY) and type into it.
 
-Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, size, steps: [{text|file, after, wait,
-send|hex|size|close}], redirect, stty}.
-Each step waits for text on the screen (below the text `after`, if given) or for a file to exist (and to contain
-the text, if given), waits another `wait` seconds (0.3 if not given), then types `send`, or the bytes `hex`, or changes
+Usage: terminal.py SPEC.json, with SPEC = {argv, env, cwd, result, size, steps: [{text|file, after, times,
+wait, send|hex|size|close}], redirect, stty}.
+Each step waits for text on the screen (below the text `after`, if given, and until it is there `times` times, if given)
+or for a file to exist (and to contain the text, if given), waits another `wait` seconds (0.3 if not given), then types `send`, or the bytes `hex`, or changes
 the size of the window, or closes the terminal (the last three on Unix only). A size is [columns, rows], and
 [250, 50] if not given. `redirect` maps stdout or stderr to a file, like > and 2> in a shell. `stty` are settings that
 the user has made before (Unix only).
@@ -406,7 +406,7 @@ def outer(spec, spec_path):
         text = screen()
         if 'after' in step:
             text = text.partition(step['after'])[2]
-        return step['text'] in text
+        return text.count(step['text']) >= step.get('times', 1)
 
     threading.Thread(target=pump, daemon=True).start()
     deadline = time.monotonic() + 60

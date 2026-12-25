@@ -141,7 +141,7 @@ function call(path, body, headers = {}) {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => resolve({
-        http_status: response.statusCode, body: Buffer.concat(chunks).toString(),
+        http_status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString(),
         json: /^application\/json\b/i.test(response.headers['content-type'] ?? ''),
       }));
       response.on('error', reject);
@@ -213,7 +213,8 @@ function invoke([command, ...flags], target = host, trust = ca, env = {}) {
   return execute([command, '--host', target, ...flags], trust, env);
 }
 
-function execute(args, trust, env, input = '', closeStdout = false, command = bin) {
+// With secretStdout, stdout has secret values on purpose, and the caller checks it.
+function execute(args, trust, env, input = '', closeStdout = false, command = bin, secretStdout = false) {
   return new Promise(resolve => {
     const child = execFile(command, args, {
       // Longer than the 120 seconds that the CLI gives curl.
@@ -221,7 +222,7 @@ function execute(args, trust, env, input = '', closeStdout = false, command = bi
       env: { PATH: process.env.PATH, CURL_CA_BUNDLE: trust, NO_PROXY: '*', ...env },
     }, (error, stdout, stderr) => {
       // send prints the secret ID on purpose; it must not appear anywhere else.
-      logs.push(stdout.toString().replace(/^Secret ID: {3}[\w-]+$/m, ''), stderr);
+      logs.push(secretStdout ? '' : stdout.toString().replace(/^Secret ID: {3}[\w-]+$/m, ''), stderr);
       resolve({ exit_code: error ? (Number.isInteger(error.code) ? error.code : -1) : 0, stdout, stderr });
     });
     if (closeStdout) child.stdout.destroy();
@@ -457,7 +458,7 @@ async function typedPassword() {
   await once(spawn('python3', ['tests/terminal.py', spec], { stdio: 'ignore', timeout: 100_000 }), 'close');
   const { exit_code, screen } = JSON.parse(read(result));
   logs.push(Buffer.from(screen));
-  check('typed.receive', { exit_code: 0, http_status: [404, 200], semantic: true },
+  check('typed.receive', { exit_code: 0, http_status: [404, 404, 200], semantic: true },
     { exit_code, http_status: statuses.slice(), semantic: screen.includes('typed password') });
 }
 
@@ -476,21 +477,35 @@ async function until(condition) {
   for (let i = 0; i < 100 && !condition(); i++) await delay(100);
 }
 
+const stored = async (table, id) => {
+  const db = await openReadonly();
+  try {
+    return db.prepare(`SELECT count(*) AS count FROM ${table} WHERE id=?`).get(id).count;
+  } finally {
+    db.close();
+  }
+};
+
 async function expiry() {
+  const forKey = withRecipient();
+  const added = await create(forKey);
+  check('expiry.recipient', { http_status: 201, stored: 1 },
+    { http_status: added.http_status, stored: await stored('secrex_recipient', forKey.id) });
   const id = await send('expiry');
   // Observe the periodic sweep before any claim can invoke lazy expiry.
   const db = await openReadonly();
   try {
     const query = db.prepare(`SELECT state='expired' AND finished_at IS NOT NULL AS expired,
       (SELECT count(*) FROM secrex_payload) AS payload,
-      (SELECT count(*) FROM secrex_revocation) AS revocations FROM secrex_history WHERE id=?`);
+      (SELECT count(*) FROM secrex_revocation) AS revocations,
+      (SELECT count(*) FROM secrex_recipient) AS recipients FROM secrex_history WHERE id=?`);
     let row;
     for (let i = 0; i < 100; i++) {
       row = query.get(id);
       if (row?.expired) break;
       await delay(100);
     }
-    check('expiry.sweep', { expired: 1, payload: 0, revocations: 0 }, row ?? {});
+    check('expiry.sweep', { expired: 1, payload: 0, revocations: 0, recipients: 0 }, row ?? {});
   } finally {
     db.close();
   }
@@ -508,11 +523,20 @@ const envelope = (attachmentBytes, bodyBytes = 100) => ({
   id: remember(random(16)), claim: remember(random(32)), body: random(bodyBytes), bodyNonce: random(12), wrapped: random(48),
   wrapNonce: random(12), ...(attachmentBytes && { attachment: random(attachmentBytes), attachmentNonce: random(12) }),
 });
+const withRecipient = (recipientEnvelope = random(100)) => ({ ...envelope(), recipientEnvelope });
 const create = (secret, headers) => call('/api/secrex/', JSON.stringify(secret), headers);
 const supported = { 'X-Secrex-Attachment': '1' };
 const claimSecret = ({ id, claim }, session, headers = supported) =>
   call(`/api/secrex/${id}/claim`, JSON.stringify({ claim, session }), headers);
 const endSecret = ({ id }, session) => call(`/api/secrex/${id}/end`, JSON.stringify({ session }));
+// Creates a secret that can be revoked with the returned code.
+async function createRevocable(secret) {
+  const code = remember(random(32));
+  const verifier = createHash('sha256').update(`scaletag:secrex:revoke:v1:${secret.id}:${code}`).digest('base64url');
+  await create(secret, { 'X-Secrex-Revoke-Verifier': verifier });
+  return code;
+}
+const revokeSecret = ({ id }, code) => call(`/api/secrex/${id}/revoke`, JSON.stringify({ revoke: code }));
 const mode = path => (statSync(path).mode & 0o777).toString(8);
 // Whether an answer shows where or under which name the server keeps attachments.
 const showsPath = ({ body }) => body.includes(tmp) || /attachments\/|[0-9a-f]{32}/.test(body);
@@ -574,12 +598,10 @@ async function attachmentStorage() {
   check('end.attachment', { http_status: 204, file_kept: false }, { http_status: ended.http_status, file_kept: existsSync(path) });
 
   const revoked = envelope(1000);
-  const code = remember(random(32));
-  const verifier = createHash('sha256').update(`scaletag:secrex:revoke:v1:${revoked.id}:${code}`).digest('base64url');
   const known = new Set(storedFiles());
-  await create(revoked, { 'X-Secrex-Revoke-Verifier': verifier });
+  const code = await createRevocable(revoked);
   const [created] = storedFiles().filter(name => !known.has(name));
-  const result = await call(`/api/secrex/${revoked.id}/revoke`, JSON.stringify({ revoke: code }));
+  const result = await revokeSecret(revoked, code);
   check('revoke.attachment', { created: true, http_status: 204, file_kept: false },
     { created: created !== undefined, http_status: result.http_status, file_kept: storedFiles().includes(created) });
 }
@@ -634,6 +656,108 @@ async function largeAttachment() {
     { text: text(join(tmp, 'large.text')) === 'with a file', new_files: storedFiles().length - known });
 }
 
+// ---- Secrets for public keys ----
+const unlock = id => call(`/api/secrex/${id}/unlock`);
+// Everything that a client can see, without the time.
+const visible = ({ http_status, body, headers: { date, ...headers } }) => ({ http_status, body, headers });
+const errorOf = ({ body }) => JSON.parse(body).error ?? null;
+let recipientPublicKey;
+
+// The whole way of a secret for a post-quantum key, through the real CLI and the real server.
+async function recipientLifecycle() {
+  const made = await execute(['keygen', '--out', 'recipient.key'], ca, {}, '', false, bin, true);
+  recipientPublicKey = made.stdout.toString().trim();
+  remember(text(join(tmp, 'recipient.key')).split('\n').at(-1));
+
+  statuses.length = 0;
+  const sent = await execute(['send', '--host', host, '--message-file', 'message', '--title-file', 'title', '--attach', 'sample.bin',
+    '--expires', '15m', '--to-key', recipientPublicKey, '--json'], ca, {}, '', false, bin, true);
+  const share = JSON.parse(sent.stdout);
+  remember(share.revokeCode.split('.')[1]);
+  check('recipient.send', {
+    exit_code: 0, http_status: [201], fields: ['expiresAt', 'id', 'publicKeys', 'revocable', 'revokeCode', 'url'],
+    public_keys: { age1pq1: 1 }, link_without_key: true,
+  }, {
+    exit_code: sent.exit_code, http_status: statuses.slice(), fields: Object.keys(share).sort(), public_keys: share.publicKeys,
+    link_without_key: share.url === `${origin}/secrex/${share.id}`,
+  });
+
+  const answers = [await unlock(share.id), await unlock(share.id)];
+  check('recipient.unlock', { http_status: [200, 200], same: true, fields: ['recipientEnvelope'], no_store: true, stored: 1 }, {
+    http_status: answers.map(({ http_status }) => http_status), same: isDeepStrictEqual(...answers.map(visible)),
+    fields: Object.keys(JSON.parse(answers[0].body)), no_store: /\bno-store\b/.test(answers[0].headers['cache-control']),
+    stored: await stored('secrex_recipient', share.id),
+  });
+
+  const open = (name, extra) => cli(`recipient.${name}`, ['receive', share.id, '--identity', 'recipient.key', '--out', `${name}.text`,
+    '--title-out', `${name}.title`, '--attachments-dir', `${name}.files`, ...extra], 0, name === 'receive' ? [200, 200] : [200, 204]);
+  await open('receive', ['--session-out', 'recipient.session']);
+  remember(JSON.parse(text(join(tmp, 'recipient.session'))).session);
+  // The server has deleted the envelope, so this one comes from the session file. Only the claim and the end are sent.
+  await open('again', ['--session-file', 'recipient.session']);
+  for (const name of ['receive', 'again']) {
+    compare(`recipient.${name}.text`, 'message', `${name}.text`);
+    compare(`recipient.${name}.title`, 'title', `${name}.title`);
+    compare(`recipient.${name}.file`, 'sample.bin', `${name}.files/sample.bin`);
+  }
+}
+
+async function recipientLimits() {
+  for (const [name, value, http_status, headers] of [
+    ['32768', random(32_768), 201], ['32769', random(32_769), 400], ['empty', '', 400], ['null', null, 400],
+    ['padded', `${random(32)}=`, 400], ['with-key-check', random(100), 400, { 'X-Secrex-Key-Check': random(32) }],
+  ]) {
+    const secret = withRecipient(value);
+    const result = await create(secret, headers);
+    const saved = await unlock(secret.id);
+    check(`envelope.${name}`, { http_status, error: http_status === 400 ? 'Invalid Secrex request.' : null, unlocked: http_status === 201 }, {
+      http_status: result.http_status, error: errorOf(result),
+      unlocked: saved.http_status === 200 && JSON.parse(saved.body).recipientEnvelope === value,
+    });
+  }
+}
+
+// Whatever the reason, the answer must be that for an ID that does not exist.
+async function recipientStates() {
+  const [password, claimed, revoked] = [envelope(), withRecipient(), withRecipient()];
+  await create(password);
+  await create(claimed);
+  const opened = await claimSecret(claimed, remember(random(32)));
+  const code = await createRevocable(revoked);
+  const before = await unlock(revoked.id);
+  const result = await revokeSecret(revoked, code);
+  check('recipient.claimed', {
+    http_status: 200, fields: ['body', 'bodyNonce', 'expiresAt', 'remainingMs', 'wrapNonce', 'wrapped'], payload: 1, recipients: 0,
+  }, {
+    http_status: opened.http_status, fields: Object.keys(JSON.parse(opened.body)).sort(), payload: await stored('secrex_payload', claimed.id),
+    recipients: await stored('secrex_recipient', claimed.id),
+  });
+  check('recipient.revoked', { http_status: [200, 204], recipients: 0 },
+    { http_status: [before.http_status, result.http_status], recipients: await stored('secrex_recipient', revoked.id) });
+
+  const unknown = await unlock(remember(random(16)));
+  check('unlock.unknown', { http_status: 404, error: 'Secret not found.' }, { http_status: unknown.http_status, error: errorOf(unknown) });
+  for (const [name, id] of [['malformed', 'abc'], ['password', password.id], ['claimed', claimed.id], ['revoked', revoked.id]]) {
+    const answer = await unlock(id);
+    check(`unlock.${name}`, { http_status: 404, same_as_unknown: true },
+      { http_status: answer.http_status, same_as_unknown: isDeepStrictEqual(visible(answer), visible(unknown)) });
+  }
+}
+
+// This server does not sweep in time, so the expired secret is still in its database.
+async function recipientExpired() {
+  const secret = withRecipient();
+  const { http_status } = await create(secret);
+  const before = await unlock(secret.id);
+  await delay(2100);
+  const after = await unlock(secret.id);
+  const unknown = await unlock(remember(random(16)));
+  check('unlock.expired', { http_status: [201, 200, 404], same_as_unknown: true, payload: 1 }, {
+    http_status: [http_status, before.http_status, after.http_status], same_as_unknown: isDeepStrictEqual(visible(after), visible(unknown)),
+    payload: await stored('secrex_payload', secret.id),
+  });
+}
+
 // Four uploads at once, of which only two fit.
 async function quota() {
   const secrets = [0, 1, 2, 3].map(() => envelope(1_000_000));
@@ -658,12 +782,12 @@ async function diskFull() {
   try {
     await start('full', 'full', { DATA_DIR: disk });
     attachmentsDir = join(disk, 'attachments');
-    const large = envelope(5_000_000);
+    const large = { ...envelope(5_000_000), recipientEnvelope: random(100) };
     const result = await create(large);
     const files = storedFiles().length;
     const db = await openReadonly();
     const { records } = db.prepare(`SELECT (SELECT count(*) FROM secrex_history) + (SELECT count(*) FROM secrex_payload)
-      + (SELECT count(*) FROM secrex_attachment) AS records`).get();
+      + (SELECT count(*) FROM secrex_attachment) + (SELECT count(*) FROM secrex_recipient) AS records`).get();
     db.close();
     check('full.large', { http_status: 503, json: true, shows_path: false, files: 0, records: 0 },
       { http_status: result.http_status, json: result.json, shows_path: showsPath(result), files, records });
@@ -732,6 +856,8 @@ async function newCliWithOldServer() {
   compare('new-cli.text', 'message', 'to-old.out');
   await cli('new-cli.file.old-server', sendArgs('file-to-old', ['--attach', 'sample.bin']), 4, 400,
     /This server may be an older version .* No secret was created\./);
+  await cli('new-cli.public-key.old-server', ['send', '--message-file', 'message', '--url-out', 'key-to-old.url', '--to-key', recipientPublicKey],
+    4, 400, /may be an older version that does not support --to-key and --to-github\..* No secret was created\./);
 }
 
 async function run() {
@@ -781,7 +907,13 @@ async function run() {
   await group('lost', attachmentLost);
   await group('orphans', orphans);
   await group('large', largeAttachment);
+  await group('recipient', recipientLifecycle);
+  await group('envelope', recipientLimits);
+  await group('unlock', recipientStates);
   if (oldReady) await group('old-cli', oldCliWithNewServer);
+  await stop();
+  await start('unswept', 'unswept', { MAX_PENDING_TTL_MS: '2000', CLEANUP_INTERVAL_MS: '600000' });
+  await group('unswept', recipientExpired);
   await stop();
   await start('quota', 'quota', { MAX_ATTACHMENT_TOTAL_BYTES: '2500000' });
   await group('quota', quota);
