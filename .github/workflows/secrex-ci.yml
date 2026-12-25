@@ -147,13 +147,14 @@ jobs:
           exit "$failed"
 
   cli-token:
-    needs: cli-build
-    if: ${{ !cancelled() && (inputs.scope == 'macos' || needs.cli-build.result == 'success') }}
+    if: ${{ inputs.scope == 'full' || inputs.scope == 'macos' }}
     strategy:
       fail-fast: false
       matrix:
         # macOS has a scope of its own, so that a missing macOS runner cannot hold up the other systems.
         os: ${{ fromJSON(inputs.scope == 'macos' && '["macos-15"]' || '["ubuntu-26.04", "windows-2025"]') }}
+        # Every shard runs different checks; tests/secrex-token.mjs lists which.
+        shard: ['1/4', '2/4', '3/4', '4/4']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -201,7 +202,7 @@ jobs:
             echo 'PYTHON=python3' >>"$GITHUB_ENV"
           fi
       - name: Check API token behavior against a mock server
-        run: node tests/secrex-token.mjs
+        run: node tests/secrex-token.mjs --shard ${{ matrix.shard }}
 
   cli-install:
     strategy:
