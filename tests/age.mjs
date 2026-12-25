@@ -1,5 +1,5 @@
 // An independent implementation of what the CI checks need from the age file format (age-encryption.org/v1): X25519 key
-// pairs, and files with a single chunk for X25519 keys.
+// pairs, and files with a single chunk for X25519 keys. changeKey also works for post-quantum keys.
 import {
   createCipheriv, createDecipheriv, createHmac, createPrivateKey, createPublicKey, diffieHellman, hkdfSync, randomBytes,
 } from 'node:crypto';
@@ -19,11 +19,22 @@ function polymod(values) {
 
 function bech32(prefix, data) {
   const bits = [...data].map(byte => byte.toString(2).padStart(8, '0')).join('');
-  const values = bits.match(/.{1,5}/g).map(part => parseInt(part.padEnd(5, '0'), 2));
+  return withChecksum(prefix, bits.match(/.{1,5}/g).map(part => parseInt(part.padEnd(5, '0'), 2)));
+}
+
+function withChecksum(prefix, values) {
   const codes = [...prefix].map(char => char.charCodeAt(0));
   const checksum = polymod([...codes.map(code => code >> 5), 0, ...codes.map(code => code & 31), ...values, 0, 0, 0, 0, 0, 0]) ^ 1;
   const end = [25, 20, 15, 10, 5, 0].map(shift => (checksum >>> shift) & 31);
   return `${prefix}1${[...values, ...end].map(value => letters[value]).join('')}`;
+}
+
+// Returns the key after change has altered its list of 5-bit values, with the right checksum for them.
+export function changeKey(key, change) {
+  const end = key.lastIndexOf('1');
+  const values = [...key.slice(end + 1, -6)].map(letter => letters.indexOf(letter));
+  change(values);
+  return withChecksum(key.slice(0, end), values);
 }
 
 const privateStart = Buffer.from('302e020100300506032b656e04220420', 'hex');

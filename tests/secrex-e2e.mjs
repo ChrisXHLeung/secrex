@@ -9,6 +9,7 @@ import https from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { ageKeyPair, changeKey } from './age.mjs';
 import { sealSecret } from './secret.mjs';
 
 const { TMPDIR: tmp, GITHUB_RUN_ID: run_id, GITHUB_RUN_ATTEMPT: run_attempt } = process.env;
@@ -119,8 +120,8 @@ async function tls() {
       req.on('data', chunk => chunks.push(chunk));
       req.on('end', () => {
         try {
-          const { id, claim, session, revoke } = JSON.parse(Buffer.concat(chunks));
-          for (const value of [id, claim, session, revoke, req.headers['x-secrex-revoke-verifier'], keyCheck]) {
+          const { id, claim, session, revoke, waitToken } = JSON.parse(Buffer.concat(chunks));
+          for (const value of [id, claim, session, revoke, waitToken, req.headers['x-secrex-revoke-verifier'], keyCheck]) {
             if (typeof value === 'string' && value.length >= 20) remember(value);
           }
         } catch { /* malformed JSON must reach Express unchanged */ }
@@ -463,11 +464,11 @@ async function typedPassword() {
 }
 
 // Opens the database of the running server.
-async function openReadonly() {
+async function openReadonly(options = { readonly: true }) {
   const { openDatabase } = await import('../server/src/database.js');
   process.env.DB_ENCRYPTION_KEY = dbKey;
   try {
-    return openDatabase(dbPath, { readonly: true });
+    return openDatabase(dbPath, options);
   } finally {
     delete process.env.DB_ENCRYPTION_KEY;
   }
@@ -758,6 +759,301 @@ async function recipientExpired() {
   });
 }
 
+// ---- Recipients who wait with a code ----
+const codeUnavailable = 'This code is not available.';
+const waitCall = (path, body, headers) => call(`/api/secrex/wait${path}`, body && JSON.stringify(body), headers);
+const lookUp = code => waitCall(`/${code}`);
+const poll = ({ code, waitToken }) => waitCall(`/${code}/poll`, { waitToken });
+const cancel = ({ code, waitToken }) => waitCall(`/${code}/cancel`, { waitToken });
+const createFor = (code, attachmentBytes) => ({ ...envelope(attachmentBytes), recipientEnvelope: random(100), waitCode: code });
+const hasNoStore = ({ headers }) => /\bno-store\b/.test(headers['cache-control']);
+const storedCode = code => code.replaceAll('-', '');
+
+async function newWait(options, headers) {
+  const waitToken = token();
+  const result = await waitCall('', { publicKey: recipientPublicKey, waitToken, expiresInMinutes: 15, ...options }, headers);
+  return { waitToken, result, ...(result.http_status === 201 && JSON.parse(result.body)) };
+}
+
+async function query(sql, ...values) {
+  const db = await openReadonly();
+  try {
+    return db.prepare(sql).all(...values);
+  } finally {
+    db.close();
+  }
+}
+
+// No setting makes codes expire sooner, so the time is changed in the database.
+async function expireAt(code, time) {
+  const db = await openReadonly({});
+  try {
+    if (db.prepare('UPDATE secrex_wait SET expires_at=? WHERE code=?').run(time, storedCode(code)).changes !== 1) throw Error('No such code');
+  } finally {
+    db.close();
+  }
+}
+
+const waitRow = async code => (await query('SELECT * FROM secrex_wait WHERE code=?', storedCode(code)))[0];
+
+async function waitCreation() {
+  for (const minutes of [15, 60]) {
+    const start = Date.now();
+    const { result, code, expiresAt, waitToken } = await newWait({ expiresInMinutes: minutes });
+    const row = await waitRow(code);
+    const db = await openReadonly();
+    let values;
+    try {
+      values = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").pluck().all()
+        .flatMap(name => db.prepare(`SELECT * FROM ${name}`).raw().all().flat()).map(value => Buffer.from(Buffer.isBuffer(value) ? value : String(value)));
+    } finally {
+      db.close();
+    }
+    check(`wait.create.${minutes}`, {
+      http_status: 201, fields: ['code', 'expiresAt'], code_format: true, lifetime: true, no_store: true,
+      stored: { expires_at: true, public_key: true, secret_id: null, hash_of_token: true }, token_in_database: false,
+    }, {
+      http_status: result.http_status, fields: Object.keys(JSON.parse(result.body)).sort(), code_format: /^([2-9A-HJKMNP-Z]{4}-){2}[2-9A-HJKMNP-Z]{4}$/.test(code),
+      lifetime: expiresAt >= start + minutes * 60_000 && expiresAt <= Date.now() + minutes * 60_000, no_store: hasNoStore(result),
+      stored: { expires_at: row.expires_at === expiresAt, public_key: row.public_key === recipientPublicKey, secret_id: row.secret_id,
+        hash_of_token: row.token_hash.equals(createHash('sha256').update(waitToken, 'ascii').digest()) },
+      token_in_database: values.some(value => value.includes(waitToken) || value.includes(Buffer.from(waitToken, 'base64url'))),
+    });
+  }
+
+  const good = { publicKey: recipientPublicKey, waitToken: token(), expiresInMinutes: 15 };
+  const { waitToken, ...noToken } = good;
+  const before = (await query('SELECT code FROM secrex_wait')).length;
+  const results = {};
+  for (const [name, body] of [
+    ['a day', { ...good, expiresInMinutes: 1440 }], ['minutes as text', { ...good, expiresInMinutes: '15' }], ['no token', noToken],
+    ['token of 31 bytes', { ...good, waitToken: random(31) }], ['token with padding', { ...good, waitToken: `${waitToken}=` }],
+    // The last character of 43 has two bits that must be zero.
+    ['token that is not canonical', { ...good, waitToken: `${waitToken.slice(0, -1)}B` }],
+    ['unknown field', { ...good, name: 'x' }], ['age1 key', { ...good, publicKey: ageKeyPair().publicKey }], ['list', [good]],
+  ]) {
+    const result = await waitCall('', body);
+    results[name] = [result.http_status, errorOf(result)];
+  }
+  check('wait.invalid', { answers: Object.fromEntries(Object.keys(results).map(name => [name, [400, 'Invalid Secrex request.']])), new_records: 0 },
+    { answers: results, new_records: (await query('SELECT code FROM secrex_wait')).length - before });
+}
+
+// The server and age itself must agree about every key. The checksum is right unless the name says otherwise.
+async function waitKeys() {
+  const key = recipientPublicKey;
+  // The first of the 768 numbers of 12 bits. The upper half of the second byte, a part of the next number, becomes 0.
+  const withNumber = number => changeKey(key, values => {
+    const [first, second] = [number & 255, number >>> 8];
+    values.splice(0, 4, first >>> 3, ((first & 7) << 2) | (second >>> 6), (second >>> 1) & 31, ((second & 1) << 4) | (values[3] & 15));
+  });
+  const keys = [
+    ['unchanged', changeKey(key, () => {}), true], ['largest-number-3328', withNumber(3328), true], ['number-3329', withNumber(3329), false],
+    ['wrong-checksum', `${key.slice(0, 900)}${key[900] === 'q' ? 'p' : 'q'}${key.slice(901)}`, false],
+    ['missing-character', key.slice(0, 900) + key.slice(901), false], ['upper-case', key.toUpperCase(), false],
+    ['padding-not-zero', changeKey(key, values => { values[values.length - 1] |= 1; }), false],
+  ];
+  const go = (args, input) => execFileSync('go', args, { cwd: 'cli', input, stdio: ['pipe', 'pipe', 'ignore'] }).toString();
+  check('wait.age-version', { version: 'v1.4.0', same_key: true, characters: 1959 },
+    { version: go(['list', '-m', '-f', '{{.Version}}', 'filippo.io/age']).trim(), same_key: keys[0][1] === key, characters: key.length });
+  const accepted = JSON.parse(go(['run', '../tests/age-keys.go'], keys.map(([, value]) => value).join('\n')));
+  for (const [i, [name, publicKey, valid]] of keys.entries()) {
+    const { result } = await newWait({ publicKey });
+    check(`wait.key.${name}`, { http_status: valid ? 201 : 400, age_accepts: valid }, { http_status: result.http_status, age_accepts: accepted[i] });
+  }
+}
+
+// Whatever the reason, the answer must be that for a code that never existed.
+async function waitStates() {
+  const [open, taken, expired, cancelled] = [await newWait(), await newWait(), await newWait(), await newWait()];
+  const answers = [await lookUp(open.code), await lookUp(storedCode(open.code).toLowerCase())];
+  check('wait.lookup', { http_status: [200, 200], same: true, answer: true, no_store: true }, {
+    http_status: answers.map(({ http_status }) => http_status), same: isDeepStrictEqual(...answers.map(visible)),
+    answer: isDeepStrictEqual(JSON.parse(answers[0].body), { publicKey: recipientPublicKey, expiresAt: open.expiresAt }), no_store: hasNoStore(answers[0]),
+  });
+
+  await create(createFor(taken.code));
+  await expireAt(expired.code, Date.now() - 1);
+  const wrong = await cancel({ ...cancelled, waitToken: token() });
+  const kept = await lookUp(cancelled.code);
+  const right = await cancel(cancelled);
+  check('wait.cancel', { http_status: [404, 200, 204], error: codeUnavailable, stored: false, others: 200 }, {
+    http_status: [wrong, kept, right].map(({ http_status }) => http_status), error: errorOf(wrong), stored: Boolean(await waitRow(cancelled.code)),
+    others: (await lookUp(open.code)).http_status,
+  });
+
+  const unknown = await lookUp('2222-2222-2222');
+  check('wait.unknown', { http_status: 404, error: codeUnavailable, no_store: true },
+    { http_status: unknown.http_status, error: errorOf(unknown), no_store: hasNoStore(unknown) });
+  const other = token();
+  for (const [name, wait] of [
+    ['unknown', { code: '2222-2222-2222', waitToken: other }], ['too-short', { code: 'ABCD', waitToken: other }],
+    ['unused-letter', { code: 'ABCD-EFGH-234O', waitToken: other }], ['taken', { ...taken, waitToken: other }], ['expired', expired], ['cancelled', cancelled],
+  ]) {
+    const secret = createFor(wait.code, 1000);
+    const files = storedFiles().length;
+    const results = [await lookUp(wait.code), await poll(wait), await cancel(wait), await create(secret)];
+    check(`wait.unavailable.${name}`, { same_as_unknown: [true, true, true, true], history: 0, new_files: 0 }, {
+      same_as_unknown: results.map(result => isDeepStrictEqual(visible(result), visible(unknown))),
+      history: await stored('secrex_history', secret.id), new_files: storedFiles().length - files,
+    });
+  }
+  const guessed = await poll({ ...open, waitToken: other });
+  check('wait.unavailable.wrong-token', { same_as_unknown: true, own_token: 200 },
+    { same_as_unknown: isDeepStrictEqual(visible(guessed), visible(unknown)), own_token: (await poll(open)).http_status });
+}
+
+// The server of this check has only one thread for Argon2, so that the hashes are calculated one after the other.
+async function waitRaces() {
+  const plain = await newWait();
+  const { recipientEnvelope, ...noEnvelope } = createFor(plain.code);
+  const refused = await create(noEnvelope);
+  check('wait.no-envelope', { http_status: 400, error: 'Invalid Secrex request.', history: 0, code_still_open: 200 }, {
+    http_status: refused.http_status, error: errorOf(refused), history: await stored('secrex_history', noEnvelope.id),
+    code_still_open: (await lookUp(plain.code)).http_status,
+  });
+
+  let files = storedFiles().length;
+  const secrets = [createFor(plain.code, 1000), createFor(plain.code, 1000)];
+  const results = await Promise.all(secrets.map(secret => create(secret)));
+  const count = async table => (await Promise.all(secrets.map(({ id }) => stored(table, id)))).reduce((a, b) => a + b);
+  const winner = secrets[results.findIndex(({ http_status }) => http_status === 201)];
+  const loser = results.find(({ http_status }) => http_status !== 201);
+  check('wait.race', { http_status: [201, 404], error: codeUnavailable, history: 1, payload: 1, attachments: 1, recipients: 1, new_files: 1, assigned: true }, {
+    http_status: results.map(({ http_status }) => http_status).sort(), error: loser && errorOf(loser), history: await count('secrex_history'),
+    payload: await count('secrex_payload'), attachments: await count('secrex_attachment'), recipients: await count('secrex_recipient'),
+    new_files: storedFiles().length - files, assigned: (await waitRow(plain.code)).secret_id === winner?.id,
+  });
+
+  // Three other secrets keep the only thread busy. The server hashes at most four at once, so the answer "busy" to another one
+  // shows that the secret for the code has passed the first check and waits for its hash when the code is cancelled.
+  const wait = await newWait();
+  files = storedFiles().length;
+  const others = [0, 1, 2].map(() => create(envelope()));
+  await delay(20);
+  const secret = createFor(wait.code, 1000);
+  const pending = create(secret);
+  await delay(50);
+  const busy = await create(envelope());
+  const cancelled = await cancel(wait);
+  const late = await pending;
+  check('wait.cancelled-while-hashing', {
+    others: [201, 201, 201], busy: [429, 'Secrex is busy. Try again shortly.'], cancel: 204, http_status: 404, error: codeUnavailable,
+    history: 0, payload: 0, new_files: 0,
+  }, {
+    others: (await Promise.all(others)).map(({ http_status }) => http_status), busy: [busy.http_status, errorOf(busy)], cancel: cancelled.http_status,
+    http_status: late.http_status, error: errorOf(late), history: await stored('secrex_history', secret.id),
+    payload: await stored('secrex_payload', secret.id), new_files: storedFiles().length - files,
+  });
+}
+
+async function waitPolling() {
+  const [soon, later, other] = [await newWait(), await newWait(), await newWait()];
+  const statusOf = result => [result.http_status, JSON.parse(result.body)];
+  check('wait.poll.waiting', [200, { status: 'waiting' }], statusOf(await poll(soon)));
+
+  await expireAt(soon.code, Date.now() + 60_000);
+  const [first, second] = [createFor(soon.code), createFor(later.code)];
+  const start = Date.now();
+  const created = await create(first);
+  const extended = (await waitRow(soon.code)).expires_at;
+  const polls = [await poll(soon), await poll(soon)].map(statusOf);
+  check('wait.poll.ready', { http_status: 201, polls: [true, true], five_minutes_left: true }, {
+    http_status: created.http_status, polls: polls.map(answer => isDeepStrictEqual(answer, [200, { status: 'ready', secretId: first.id }])),
+    five_minutes_left: extended >= start + 300_000 && extended <= Date.now() + 300_000,
+  });
+  const session = remember(random(32));
+  const claimed = await claimSecret(first, session);
+  const row = await waitRow(soon.code);
+  const gone = await poll(soon);
+  const ended = await endSecret(first, session);
+  check('wait.poll.claimed', { http_status: [200, 404, 204], error: codeUnavailable, record: false, payload: 0 }, {
+    http_status: [claimed, gone, ended].map(({ http_status }) => http_status), error: errorOf(gone), record: Boolean(row),
+    payload: await stored('secrex_payload', first.id),
+  });
+
+  const code = await createRevocable(second);
+  const ready = statusOf(await poll(later));
+  const unchanged = (await waitRow(later.code)).expires_at === later.expiresAt;
+  const revoked = await revokeSecret(second, code);
+  const after = await poll(later);
+  check('wait.poll.revoked', { ready: true, more_time_kept: true, http_status: [204, 404], error: codeUnavailable, record: false, other: [200, { status: 'waiting' }] }, {
+    ready: isDeepStrictEqual(ready, [200, { status: 'ready', secretId: second.id }]), more_time_kept: unchanged,
+    http_status: [revoked, after].map(({ http_status }) => http_status), error: errorOf(after), record: Boolean(await waitRow(later.code)),
+    other: statusOf(await poll(other)),
+  });
+}
+
+// Only here the real CLI meets the real server. The other checks of the CLI use a mock server, see secrex-token.mjs.
+async function waitWithCli() {
+  const codes = async () => (await query('SELECT code FROM secrex_wait')).map(({ code }) => code);
+  const known = new Set(await codes());
+  const receiving = execute(['receive', '--wait', '--host', host], ca, {}, '', false, bin, true);
+  let code;
+  for (let i = 0; i < 100 && !code; i++) {
+    await delay(100);
+    code = (await codes()).find(item => !known.has(item));
+  }
+  const sending = await execute(['send', '--host', host, '--message', 'sent to a code\n', '--to-code', code ?? 'none', '--json'], ca, {}, '', false, bin, true);
+  const share = JSON.parse(sending.stdout);
+  remember(share.revokeCode.split('.')[1]);
+  const received = await receiving;
+  const [history] = await query('SELECT state FROM secrex_history WHERE id=?', share.id);
+  check('wait.cli', { exit_code: 0, sender: 0, text: 'sent to a code\n', state: 'destroyed', payload: 0, recipients: 0, record: false }, {
+    exit_code: received.exit_code, sender: sending.exit_code, text: received.stdout.toString(), state: history?.state,
+    payload: await stored('secrex_payload', share.id), recipients: await stored('secrex_recipient', share.id), record: Boolean(await waitRow(code)),
+  });
+}
+
+const forwardedFor = address => ({ 'X-Forwarded-For': address });
+const retryAfter = ({ headers }) => Number(headers['retry-after']) >= 1 && Number(headers['retry-after']) <= 60;
+
+// With the default settings, X-Forwarded-For is ignored, and this server sweeps often.
+async function waitLimit() {
+  const waits = [];
+  for (let i = 1; i <= 11; i++) waits.push(await newWait({}, forwardedFor(`203.0.113.${i}`)));
+  const last = waits.pop();
+  check('wait.limit', { http_status: Array(10).fill(201), next: 429, retry_after: true }, {
+    http_status: waits.map(({ result }) => result.http_status), next: last.result.http_status, retry_after: retryAfter(last.result),
+  });
+
+  const secret = createFor(waits[0].code);
+  await create(secret);
+  const left = waits.pop();
+  for (const { code } of waits) await expireAt(code, Date.now() - 1);
+  let codes;
+  for (let i = 0; i < 100 && codes?.length !== 1; i++) {
+    await delay(100);
+    codes = (await query('SELECT code FROM secrex_wait')).map(({ code }) => code);
+  }
+  check('wait.sweep', { records: 1, open_one_kept: true, secret_kept: 1 },
+    { records: codes.length, open_one_kept: codes[0] === storedCode(left.code), secret_kept: await stored('secrex_payload', secret.id) });
+}
+
+// This server trusts one proxy, and allows one new code per client and five in all.
+async function waitClients() {
+  const results = [];
+  let wait;
+  for (const [address, expected] of [
+    ['203.0.113.1', 201], ['203.0.113.1', 429], ['198.51.100.7, 203.0.113.1', 429], ['203.0.113.2', 201],
+    ['2001:db8:1:2::1', 201], ['2001:db8:1:2:ffff:ffff:ffff:ffff', 429], ['2001:db8:1:3::1', 201],
+    ['::ffff:1.2.3.4', 201], ['1.2.3.4', 429], ['203.0.113.3', 503],
+  ]) {
+    const next = await newWait({}, forwardedFor(address));
+    wait ??= next;
+    results.push([address, expected, next.result.http_status]);
+  }
+  check('wait.clients', results.map(([address, expected]) => [address, expected]), results.map(([address, , actual]) => [address, actual]));
+
+  const repeat = async (times, request) => {
+    const answers = [];
+    for (let i = 0; i < times; i++) answers.push(await request());
+    return [...answers.map(({ http_status }) => http_status), retryAfter(answers.at(-1))];
+  };
+  check('wait.other-limits', { lookups: [200, 200, 429, true], polls: [200, 200, 200, 429, true] },
+    { lookups: await repeat(3, () => lookUp(wait.code)), polls: await repeat(4, () => poll(wait)) });
+}
+
 // Four uploads at once, of which only two fit.
 async function quota() {
   const secrets = [0, 1, 2, 3].map(() => envelope(1_000_000));
@@ -914,6 +1210,22 @@ async function run() {
   await stop();
   await start('unswept', 'unswept', { MAX_PENDING_TTL_MS: '2000', CLEANUP_INTERVAL_MS: '600000' });
   await group('unswept', recipientExpired);
+  await stop();
+  const often = { CREATE_LIMIT_PER_MINUTE: '1000', WAIT_CREATE_LIMIT_PER_MINUTE: '1000', WAIT_LOOKUP_LIMIT_PER_MINUTE: '1000' };
+  await start('waits', 'waits', { ...often, CLEANUP_INTERVAL_MS: '600000', UV_THREADPOOL_SIZE: '1' });
+  await group('wait.create', waitCreation);
+  await group('wait.key', waitKeys);
+  await group('wait.states', waitStates);
+  await group('wait.races', waitRaces);
+  await group('wait.poll', waitPolling);
+  await group('wait.cli', waitWithCli);
+  await stop();
+  await start('wait-limit', 'wait-limit', { CLEANUP_INTERVAL_MS: '200' });
+  await group('wait.limit', waitLimit);
+  await stop();
+  await start('wait-clients', 'wait-clients', { TRUST_PROXY_HOPS: '1', WAIT_CREATE_LIMIT_PER_MINUTE: '1', WAIT_LOOKUP_LIMIT_PER_MINUTE: '2',
+    WAIT_POLL_LIMIT_PER_MINUTE: '3', MAX_WAITS: '5' });
+  await group('wait.clients', waitClients);
   await stop();
   await start('quota', 'quota', { MAX_ATTACHMENT_TOTAL_BYTES: '2500000' });
   await group('quota', quota);

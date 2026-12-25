@@ -1,8 +1,8 @@
-// CI checks for the CLI: API token, preset keys, public keys, GitHub Actions OIDC, --message, --email-to, typed input, receive and
-// attachments, run against a mock server on loopback (Linux, Windows and macOS).
+// CI checks for the CLI: API token, preset keys, public keys, codes of receive --wait, keys of an account, GitHub Actions OIDC,
+// --message, --email-to, typed input, receive and attachments, run against a mock server on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import {
@@ -12,6 +12,7 @@ import {
 import http from 'node:http';
 import https from 'node:https';
 import { delimiter, join, parse, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { ageKeyPair, ageRecipients, openAge, sealAge } from './age.mjs';
 import { claimOf, openSecret, openText, presetKeyCheck, sealSecret } from './secret.mjs';
@@ -102,6 +103,9 @@ async function group(name, fn) {
   emailReply = [200, { status: 'sent' }];
   replies = {};
   accountKeys = [];
+  waits.clear();
+  published = [];
+  directory = {};
   try {
     await fn();
   } catch (error) {
@@ -118,6 +122,9 @@ let mode = 'normal';
 let emailReply; // [status, json], 'hang' or 'drop'
 let replies; // [status, json] or 'drop' instead of the normal answer, by action
 let accountKeys; // the preset keys of the account
+const waits = new Map(); // the recipients who wait, by code
+let published; // the public keys of the account
+let directory; // the public keys that anyone can look up, by email address
 let watchedTmp = null; // the CLI's temporary directory, inspected while a request is in flight
 const arrived = join(root, 'request-arrived');
 const accountSalt = 'A'.repeat(43);
@@ -178,9 +185,50 @@ function strictShare(share, action, body) {
   return true;
 }
 
+const codeUnavailable = [404, { error: 'This code is not available.' }];
+const noSuchEndpoint = [404, { error: 'Endpoint not found.' }]; // of a server without the feature
+const waitCodeLetters = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+const dashed = code => code.match(/.{4}/g).join('-');
+
+function answerWait(action, code, body) {
+  if (action === 'wait') {
+    const { publicKey, waitToken, expiresInMinutes } = JSON.parse(body);
+    const added = Array.from({ length: 12 }, () => waitCodeLetters[randomInt(waitCodeLetters.length)]).join('');
+    waits.set(added, { publicKey, waitToken });
+    return [201, { code: dashed(added), expiresAt: Date.now() + expiresInMinutes * 60_000 }];
+  }
+  const wait = waits.get(code);
+  if (action === 'wait key') return wait && !wait.secretId ? [200, { publicKey: wait.publicKey, expiresAt: Date.now() + 900_000 }] : codeUnavailable;
+  if (wait?.waitToken !== JSON.parse(body).waitToken) return codeUnavailable;
+  if (action === 'poll') return [200, wait.secretId ? { status: 'ready', secretId: wait.secretId } : { status: 'waiting' }];
+  waits.delete(code);
+  return [204];
+}
+
+const sha256Hex = text => createHash('sha256').update(text).digest('hex');
+
+function answerAccountKeys(action, id, auth, body) {
+  if (auth === `Bearer ${shortToken}`) return [403, { error: 'token_scope' }];
+  if (!accepted.has(auth?.replace(/^Bearer /, ''))) return [401, { error: 'invalid_token' }];
+  if (action === 'key list') return [200, { keys: published }];
+  if (action === 'key delete') {
+    const left = published.filter(key => key.id !== id);
+    if (left.length === published.length) return [404, { error: 'not_found' }];
+    published = left;
+    return [204];
+  }
+  const { publicKey, name = 'Unnamed' } = JSON.parse(body);
+  const key = { id: `sxp_${randomBytes(8).toString('hex')}`, name, fingerprint: sha256Hex(publicKey), createdAt: Date.now() };
+  published.push(key);
+  return [201, key];
+}
+
 function answer({ action, check_label, accepts_attachment }, id, auth, body) {
   if (replies[action]) return replies[action];
   if (action === 'email') return emailReply;
+  if (['wait', 'wait key', 'poll', 'cancel'].includes(action)) return answerWait(action, id, body);
+  if (action === 'lookup') return [200, { publicKeys: directory[JSON.parse(body).email] ?? [] }];
+  if (action.startsWith('key ')) return answerAccountKeys(action, id, auth, body);
   if (action === 'unlock') {
     const share = shares.get(id);
     const recipientEnvelope = share?.recipientEnvelope ?? share?.payload.recipientEnvelope;
@@ -196,6 +244,7 @@ function answer({ action, check_label, accepts_attachment }, id, auth, body) {
     if (action === 'claim' && share?.reply) return share.reply;
     if (share?.strict && !strictShare(share, action, body)) return [404, { error: unavailable }];
     if (action === 'claim') {
+      for (const [code, { secretId }] of waits) if (secretId === id) waits.delete(code);
       const { payload, expiresAt } = shares.get(id);
       const { body: data, bodyNonce, wrapped, wrapNonce, attachment, attachmentNonce } = payload;
       if (attachment !== undefined && !accepts_attachment) return [426, { error: 'Update the Secrex CLI to open this secret.' }];
@@ -212,7 +261,12 @@ function answer({ action, check_label, accepts_attachment }, id, auth, body) {
   if (check_label !== 'absent' && (auth === undefined || check_label !== 'correct')) return [403, { error: 'preset_key_mismatch' }];
   const payload = JSON.parse(body);
   const expiresAt = Date.now() + 900_000;
-  shares.set(payload.id, { payload, expiresAt });
+  const wait = waits.get(payload.waitCode);
+  if (payload.waitCode !== undefined) {
+    if (!wait || wait.secretId) return codeUnavailable;
+    wait.secretId = payload.id;
+  }
+  shares.set(payload.id, { payload, expiresAt, ...(wait && { claim: payload.claim, strict: true }) });
   createdIds.add(payload.id);
   return [201, { id: payload.id, revocable: true, expiresAt }];
 }
@@ -221,6 +275,15 @@ function answer({ action, check_label, accepts_attachment }, id, auth, body) {
 const mockInstaller = () => `mkdir -p "$HOME/.local/bin" && cp '${bin}' "$HOME/.local/bin/secrex"\n`;
 
 function route({ method, url, headers }) {
+  const [, code, step] = /^\/api\/secrex\/wait(?:\/([2-9A-HJKMNP-Z]{12})(?:\/(poll|cancel))?)?$/.exec(url) ?? [];
+  if (code) return [method === 'POST' && step ? step : method === 'GET' && !step ? 'wait key' : 'unexpected path', code];
+  const [, keyId] = /^\/api\/secrex\/account-keys\/(sxp_[0-9a-f]{16})$/.exec(url) ?? [];
+  if (keyId) return [method === 'DELETE' ? 'key delete' : 'unexpected path', keyId];
+  const fixed = {
+    'POST /api/secrex/wait': 'wait', 'POST /api/secrex/public-keys/lookup': 'lookup', 'GET /api/secrex/account-keys': 'key list',
+    'POST /api/secrex/account-keys': 'key publish',
+  }[`${method} ${url}`];
+  if (fixed) return [fixed];
   if (method === 'GET') {
     if (headers.host === C && url.startsWith('/runner/idtoken')) return ['identity'];
     if (headers.host === C && url.endsWith('.keys')) return ['github'];
@@ -244,7 +307,7 @@ function handle(req, res) {
     const body = Buffer.concat(chunks);
     const [action, id] = route(req);
     const record = {
-      action, host: req.headers.host, auth: authLabel(req.headers.authorization), bytes: body.length,
+      action, method: req.method, host: req.headers.host, auth: authLabel(req.headers.authorization), bytes: body.length,
       check_label: checkLabel(req.headers['x-secrex-key-check']), url: req.url,
       accepts_attachment: req.headers['x-secrex-attachment'] === '1',
       origin: req.headers.origin, content_type: req.headers['content-type'],
@@ -301,8 +364,8 @@ function makeHome(name) {
   return { env, tmp, tokens: join(config, 'secrex', 'tokens') };
 }
 
-async function run(home, args, { input = '', env = {}, cwd = work, closeStdout = false, stdin = 'pipe', stdout, command = bin } = {}) {
-  requests.length = 0;
+async function run(home, args, { input = '', env = {}, cwd = work, closeStdout = false, stdin = 'pipe', stdout, command = bin, keepRequests = false } = {}) {
+  if (!keepRequests) requests.length = 0;
   watchedTmp = home.tmp;
   const target = stdout && openSync(stdout, 'w');
   // Longer than the 120 seconds that the CLI gives curl.
@@ -380,7 +443,8 @@ const goBuild = (out, target, cwd, ldflags = '-s -w') => execFileSync('go',
   { cwd, stdio: 'inherit', env: { ...process.env, CGO_ENABLED: '0' } });
 
 async function setup() {
-  goBuild(bin, './cmd/secrex', 'cli');
+  // receive --wait asks more often than in a release, so that the checks take less time.
+  goBuild(bin, './cmd/secrex', 'cli', '-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.waitPollInterval=100ms');
   mkdirSync(recorder);
   goBuild(join(recorder, `curl${exe}`), resolve('tests/curl-recorder.go'), root);
   certificates();
@@ -3116,6 +3180,385 @@ async function unlockFails() {
     { ...sent(result), stdout: result.stdout }, result);
 }
 
+// ---- receive --wait and send --to-code ----
+const senderActions = ['wait key', 'create'];
+// The requests of one side. How often the recipient asks depends on the time, so only the first of several polls in a row counts.
+const flowOf = (fromSender, list = requests) => list.filter(({ action }) => senderActions.includes(action) === fromSender)
+  .map(({ action, host, auth, status: code }) => [action, host, auth, code])
+  .filter((request, i, all) => request[0] !== 'poll' || !isDeepStrictEqual(request, all[i - 1]));
+const polled = [['wait', A, 'none', 201], ['poll', A, 'none', 200]];
+const waitDone = [...polled, ...envelopeSent, ...claimedAndEnded];
+const cancelledCode = [['cancel', A, 'none', 204]];
+const showCodes = text => text.replace(/\b[2-9A-HJKMNP-Z]{4}(-[2-9A-HJKMNP-Z]{4}){2}\b/g, '<code>')
+  .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g, '<time>');
+const waitingText = 'Code: <code>\nIt works for one secret, until <time>. The sender runs:\n\n  secrex send --to-code <code> '
+  + `--host ${A}\n\nWaiting for the secret. Press Ctrl+C to stop.\n`;
+const arrivedText = `${waitingText}The secret has arrived.\n`;
+const waitArgs = (...args) => ['receive', '--wait', ...at(A), ...args];
+const postQuantum = /^age1pq1[02-9ac-hj-np-z]{1952}$/;
+
+// Starts receive --wait and returns its code and a promise of its result.
+async function startWaiting(home, args, options) {
+  let early;
+  const done = run(home, waitArgs(...args), options);
+  done.then(result => { early = result; }, () => {});
+  for (let i = 0; i < 300 && !waits.size && !early; i++) await delay(100);
+  const [code] = waits.keys();
+  if (!code) throw Error(`setup: receive --wait showed no code: ${early?.exit_code} ${early?.stderr}`);
+  return { code, done };
+}
+
+const emptyFolder = () => {
+  const dir = join(root, 'cases', String(++cases));
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+
+async function waitAndSend() {
+  // Both have a saved token. The recipient must never send it.
+  const recipientHome = await homeWith('wait-recipient', tokenA);
+  const sender = await homeWith('wait-sender', tokenA);
+  for (const [name, minutes, spell, args, sendArgs, expected] of [
+    ['text on stdout, code in lower case without hyphens', 15, code => code.toLowerCase(), [], [], { stdout: messageText, files: {}, attachments: 0, saved: '' }],
+    ['title and attachment in files, --json, hyphens in other places', 60, code => `${code.slice(0, 2)}-${code.slice(2, 9).toLowerCase()}-${code.slice(9)}`,
+      ['--expires', '1h', '--out', 'text', '--title-out', 'title', '--attachments-dir', 'files'], ['--title-file', '-', '--attach', 'message', '--json'],
+      { stdout: '', files: { text: f(messageText), title: f('标题 title'), 'files/message': f(messageText) }, attachments: 1,
+        saved: 'File "message": saved to <cwd>/files/message\n' }],
+  ]) {
+    const cwd = emptyFolder();
+    const { code, done } = await startWaiting(recipientHome, args, { cwd, ...recording(recipientHome) });
+    const sending = await send(sender, A, ['--to-code', spell(code), ...sendArgs], { input: '标题 title', keepRequests: true });
+    const result = await done;
+    const share = shares.get(createBody().id);
+    check(`${name}: received`, {
+      exit_code: 0, requests: waitDone, stdout: expected.stdout, files: expected.files, stderr: `${arrivedText}${expected.saved}Decrypted secret (text: `
+        + `${Buffer.byteLength(messageText)} bytes, attachments: ${expected.attachments}, saved: ${expected.attachments}). Reading session ended and destroyed.\n`,
+      code_as_shown: true, left_on_server: { codes: 0, ended: true },
+    }, {
+      exit_code: result.exit_code, requests: flowOf(false), stdout: result.stdout, files: tree(cwd, share ?? {}),
+      stderr: showCodes(result.stderr).replaceAll(cwd, '<cwd>').replaceAll('\\', '/'),
+      code_as_shown: result.stderr.startsWith(`Code: ${dashed(code)}\n`), left_on_server: { codes: waits.size, ended: share?.ended ?? false },
+    }, result);
+
+    const body = createBody();
+    const json = sendArgs.includes('--json');
+    check(`${name}: sent`, {
+      exit_code: 0, requests: [['wait key', A, 'none', 200], ['create', A, 'token A', 201]], stderr: '', code_in_body: true,
+      encrypted_for: ['mlkem768x25519'], stdout: json ? ['url', 'id', 'expiresAt', 'revocable', 'revokeCode', 'publicKeys']
+        : [...shareLines.with(2, 'Public keys: 1 (age1pq1: 1)'), ''],
+    }, {
+      exit_code: sending.exit_code, requests: flowOf(true), stderr: sending.stderr, code_in_body: body.waitCode === code, encrypted_for: encryptedFor(body),
+      stdout: json && sending.exit_code === 0 ? Object.keys(JSON.parse(sending.stdout)) : lines(sending.stdout),
+    }, sending);
+
+    const wait = JSON.parse(requests.find(({ action }) => action === 'wait')?.body ?? '{}');
+    const { session } = JSON.parse(requests.find(({ action }) => action === 'claim')?.body ?? '{}');
+    const files = [join(recipientHome.tmp, '..'), cwd].flatMap(tempFiles).map(path => read(path));
+    const privateKey = /AGE-SECRET-KEY-/i;
+    const secrets = [wait.waitToken, session];
+    check(`${name}: the private key and the wait token stay secret`, {
+      fields: ['expiresInMinutes', 'publicKey', 'waitToken'], minutes, post_quantum: true, token_format: true, token_sent_with: ['wait', 'poll'],
+      private_key: { sent: false, on_disk: false, in_process: false, shown: false }, tokens: { on_disk: false, in_process: false, shown: false },
+      identity_file: false, temporary_files: [],
+    }, {
+      fields: Object.keys(wait).sort(), minutes: wait.expiresInMinutes, post_quantum: postQuantum.test(wait.publicKey),
+      token_format: /^[\w-]{43}$/.test(wait.waitToken), token_sent_with: [...new Set(actionsWith(wait.waitToken))],
+      private_key: { sent: requests.some(({ raw }) => privateKey.test(raw.toString('latin1'))), on_disk: files.some(data => privateKey.test(data.toString('latin1'))),
+        in_process: privateKey.test(processData()), shown: privateKey.test(result.stdout + result.stderr) },
+      tokens: { on_disk: files.some(data => containsAny(data, secrets)), in_process: containsAny(processData(), secrets),
+        shown: containsAny(result.stdout + result.stderr, secrets) },
+      identity_file: existsSync(identityOf(recipientHome)), temporary_files: readdirSync(recipientHome.tmp),
+    });
+  }
+}
+
+async function waitInterrupted() {
+  const home = await homeWith('wait-interrupted', tokenA);
+  const stdout = join(emptyFolder(), 'stdout');
+  const result = await terminal(home, waitArgs(), [{ text: 'Press Ctrl+C to stop.', wait: 1, send: '\x03' }], {}, { redirect: { stdout } });
+  const screen = squash(showCodes(result.screen));
+  const shown = ['The code <code> is no longer valid.', 'error: interrupted; no secret was opened'];
+  check('Ctrl+C', { exit_code: 3, requests: [...polled, ...cancelledCode], stdout: '', codes: 0, shown, ...terminalClean }, {
+    exit_code: result.exit_code, requests: flowOf(false), stdout: read(stdout, 'utf8'), codes: waits.size,
+    shown: shown.filter(text => screen.includes(squash(text))), ...terminalAfter(result),
+  }, result);
+}
+
+async function waitRefused() {
+  const home = await homeWith('wait-refused', tokenA);
+  const cwd = emptyFolder();
+  writeFileSync(join(cwd, 'taken'), 'existing');
+  const noCode = 'no code was created';
+  const together = other => `error: --wait creates its own key for a new secret and cannot be used together with ${other}; ${noCode}\n`;
+  for (const [name, args, stderr, env = {}, exit_code = 2] of [
+    ['--out that exists', waitArgs('--out', 'taken'), null, {}, 6],
+    ...['--url-file', '--identity', '--key-file', '--password-file', '--session-file', '--session-out']
+      .map(flag => [flag, waitArgs(flag, 'taken'), together(flag)]),
+    ['ID', waitArgs(randomBytes(16).toString('hex').slice(0, 21) + 'A'), together('an ID or share link')],
+    ['SECREX_KEY', waitArgs(), together('the environment variable SECREX_KEY'), keyEnv(newKey())],
+    ['SECREX_IDENTITY', waitArgs(), together('the environment variable SECREX_IDENTITY'), identityEnv('')],
+    ['--expires 1d', waitArgs('--expires', '1d'), `error: --expires must be 15m (15) or 1h (60) with --wait; ${noCode}\n`],
+    ['--expires without --wait', ['receive', ...at(A), '--expires', '15m'], 'error: receive accepts --expires only together with --wait\n'],
+  ]) {
+    const result = await run(home, args, { cwd, env });
+    check(name, { exit_code, requests: [], stdout: '', stderr: stderr ?? 'error: cannot write output file taken: <reason>\n', files: { taken: 'existing' } }, {
+      ...sent(result), stdout: result.stdout, stderr: stderr ? result.stderr : result.stderr.replace(/(file taken: ).+/, '$1<reason>'),
+      files: Object.fromEntries(readdirSync(cwd).map(file => [file, read(join(cwd, file), 'utf8')])),
+    }, result);
+  }
+}
+
+// What neither --to-code nor --to can be used together with.
+const notTogether = flag => [
+  ['--to-key', ['--to-key', 'message']], ['--to-github', ['--to-github', 'octocat']], ['--key-file', ['--key-file', 'message']],
+  ['--password-out', ['--password-out', 'refused.pw']], ['the environment variable SECREX_KEY', [], keyEnv(newKey())],
+].map(([other, args, env]) => [`with ${other}`, args, `error: ${flag} cannot be used together with ${other}; ${nothingCreated}\n`, env]);
+
+async function toCodeRefused() {
+  const home = await homeWith('to-code-refused', tokenA);
+  const flag = ['--to-code', 'ABCD-EFGH-2345'];
+  const invalid = 'error: --to-code: invalid code: a code has 12 letters and digits, such as ABCD-EFGH-2345, and never 0, 1, I, L, or O; '
+    + `${nothingCreated}\n`;
+  for (const [name, args, stderr, env] of [
+    ...notTogether('--to-code').map(([name, args, ...rest]) => [name, [...flag, ...args], ...rest]),
+    ...[['--to', recipient], ['--email-to', recipient]]
+      .map(args => [`with ${args[0]}`, [...flag, ...args], `error: --to-code cannot be used together with ${args[0]}; ${nothingCreated}\n`]),
+    ['twice', [...flag, ...flag], `error: --to-code can be given only once; ${nothingCreated}\n`],
+    ['11 characters', ['--to-code', 'ABCD-EFGH-234'], invalid], ['the letter O', ['--to-code', 'ABCD-EFGH-234O'], invalid],
+  ]) {
+    const result = await send(home, A, args, { env });
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+}
+
+async function waitFails() {
+  const home = await homeWith('wait-fails', tokenA);
+  const old = 'server error (HTTP 404): this server does not support waiting for a secret with a code';
+  replies = { wait: noSuchEndpoint };
+  let result = await run(home, waitArgs(), { cwd: emptyFolder() });
+  check('receive --wait with a server without codes', {
+    exit_code: 4, requests: [['wait', A, 'none', 404]], stdout: '', stderr: `error: could not get a code: ${old}; no secret can be received\n`,
+  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+
+  const { publicKey } = await postQuantumKey(home);
+  const code = 'ABCDEFGH2345';
+  const asked = status => ['wait key', A, 'none', status];
+  const gone = `this code was already used or cancelled, or has expired, or it was never valid on this server; ${nothingCreated}; the recipient gets `
+    + "a new code with 'secrex receive --wait'";
+  const createFails = [asked(200), ['create', A, 'token A', 404]];
+  for (const [name, key, answers, expected, message] of [
+    ['a server without codes', undefined, { 'wait key': noSuchEndpoint }, [asked(404)],
+      `could not get the public key of the recipient with this code: ${old}; ${nothingCreated}`],
+    ['a code that is not available', undefined, {}, [asked(404)], gone],
+    ['a code that is used by someone else at the last moment', publicKey, { create: codeUnavailable }, createFails, gone],
+    ['an answer with an age1 key', ageKeyPair().publicKey, {}, [asked(200)],
+      `the server returned an invalid public key for the recipient with this code; ${nothingCreated}`],
+  ]) {
+    waits.clear();
+    if (key) waits.set(code, { publicKey: key });
+    replies = answers;
+    result = await send(home, A, ['--to-code', code]);
+    check(`send to ${name}`, { exit_code: 4, requests: expected, stdout: '', stderr: `error: ${message}\n` },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+
+  // The envelope is for another key, so nothing may be claimed.
+  waits.clear();
+  replies = {};
+  const item = placeFor(ageKeyPair());
+  let waiting = await startWaiting(home, [], { cwd: item.cwd });
+  waits.get(waiting.code).secretId = item.id;
+  result = await waiting.done;
+  check('a secret for another key', {
+    exit_code: 5, requests: [...polled, ...envelopeSent, ...cancelledCode], stdout: '', opened: false, codes: 0,
+    stderr: `${arrivedText}The code <code> is no longer valid.\nerror: the secret cannot be decrypted: it was not encrypted for this command; the secret was `
+      + "not opened. Ask the sender to send it again, with the code of a new 'secrex receive --wait'.\n",
+  }, {
+    exit_code: result.exit_code, requests: flowOf(false), stdout: result.stdout, opened: item.share.session !== undefined, codes: waits.size,
+    stderr: showCodes(result.stderr),
+  }, result);
+
+  // First a failure that passes, and then a code that has expired.
+  replies = { poll: [500, { error: 'mock failure' }] };
+  waiting = await startWaiting(home, [], { cwd: emptyFolder() });
+  const polls = status => requests.some(request => request.action === 'poll' && request.status === status);
+  for (const [status, next] of [[500, {}], [200, { poll: codeUnavailable }]]) {
+    for (let i = 0; i < 300 && !polls(status); i++) await delay(100);
+    replies = next;
+  }
+  result = await waiting.done;
+  check('a server error while waiting, and then an expired code', {
+    exit_code: 4, requests: [['wait', A, 'none', 201], ...[500, 200, 404].map(status => ['poll', A, 'none', status])], stdout: '',
+    stderr: `${waitingText}Note: could not ask the server for the secret: server error (HTTP 500): mock failure. Trying again until the code expires.\n`
+      + 'error: no secret was received: the code has expired or is no longer valid; run the command again for a new code\n',
+  }, { exit_code: result.exit_code, requests: flowOf(false), stdout: result.stdout, stderr: showCodes(result.stderr) }, result);
+}
+
+// ---- Public keys of an account ----
+const needsToken = (command, consequence) => `error: ${command} requires an API token, but none is saved for ${A}; ${consequence}; run 'secrex token set `
+  + `--host ${A}' first, or set SECREX_TOKEN together with SECREX_TOKEN_HOST=${A}\n`;
+const publishedKey = ({ id, name, fingerprint, createdAt }) => `ID:          ${id}\nName:        ${name}\nFingerprint: ${fingerprint}\n`
+  + `Created at:  ${new Date(createdAt).toISOString().replace(/\.\d+Z$/, 'Z')}\n`;
+const publishBody = () => JSON.parse(requests.find(({ action }) => action === 'key publish')?.body ?? '{}');
+
+async function keygenPublish() {
+  const guestHome = makeHome('publish-guest');
+  const args = ['keygen', '--publish', '--name', 'Laptop', ...at(A)];
+  let result = await run(guestHome, args);
+  check('without a token', { exit_code: 2, requests: [], stdout: '', stderr: needsToken('keygen --publish', 'no key was created'), file: false },
+    { ...sent(result), stdout: result.stdout, stderr: result.stderr, file: existsSync(identityOf(guestHome)) }, result);
+
+  const home = await homeWith('publish', tokenA);
+  const path = identityOf(home);
+  result = await run(home, args, recording(home));
+  const original = existsSync(path) ? choosePrivate(read(path, 'utf8')) : '';
+  const privateKey = original.trim().split('\n').at(-1);
+  const publicKey = result.stdout.trim();
+  check('created and published', {
+    exit_code: 0, requests: [['key publish', A, 'token A', 201]], body: true, post_quantum: true, belongs_to_file: true,
+    file_mode: windows ? 'not applicable' : '600', stderr: `Private key: saved to ${path} (0600)\nPublic key:\nPublished for your account on ${A}:\n`
+      + (published[0] ? publishedKey(published[0]) : ''),
+  }, {
+    ...sent(result), body: isDeepStrictEqual(publishBody(), { publicKey, name: 'Laptop' }), post_quantum: postQuantum.test(publicKey),
+    belongs_to_file: original.includes(`# public key: ${publicKey}\n`), file_mode: windows ? 'not applicable' : (statSync(path).mode & 0o777).toString(8),
+    stderr: result.stderr,
+  }, result);
+  check('the private key and the token stay secret', { sent: false, in_process: false, shown: false, during: [inFlightBody], temporary_files: [] }, {
+    sent: requests.some(({ raw }) => containsAny(raw, [privateKey])), in_process: containsAny(processData(), [privateKey, tokenA]),
+    shown: showsPart(result, privateKey) || leaks(result, tokenA), during: requests.map(({ temp }) => temp), temporary_files: readdirSync(home.tmp),
+  });
+
+  result = await run(home, args);
+  check('an existing file', {
+    exit_code: 6, requests: [], stdout: '', unchanged: true,
+    stderr: `error: ${path} already exists and was not changed; no key was created; use --out <file> to save a new key somewhere else\n`,
+  }, { ...sent(result), stdout: result.stdout, unchanged: read(path, 'utf8') === original, stderr: result.stderr }, result);
+}
+
+async function manageKeys() {
+  const home = await homeWith('manage-keys', tokenA);
+  const { publicKey, privateKey, file } = await postQuantumKey(home);
+  const other = await postQuantumKey(home, join(keyDir, 'manage-other'));
+  for (const [name, args, key, label] of [
+    ['publish the key in the default place', ['--name', 'Laptop'], publicKey, 'Laptop'], ['publish an argument', [other.publicKey], other.publicKey],
+    ['publish a file', [writeKey('manage.pub', `# my key\n\n${other.publicKey}\n`), '--name', ' 手机 '], other.publicKey, '手机'],
+  ]) {
+    const result = await run(home, ['key', 'publish', ...args, ...at(A)]);
+    check(name, { exit_code: 0, requests: [['key publish', A, 'token A', 201]], body: true, stderr: '', stdout: publishedKey(published.at(-1) ?? { createdAt: 0 }) }, {
+      ...sent(result), body: isDeepStrictEqual(publishBody(), { publicKey: key, ...(label && { name: label }) }), stderr: result.stderr, stdout: result.stdout,
+    }, result);
+  }
+
+  const listed = [['key list', A, 'token A', 200]];
+  let result = await run(home, ['key', 'list', ...at(A)]);
+  check('list', { exit_code: 0, requests: listed, stdout: published.map(publishedKey).join('\n'), stderr: '' },
+    { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  result = await run(home, ['key', 'list', '--json', ...at(A)]);
+  check('list --json', { exit_code: 0, requests: listed, keys: { keys: published }, stderr: '' },
+    { ...sent(result), keys: result.exit_code === 0 ? JSON.parse(result.stdout) : 'none', stderr: result.stderr }, result);
+
+  const [{ id }, ...left] = published;
+  const deleted = status => [['key delete', A, 'token A', status]];
+  for (const [name, exit_code, status, stdout, stderr] of [
+    ['delete', 0, 204, `Public key ${id} deleted from your account on ${A}.\n`, ''],
+    ['delete the same key again', 4, 404, '', 'error: your account has no public key with this ID; nothing was deleted\n'],
+  ]) {
+    result = await run(home, ['key', 'delete', id, ...at(A)]);
+    check(name, { exit_code, requests: deleted(status), method: 'DELETE', bytes: 0, stdout, stderr, others_kept: true }, {
+      ...sent(result), method: requests[0]?.method, bytes: requests[0]?.bytes, stdout: result.stdout, stderr: result.stderr,
+      others_kept: isDeepStrictEqual(published, left),
+    }, result);
+  }
+
+  const oneId = "error: key delete requires one ID from 'secrex key list' (sxp_ followed by 16 hexadecimal digits); nothing was deleted\n";
+  for (const [name, args] of [
+    ['no ID', []], ['two IDs', [id, id]], ['ID that is too short', [id.slice(0, -1)]], ['ID in upper case', ['sxp_ABCDEF0123456789']], ['path', [`${id}/../x`]],
+  ]) {
+    result = await run(home, ['key', 'delete', ...args, ...at(A)]);
+    check(`delete, ${name}`, { exit_code: 2, requests: [], stdout: '', stderr: oneId },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+
+  const isPrivate = 'error: key publish: this is a private key, not a public key; no public key was published';
+  const lower = choose(privateKey.toLowerCase());
+  for (const [name, argument, stderr, secret = privateKey] of [
+    ['private key as the argument', privateKey, `${isPrivate}\n`], ['private key in lower case', lower, `${isPrivate}\n`, lower],
+    ['file with the private key', file, `${isPrivate}; without an argument, the command uses the public key that belongs to identity.txt\n`],
+  ]) {
+    result = await run(home, ['key', 'publish', argument, ...at(A)]);
+    check(`publish, ${name}`, { exit_code: 2, requests: [], stdout: '', stderr, private_key_shown: false },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr, private_key_shown: showsPart(result, secret) }, result);
+  }
+
+  const none = makeHome('manage-short-token');
+  for (const [name, args, consequence] of [
+    ['keygen --publish', ['keygen', '--publish'], '; no key was created'], ['key publish', ['key', 'publish', publicKey], '; no public key was published'],
+    ['key list', ['key', 'list'], ''], ['key delete', ['key', 'delete', id], '; nothing was deleted'],
+  ]) {
+    result = await run(none, [...args, ...at(A)], { env: envToken(shortToken, A) });
+    check(`${name} with a short-lived token`, {
+      exit_code: 2, requests: [], stdout: '', stderr: `error: invalid API token format in SECREX_TOKEN (expected sxt_ followed by 43 characters)${consequence}\n`,
+      token_shown: false, file: false,
+    }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, token_shown: leaks(result, shortToken), file: existsSync(identityOf(none)) }, result);
+  }
+}
+
+async function sentToAccount() {
+  const guestHome = makeHome('to-account-guest');
+  const home = await homeWith('to-account', tokenA);
+  const keys = [await postQuantumKey(home), await postQuantumKey(home, join(keyDir, 'account-other'))];
+  directory = { [recipient]: keys.map(({ publicKey }) => publicKey) };
+  const to = ['--to', recipient];
+  const sendIt = (from, args, options) => run(from, ['send', ...at(A), '--message-file', 'message', ...to, ...args], options);
+  const lookup = ['lookup', A, 'none', 200];
+  for (const [name, from, args, env, minutes, expected, email] of [
+    ['guest, default lifetime', guestHome, [], {}, 1440, [['create', A, 'none', 201]]],
+    ['--expires 1d', guestHome, ['--expires', '1d'], {}, 1440, [['create', A, 'none', 201]]],
+    ['API token, --email-to, --attach and --expires 15m', home, [...emailTo, '--attach', 'message', '--expires', '15m'], {}, 15, createdAndEmailed(200), 'sent'],
+    ['OIDC and --expires 1h', guestHome, ['--expires', '1h'], oidcEnv(), 60, signedIn(A, ['create', A, 'short token', 201])],
+  ]) {
+    const record = recording(from);
+    const result = await sendIt(from, [...args, '--json'], { env: { ...record.env, ...env } });
+    const [first] = requests;
+    const body = createBody();
+    check(name, {
+      exit_code: 0, requests: [lookup, ...expected], lookup: { method: 'POST', url: '/api/secrex/public-keys/lookup', content_type: 'application/json', body: { email: recipient } },
+      address_in_process: false, minutes, public_keys: { age1pq1: 2 }, encrypted_for: ['mlkem768x25519', 'mlkem768x25519'],
+      attachment: args.includes('--attach'), wait_code: false, email, stderr: '',
+    }, {
+      ...sent(result), lookup: { method: first?.method, url: first?.url, content_type: first?.content_type, body: JSON.parse(first?.body.toString() || '{}') },
+      address_in_process: contains(processData(), recipient) || commandUrls().some(url => url.includes('example.com')), minutes: body.expiresInMinutes,
+      public_keys: sentKeys(result), encrypted_for: encryptedFor(body), attachment: body.attachment !== undefined, wait_code: 'waitCode' in body,
+      email: result.exit_code === 0 ? JSON.parse(result.stdout).email : 'not sent', stderr: result.stderr,
+    }, result);
+  }
+
+  const invalidKey = `the server returned an invalid public key for ${recipient}; ${nothingCreated}`;
+  for (const [name, found, status, message, answers = {}] of [
+    ['a server without accounts', [], 404, `could not get the public key of ${recipient}: server error (HTTP 404): this server does not support public keys of accounts; `
+      + nothingCreated, { lookup: noSuchEndpoint }],
+    ['no published key', [], 200, `no public key is published for ${recipient} on ${A}; ${nothingCreated}`],
+    ['an age1 key next to a post-quantum key', [keys[0].publicKey, ageKeyPair().publicKey], 200, invalidKey],
+    ['a damaged post-quantum key', [keys[0].publicKey.slice(0, -1)], 200, invalidKey],
+  ]) {
+    directory = { [recipient]: found };
+    replies = answers;
+    const result = await sendIt(home, []);
+    check(name, { exit_code: 4, requests: [['lookup', A, 'none', status]], stdout: '', stderr: `error: ${message}\n` },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+
+  const address = `error: --to requires one plain email address, such as name@example.com; ${nothingCreated}\n`;
+  for (const [name, args, stderr, env] of [
+    ['--expires 7d', [...to, '--expires', '7d'], `error: --expires can be at most 1d with --to; ${nothingCreated}\n`],
+    ...notTogether('--to').map(([name, args, ...rest]) => [name, [...to, ...args], ...rest]),
+    ['twice', [...to, ...to], `error: --to can be given only once; ${nothingCreated}\n`], ['address list', ['--to', `${recipient},second@example.com`], address],
+  ]) {
+    const result = await run(home, ['send', ...at(A), '--message-file', 'message', ...args], { env });
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+}
+
 // ---- GitHub Actions OIDC ----
 const oidcEnv = (others = {}) => ({
   ACTIONS_ID_TOKEN_REQUEST_URL: `https://${C}${identityPath}`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: requestToken, SECREX_OIDC_RULE: oidcRule,
@@ -3634,6 +4077,14 @@ const groups = [
   [2, 'P7 not opened with a private key', notOpenedWithPrivateKey],
   [2, 'P8 private key with a passphrase', lockedPrivateKey],
   [2, 'P9 the server does not say how to open the secret', unlockFails],
+  [4, 'W1 receive --wait and send --to-code', waitAndSend],
+  [4, 'W2 Ctrl+C while waiting', waitInterrupted],
+  [4, 'W3 receive --wait is refused before any request', waitRefused],
+  [4, 'W4 --to-code is refused before any request', toCodeRefused],
+  [4, 'W5 waiting or sending with a code fails', waitFails],
+  [3, 'D1 keygen --publish', keygenPublish],
+  [3, 'D2 public keys of an account', manageKeys],
+  [3, 'D3 send --to', sentToAccount],
   [1, 'O1 send with GitHub Actions OIDC', oidcSent],
   [1, 'O2 OIDC is refused before any request', oidcRefused],
   [1, 'O3 OIDC fails', oidcFailed],
