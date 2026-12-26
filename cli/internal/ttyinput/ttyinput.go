@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -45,18 +46,69 @@ func IsInteractive(f *os.File) bool {
 // It fails with ErrNoHiddenInput, before prompting, unless echo is confirmed to be off.
 func ReadHidden(in *os.File, out io.Writer, prompt string) ([]byte, error) {
 	// Catch interrupts before touching the terminal so that echo is always restored.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-
+	sigs := catchInterrupts()
 	restore, err := disableEcho(in)
 	if err != nil {
 		signal.Stop(sigs)
 		return nil, ErrNoHiddenInput
 	}
-	if _, err := io.WriteString(out, prompt); err != nil {
+	line, _, err := readPrompted(in, out, prompt, sigs, func(bool) {
 		restore()
-		signal.Stop(sigs)
+		// The user's Enter is not echoed either.
+		_, _ = io.WriteString(out, "\n")
+	})
+	return line, err
+}
+
+// ReadLine prints prompt and reads one line from terminal in, with the echo and the editing of the terminal. The line is
+// empty if the user only pressed Enter. It fails with ErrInputEnded if the input ends before Enter is pressed, and with
+// ErrCanceled after an interrupt.
+func ReadLine(in *os.File, out io.Writer, prompt string) ([]byte, error) {
+	// Catch interrupts before touching the terminal so that its settings are always restored.
+	sigs := catchInterrupts()
+	restore := func() {}
+	if runtime.GOOS != "windows" {
+		if settings, err := runStty(in, "-g"); err == nil && strings.TrimSpace(settings) != "" {
+			restore = func() { _, _ = runStty(in, strings.TrimSpace(settings)) }
+			eraseWholeCharacters(in)
+		}
+	}
+	line, complete, err := readPrompted(in, out, prompt, sigs, func(complete bool) {
+		restore()
+		if !complete {
+			_, _ = io.WriteString(out, "\n")
+		}
+	})
+	if err != nil {
 		return nil, err
+	}
+	// Ctrl+C wins if it was pressed at almost the same time.
+	select {
+	case <-sigs:
+		clear(line)
+		return nil, ErrCanceled
+	default:
+	}
+	if !complete {
+		clear(line)
+		return nil, ErrInputEnded
+	}
+	return line, nil
+}
+
+func catchInterrupts() chan os.Signal {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	return sigs
+}
+
+// readPrompted prints prompt and reads one line. It calls finish once when the reading is over, with whether Enter was
+// pressed.
+func readPrompted(in *os.File, out io.Writer, prompt string, sigs chan os.Signal, finish func(complete bool)) (line []byte, complete bool, err error) {
+	if _, err := io.WriteString(out, prompt); err != nil {
+		finish(false)
+		signal.Stop(sigs)
+		return nil, false, err
 	}
 
 	type result struct {
@@ -76,13 +128,11 @@ func ReadHidden(in *os.File, out io.Writer, prompt string) ([]byte, error) {
 		canceled = true
 	case r = <-done:
 	}
-	restore()
-	// The user's Enter is not echoed either.
-	_, _ = io.WriteString(out, "\n")
+	finish(r.complete)
 
 	if r.complete || len(r.line) > 0 {
 		signal.Stop(sigs)
-		return r.line, r.err
+		return r.line, r.complete, r.err
 	}
 	// On a Windows console, Ctrl+C ends the read with an empty result that looks like end of input,
 	// and the interrupt itself is delivered separately, possibly later. Give it time to arrive. The
@@ -96,9 +146,9 @@ func ReadHidden(in *os.File, out io.Writer, prompt string) ([]byte, error) {
 		}
 	}
 	if canceled {
-		return nil, ErrCanceled
+		return nil, false, ErrCanceled
 	}
-	return nil, r.err
+	return nil, false, r.err
 }
 
 // readLine reads up to a newline or the end of input. complete reports whether a newline was read.

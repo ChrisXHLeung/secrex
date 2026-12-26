@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -34,6 +35,11 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 	publish := fs.Bool("publish", false, "")
 	nameFlag := fs.String("name", "", "")
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
+	toOther := addDeliveryFlags(fs)
+	const noKey = "; no key was created"
+	if err := refuseMessageValue(fs, args, noKey); err != nil {
+		return err
+	}
 	if err := parseFlags(fs, args, "keygen"); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			a.printKeygenHelp(a.stdout())
@@ -41,7 +47,6 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 		}
 		return err
 	}
-	const noKey = "; no key was created"
 	switch {
 	case *publish && *useStdout:
 		return &Error{Code: ExitUsage, Message: "--publish and --stdout cannot be used together" + noKey}
@@ -49,6 +54,8 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 		return &Error{Code: ExitUsage, Message: "keygen accepts --name only together with --publish" + noKey}
 	case !*publish && flagGiven(fs, "host"):
 		return &Error{Code: ExitUsage, Message: "keygen accepts --host only together with --publish" + noKey}
+	case !*publish && toOther.given():
+		return &Error{Code: ExitUsage, Message: "keygen accepts --to, --from, and --message only together with --publish" + noKey}
 	}
 	path := *out
 	if flagGiven(fs, "out") {
@@ -67,6 +74,7 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 
 	var origin, name string
 	var token sendToken
+	var d *delivery
 	if *publish {
 		var err error
 		if name, err = parseKeyName(fs, *nameFlag, noKey); err != nil {
@@ -75,8 +83,21 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 		if origin, err = protocol.ValidateHost(*hostFlag); err != nil {
 			return &Error{Code: ExitUsage, Message: err.Error() + noKey, Err: err}
 		}
-		if token, err = a.accountToken(origin, env, "keygen --publish", noKey); err != nil {
+		if d, err = toOther.parse(fs, origin, noKey); err != nil {
 			return err
+		}
+		if d == nil {
+			if token, err = a.accountToken(origin, env, "keygen --publish", noKey); err != nil {
+				return err
+			}
+		} else {
+			// Nobody should type a message for nothing. Creating the file checks this again.
+			if _, err := os.Lstat(path); err == nil {
+				return existingKeyFileError(path, noKey, filesafe.ErrFileExists)
+			}
+			if err := d.readMessage(a, noKey); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -96,24 +117,42 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 
 	saved, err := filesafe.CreatePrivateFile(path, file)
 	if errors.Is(err, filesafe.ErrFileExists) {
-		return &Error{
-			Code:    ExitFile,
-			Message: fmt.Sprintf("%s already exists and was not changed%s; use --out <file> to save a new key somewhere else", path, noKey),
-			Err:     err,
-		}
+		return existingKeyFileError(path, noKey, err)
 	}
 	if err != nil {
 		return &Error{Code: ExitFile, Message: fmt.Sprintf("cannot save the private key in %s: %v%s", path, err, noKey), Err: err}
 	}
 	fmt.Fprintf(a.stderr(), "Private key: saved to %s (0600)\nPublic key:\n", saved)
+	// afterwards adds to an error how to submit the public key of the new pair.
+	afterwards := func(err error) error {
+		argument := ""
+		if flagGiven(fs, "out") {
+			argument = publicKey
+		}
+		return &Error{
+			Code: ClassifyError(err),
+			Message: fmt.Sprintf("%v. The key pair was created, and the private key is saved in %s. This command submits the public key without creating a new pair:\n  %s",
+				err, saved, d.retryCommand(argument)),
+			Err: err,
+		}
+	}
 	if _, err := fmt.Fprintln(a.stdout(), publicKey); err != nil {
 		message := "failed to write the public key to stdout; it is also in the file with the private key"
+		if d != nil {
+			return afterwards(&Error{Code: ExitFile, Message: message + notSubmitted, Err: err})
+		}
 		if *publish {
 			message += notPublished
 		}
 		return &Error{Code: ExitFile, Message: message, Err: err}
 	}
 	if !*publish {
+		return nil
+	}
+	if d != nil {
+		if err := d.submit(ctx, a, publicKey, a.stderr()); err != nil {
+			return afterwards(err)
+		}
 		return nil
 	}
 	key, err := a.publishKey(ctx, origin, token, publicKey, name)
@@ -134,10 +173,19 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 	return nil
 }
 
+func existingKeyFileError(path, consequence string, err error) error {
+	return &Error{
+		Code:    ExitFile,
+		Message: fmt.Sprintf("%s already exists and was not changed%s; use --out <file> to save a new key somewhere else", path, consequence),
+		Err:     err,
+	}
+}
+
 func (a *App) printKeygenHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex keygen [--out <file> | --stdout]
   secrex keygen --publish [--name <name>] [--host <host>] [--out <file>]
+  secrex keygen --publish --to <email> --from <your email> [--message] [--host <host>] [--out <file>]
 
 Creates a key pair to receive secrets without a password. The sender uses the public key with
 'secrex send --to-key', and 'secrex receive' opens the secret with the private key.
@@ -159,11 +207,19 @@ it. The private key is not sent. This works only with the closed-source server s
 an API token (see 'secrex key --help'). Without a token, no key is created. If the key cannot be published,
 the key pair stays saved, and 'secrex key publish' publishes it later.
 
+Publish for someone else:
+`+deliveryHelp+`  - If the public key cannot be submitted, the key pair stays saved, and the error shows the command that
+    submits it later. stdout has only the public key, as always.
+
 Flags:
   --out <file>  Save the private key in this new 0600 file. A missing folder is created
   --stdout      Write the private key to stdout and save nothing
   --publish     Also publish the public key for your account (closed-source server only)
-  --name <name> Name of the published key, 1 to 64 characters (only with --publish)
+  --name <name> Name of the published key, 1 to 64 characters (only with --publish, not with --to)
+  --to <email>  Deliver the public key to the account with this email address (only with --publish, needs --from)
+  --from <email>
+                Your own email address (only with --to)
+  --message     Ask for a message to the owner of the account, or read it from stdin (only with --to)
   --host <host> Secrex HTTPS host (only with --publish, default: secrex.scaletag.top)
   -h, --help    Show this help
 `)

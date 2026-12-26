@@ -200,6 +200,7 @@ CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后
 - **`secrex init`** 用网站上的一次性接入码设置一台电脑：保存 API token，生成密钥对，并发布公钥。[详细说明](docs/CLI_GUIDE.zh-CN.md#设置一台电脑)
 - **收件箱。** `secrex inbox` 列出有账户的发件人用 `--to` 发给你账户的未读密信，用 `secrex receive <ID>` 打开。[详细说明](docs/CLI_GUIDE.zh-CN.md#收件箱)
 - **发布公钥。** `secrex keygen --publish` 生成密钥对，并把公钥发布到你的账户。`secrex key publish`、`secrex key list` 和 `secrex key delete` 管理已发布的公钥。`secrex send --to sam@example.com` 用这个邮箱对应账户的公钥加密，发件人不需要账户。使用 API token 时，加上 `--email` 还会把 ID 发到这个邮箱。[详细说明](docs/CLI_GUIDE.zh-CN.md#账户的公钥)
+- **没有账户时投递公钥。** `secrex keygen --publish --to sam@example.com --from alex@example.org` 生成密钥对，并把公钥提交给 `sam@example.com` 的账户。账户主人在 24 小时内到网站上确认，之后就能发给 `alex@example.org`。[详细说明](docs/CLI_GUIDE.zh-CN.md#没有账户时投递公钥)
 - **GitHub Actions OIDC**，job 里[不用存 token](docs/CI.zh-CN.md#github-actions-里不用存-token) 就能发送。
 - **网站有 9 种语言**，登录时可以选用两步验证。
 

@@ -197,7 +197,7 @@ This works in every CI system. [Create an API token](https://secrex.scaletag.top
 
 ### Send to an account
 
-`--to` encrypts for the published public keys of the account with this email address. There is no password. With `SECREX_OIDC_RULE` or `SECREX_TOKEN` set as above:
+`--to` encrypts for the published public keys of the account with this email address, or only for the one that your account has [confirmed](CLI_GUIDE.md#deliver-a-public-key-without-an-account) for it. There is no password. With `SECREX_OIDC_RULE` or `SECREX_TOKEN` set as above:
 
 ```sh
 secrex send --attach certificates --to sam@example.com --json > "$RUNNER_TEMP/secrex.json"

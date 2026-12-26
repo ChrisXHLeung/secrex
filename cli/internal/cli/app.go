@@ -200,6 +200,8 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 		switch subcmd {
 		case "init":
 			return &Error{Code: ExitUsage, Message: "init does not accept positional arguments; the setup code is typed when asked, or read from " + setupCodeEnv + " or stdin"}
+		case "keygen":
+			return &Error{Code: ExitUsage, Message: "keygen does not accept positional arguments; the text for --message is typed when asked, or read from stdin"}
 		case "inbox":
 			return &Error{Code: ExitUsage, Message: "inbox does not accept positional arguments; use --from <text> to filter by sender"}
 		}
@@ -401,18 +403,22 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		defer crypto.Wipe(key)
 	}
 
-	// The public keys are complete and known to fit before any content is read.
 	kind := randomPassword
 	if key != nil {
 		kind = presetKey
 	}
 	var master, envelope []byte
-	if fromServer.given() {
-		if publicKeySet, err = fromServer.fetch(ctx, a, origin); err != nil {
-			return err
+	defer func() { crypto.Wipe(master) }()
+	encryptForPublicKeys := func() error {
+		var err error
+		if fromServer.given() {
+			if publicKeySet, err = fromServer.fetch(ctx, a, origin, token); err != nil {
+				return err
+			}
 		}
-	}
-	if publicKeySet != nil {
+		if publicKeySet == nil {
+			return nil
+		}
 		kind = publicKeys
 		if err := recipients.addGitHub(ctx, a, publicKeySet); err != nil {
 			return err
@@ -420,7 +426,16 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		if master, envelope, err = publicKeySet.NewEnvelope(); err != nil {
 			return &Error{Code: ExitUsage, Message: err.Error() + nothingCreated, Err: err}
 		}
-		defer crypto.Wipe(master)
+		return nil
+	}
+	// The public keys are complete and known to fit before any content is read. The exception is --to with OIDC: the
+	// lookup needs the short-lived token, which is exchanged only once and after all content was read, because it expires
+	// soon.
+	lookupAfterSignIn := oidc != nil && fromServer.email != ""
+	if !lookupAfterSignIn {
+		if err := encryptForPublicKeys(); err != nil {
+			return err
+		}
 	}
 
 	var textBytes []byte
@@ -481,6 +496,11 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 
 	if oidc != nil {
 		if token, err = a.signInWithOIDC(ctx, *oidc); err != nil {
+			return err
+		}
+	}
+	if lookupAfterSignIn {
+		if err := encryptForPublicKeys(); err != nil {
 			return err
 		}
 	}
@@ -1145,6 +1165,8 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  token    Save, check, or delete an API token (closed-source server only)\n")
 	b.WriteString("  key      Publish, list, or delete public keys of your account (closed-source server only)\n")
 	b.WriteString("  keygen   Create a post-quantum key pair to receive secrets without a password\n")
+	b.WriteString("           Without an account, 'key publish' and 'keygen --publish' can deliver a public key to someone who has one,\n")
+	b.WriteString("           with --to <their email> --from <your email>\n")
 	b.WriteString("  end      End and destroy an active claimed reading session\n")
 	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
 	b.WriteString("\n")
@@ -1163,6 +1185,7 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  - With 'send --to-code' and 'send --to', the public key comes from the Secrex server. The CLI cannot check whose key it is.\n")
 	b.WriteString("  - Only the text to send can be an argument (send --message), besides public keys, codes, and email addresses. Arguments stay in the shell history, and other processes may see them.\n")
 	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', 'inbox', 'key', and 'keygen --publish', and only to the host it belongs to.\n")
+	b.WriteString("    'key publish' and 'keygen --publish' with --to and --from never use one.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
 	b.WriteString("Exit codes:\n")
 	b.WriteString(fmt.Sprintf("  %d  Success\n", ExitOK))
@@ -1233,9 +1256,10 @@ The command encrypts for the key that it receives and cannot check whose key it 
   --to          Sends to all public keys that the account with this email address has published with
                 'secrex init', 'secrex keygen --publish', or 'secrex key publish'. The recipient opens the secret with
                 the ID and the private key. The secret expires after 1 day at most, which is also the default.
-                Needs no API token. With one, or with --oidc-rule, the server can also list the secret in
-                'secrex inbox' of that account. The output is the same whether or not the address has an
-                account. No email is sent without --email.
+                Needs no API token. With one, or with --oidc-rule, the token is also sent to get the public keys. If
+                your account has confirmed a public key for this address, the server returns only that one (see
+                'secrex key --help'). The server can then also list the secret in 'secrex inbox' of the recipient.
+                The output is the same whether or not the address has an account. No email is sent without --email.
 Neither can be given more than once, or together with the other, --to-key, --to-github, --key-file,
 SECREX_KEY, or --password-out. --to-code cannot be used together with --email-to.
 
@@ -1254,8 +1278,8 @@ secret is created but its email is not sent or cannot be confirmed, the details 
 and the command exits with code 7.
 
 Recipient mode (choose one):
-  --to <email>            Encrypt for the public keys of the account with this email address
-                          (closed-source server only)
+  --to <email>            Encrypt for the public keys of the account with this email address, or for the one
+                          that your account has confirmed for it (closed-source server only)
   --to-key <key|path>     Encrypt for a public key, or for those in a file
   --to-github <user name> Encrypt for the public SSH keys of a GitHub user
                           --to-key and --to-github can be used together, and each more than once

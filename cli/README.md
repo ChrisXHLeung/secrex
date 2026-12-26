@@ -139,13 +139,16 @@ Without a key, `send` creates a random password of 256 bits. It is shown once, i
 ./secrex send --message-file ./example-note.txt --to name@example.com
 ```
 
-- Closed-source server only. The CLI sends `{"email": "..."}` to `POST /api/secrex/public-keys/lookup`, without credentials, and encrypts for all keys in the answer (1 to 5), each of which must be a valid `age1pq1...` key. The CLI cannot check whose keys they are.
+- Closed-source server only. The CLI sends `{"email": "..."}` to `POST /api/secrex/public-keys/lookup` and encrypts for all keys in the answer (1 to 5), each of which must be a valid `age1pq1...` key. With an API token or `--oidc-rule`, this request carries the token, so the server knows which account asks. A guest sends no credentials. The CLI cannot check whose keys they are.
+- If the account of the token has [confirmed a public key](#deliver-a-public-key-without-an-account---to---from) for this address, the server returns only that key. Otherwise, and always for a guest, it returns the published keys of the account with this address. The answer and the output do not say which.
+- A token that the server rejects (`401`) or does not accept for this request (`403`) exits with `4`, and nothing is created. The lookup is not repeated as a guest.
+- With `--oidc-rule`, the CLI reads the content first, then exchanges the short-lived token once, and uses it for the lookup, for creating the secret, and for the email.
 - The address follows the rules of `--email-to`. It is converted to lower case, and the same form goes into every request. It is never part of a URL.
 - With an API token or `--oidc-rule`, the address is also sent when the secret is created (`recipientEmail`), so that the server can list the secret in the inbox of the account. The answer does not say whether it did. A guest does not send the address again.
 - **Output**: `Public keys: provided by the server (age1pq1)`, and after the ID either `Inbox:    Queued if recipient has an active account with a published key.` or, for a guest, `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` `--json` has neither `password` nor `publicKeys`, but `inboxAttempted` (`true` or `false`). The output does not depend on whether the address has an account.
 - `--expires` can be `15m`, `1h`, or `1d` (default). `7d` exits with `2` before any network request.
-- If the account does not exist or has published no key, `secrex.scaletag.top` still returns a valid public key, but nobody has its private key. The secret is created as usual with exit code `0` and without a notice, and nobody can open it. An empty list of keys, or a server without this feature, exits with `4`, and nothing is created.
-- An API token is not needed. If there is one, it is used to create the secret and for `--email` and `--email-to`. `--oidc-rule` and `--attach` can be added too.
+- If there is no confirmed key, and the account does not exist or has published no key, `secrex.scaletag.top` still returns a valid public key, but nobody has its private key. The secret is created as usual with exit code `0` and without a notice, and nobody can open it. An empty list of keys, or a server without this feature, exits with `4`, and nothing is created.
+- An API token is not needed. If there is one, it is used for the lookup, to create the secret, and for `--email` and `--email-to`. `--oidc-rule` and `--attach` can be added too.
 - **`--email`** emails the ID to the same address, as `--email-to` does for any address. It exits with `2` without `--to`, together with `--email-to`, or without an API token or `--oidc-rule`. Without `--email` and `--email-to`, no email is sent.
 - **Exits with `2`** if given more than once, or together with `--to-code`, `--to-key`, `--to-github`, `--key-file`, `SECREX_KEY`, or `--password-out`. For the first three, the message is `Choose one recipient mode: --to, --to-key, --to-github, or --to-code.`
 
@@ -257,6 +260,7 @@ For scripts, `--url-file` can be used instead of the argument. Then at least one
 - **With `--stdout`**: stdout has what the file would have: `# created: <time>`, `# public key: <public key>`, and the private key, one per line. stderr has `Public key: <public key>`.
 - `--out` and `--stdout` together exit with `2`.
 - **`--publish`** (closed-source server only) also publishes the public key for the account of the API token. `--name <name>` and `--host <host>` can be used only with it, and `--stdout` cannot. Arguments and token are checked before the key pair is created. stdout stays the same, and the ID, name, fingerprint, and creation time go to stderr. If publishing fails, the key pair stays saved; the exit code is `3` or `4`, and the message says where the file is.
+- **`--publish --to <email> --from <your email> [--message]`** delivers the public key to the account of someone else, without a token. See [below](#deliver-a-public-key-without-an-account---to---from).
 
 ### 6. `key` — Manage the public keys of an account
 
@@ -267,13 +271,30 @@ For scripts, `--url-file` can be used instead of the argument. Then at least one
 ./secrex key delete sxp_0123456789abcdef
 ```
 
-- Closed-source server only. All three need an API token, from `SECREX_TOKEN` or saved, as described for `token`; otherwise they exit with `2`. A short-lived token from GitHub Actions OIDC does not work. `--host` selects the server.
+- Closed-source server only. All three need an API token, from `SECREX_TOKEN` or saved, as described for `token`; otherwise they exit with `2`. The exception is `publish` with `--to` and `--from`, which never uses one. A short-lived token from GitHub Actions OIDC does not work. `--host` selects the server.
 - **`publish [<public key or file>]`**: one `age1pq1...` key, or the path of a file with exactly one such key; empty lines and lines that start with `#` are ignored. Without an argument, the public key is computed from the private key in the default file of `keygen`; the comment in this file is not used. No or several post-quantum private keys in it exit with `2`. A private key as the argument or in the given file exits with `2` and is not repeated in the message.
 - **`--name <name>`**: 1 to 64 characters (UTF-16 code units) without control characters. Spaces at both ends are removed. Without it, the server chooses the name `Public key`.
 - **`list`**: `ID:`, `Name:`, `Fingerprint:`, and `Created at:` for each key, with an empty line between keys. `--json` prints `{"keys": [{"id", "name", "fingerprint", "createdAt"}]}`, with `createdAt` in milliseconds since 1970. The fingerprint is the SHA-256 hash of the text of the public key in lowercase hexadecimal digits.
 - **`delete <key ID>`**: `sxp_` and 16 lowercase hexadecimal digits; anything else exits with `2` before any network request. An ID that the account does not have exits with `4`.
 - An account can have 5 keys. A sixth, or one that is already published, exits with `4`.
 - If the answer to `publish` or `delete` does not arrive, the message says that the key may have been published or deleted.
+
+#### Deliver a public key without an account (`--to`, `--from`)
+
+```sh
+./secrex keygen --publish --to sam@example.com --from alex@example.org
+./secrex key publish --to sam@example.com --from alex@example.org --message < ./example-message.txt
+```
+
+- Closed-source server only. `POST /api/secrex/public-keys/submit` with `{"to", "from", "publicKey", "message"}`; `message` is left out if there is none. `--to` is the account that gets the public key, and `--from` is the address of the person who runs the command. The server does not check `--from`.
+- The owner of the `--to` account must confirm the public key on the website within 24 hours. From then on, the server returns it when that account looks up the `--from` address with a token (`send --to`). Other accounts and guests do not get it, and it is not one of the published keys of the account. An account keeps at most 5 confirmed keys, and one for each `--from` address: confirming another one replaces it.
+- **No credentials**: saved tokens and `SECREX_TOKEN` are not read or sent, and an invalid `SECREX_TOKEN` or `SECREX_TOKEN_HOST` does not matter.
+- **Addresses**: the rules of `--email-to`. White space at both ends is removed, and both are converted to lower case. They must be different.
+- **`--message`** accepts no text as an argument, and `--message=<text>` is refused. In a terminal, the command asks for one line on stderr. Otherwise it reads stdin until the end, at most 1,024 bytes. The text must be UTF-8. CR LF, tabs, and line breaks become a space each; other control characters, characters that change the direction of text, and U+FEFF are removed, and then white space at both ends. The rest can have 140 Unicode code points. An empty message counts as none. A message with a private key is refused. The server can read the message.
+- **Order**: everything above is checked, and the message is read, before a key pair is created and before the request. A problem exits with `2`, or with `6` if a private key file already exists (`keygen`) or a file is missing or cannot be read.
+- **Exits with `2`** if only one of `--to` and `--from` is given, one of them is given twice, `--message` is given without them, `--name` is given too, or `keygen` gets them without `--publish`. With `--message`, the argument of `key publish` can only be the public key itself; anything else exits with `2` and is not read as a file.
+- **Output**: `Public key submitted to <host> for <email>.`, `Fingerprint:`, and that it has to be confirmed within 24 hours. `key publish` writes this to stdout. `keygen` writes it to stderr, and stdout has only the public key. The server gives the same answer whether or not the address has an account.
+- **Failures** exit with `3` or `4`. If the answer does not arrive or is not valid, or for `408` and `5xx`, the message says that it is not known whether the public key was submitted. The request is never repeated by itself. The key pair from `keygen` stays saved, and the message has the `key publish` command that submits the public key again. An address with characters that a shell could interpret appears there as a placeholder. A server without this feature exits with `4`.
 
 ### 7. `token` — Manage the optional API token
 
@@ -288,7 +309,7 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 
 - **Getting a token**: [register](https://secrex.scaletag.top/help#setup) on the closed-source server. [`init`](#8-init--set-up-a-computer-with-a-setup-code) gets one with a setup code.
 - **Guest by default**: without a token, `send` creates secrets as a guest.
-- **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send`, `inbox`, `key`, or `keygen --publish` targets exactly that host. `receive`, `end`, and `revoke` never send a token.
+- **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send`, `inbox`, `key`, or `keygen --publish` targets exactly that host. `receive`, `end`, `revoke`, and `key publish` and `keygen --publish` with `--to` never send a token.
 - **`SECREX_TOKEN`**: `send`, `inbox`, `key`, and `keygen --publish` use this environment variable before a saved token. Empty means not set; whitespace around the token is ignored. It belongs to `secrex.scaletag.top`, or to the host in `SECREX_TOKEN_HOST` (same format as `--host`). For any other target it is not used, a note on stderr says so, and the saved token applies, or for `send` guest. `SECREX_TOKEN_HOST` alone has no effect. The variable is removed from the environment of child processes. `token status` does not report it.
 - **No fallback**: a rejected token (HTTP `401`) exits with `4`, a malformed `SECREX_TOKEN` or `SECREX_TOKEN_HOST` with `2`, and an unreadable or corrupted token file with `6`. None of them is retried with another token or as a guest.
 - **Input**: `token set` reads the token only from the hidden prompt or stdin. If echo cannot be turned off, the prompt is refused. The CLI never asks for an account password.
@@ -351,7 +372,7 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 - **Encryption (`secrex-v1` wire format)**: AES-256-GCM (`12 B` random nonces, `16 B` tag, length-prefixed big-endian AAD), v2 bundle framing with gzip for text (with v1 and legacy UTF-8 decryption compatibility), v3 for a secret with an attachment (see below), and independent sender revocation (`X-Secrex-Revoke-Verifier`).
 - **Attachments**: the tar.gz is encrypted separately from the body with AES-256-GCM, a random nonce, the key `HMAC-SHA-256(DEK, "secrex-v3-attachment")`, and an AAD with the purpose `attachment`. The body is then a v3 bundle, not compressed, with big-endian lengths: `00 53 58 46 03 00 ff fe`, title length (2 B), text length (4 B), tar.gz length (4 B), SHA-256 of the tar.gz (32 B), title, and text. An attachment that is missing or does not match this is an error, and the secret is not destroyed.
 - **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir =https`, `--max-redirs 0` (no `-L`, plus explicit `3xx` rejection), `--tlsv1.2`, `--data-binary @-` (body via stdin), timeouts (120 seconds in total), and a response cap of 9,437,184 bytes. When an API token is used, it and the check value of a preset key are passed to `curl` through stdin (`-K -`), never through arguments or environment variables, and the request body (encrypted content, the recipient address for `--email-to`, `--email`, and `--to`, or the public key for `key publish`) is read from a `0600` temporary file that is removed afterwards.
-- **Allowed requests**: the CLI can only send the methods and paths that it needs, and each has a fixed rule for credentials. Requests for codes, `/unlock`, `/claim`, `/end`, `/revoke`, and the lookup of public keys can never carry a token.
+- **Allowed requests**: the CLI can only send the methods and paths that it needs, and each has a fixed rule for credentials. Requests for codes, `/unlock`, `/claim`, `/end`, `/revoke`, and the delivery of a public key with `--to` and `--from` can never carry a token. The lookup of public keys can carry an API token or a short-lived token, or none.
 - **Public keys from the server**: with `--to-code` and `--to`, the CLI checks the format of the public key, including the checksum and the ML-KEM coefficients, but it cannot check whose key it is.
 - **Public keys from GitHub**: `curl` is used with the same settings. The address is `https://github.com/`, the checked user name, and `.keys`; no environment variable or option changes it. The request has no credentials.
 - **GitHub Actions OIDC**: the request token goes to `curl` through stdin (`-K -`), and the identity token in the request body, also through stdin. The request to GitHub refuses redirects as well.

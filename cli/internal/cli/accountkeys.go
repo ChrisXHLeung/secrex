@@ -99,9 +99,14 @@ func (a *App) runKey(ctx context.Context, args []string, env secretEnv) error {
 	fs := flag.NewFlagSet("key "+action, flag.ContinueOnError)
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
 	name, jsonOut := new(string), new(bool)
+	var toOther *deliveryFlags
 	switch action {
 	case "publish":
 		fs.StringVar(name, "name", "", "")
+		toOther = addDeliveryFlags(fs)
+		if err := refuseMessageValue(fs, args[1:], notSubmitted); err != nil {
+			return err
+		}
 	case "list":
 		fs.BoolVar(jsonOut, "json", false, "")
 	}
@@ -120,12 +125,22 @@ func (a *App) runKey(ctx context.Context, args []string, env secretEnv) error {
 
 	switch action {
 	case "publish":
+		d, err := toOther.parse(fs, origin, notSubmitted)
+		if err != nil {
+			return err
+		}
+		if d != nil && d.withMessage {
+			return a.keyDeliver(ctx, d, positional)
+		}
 		if len(positional) > 1 {
 			return &Error{Code: ExitUsage, Message: "key publish accepts only one public key or file" + notPublished}
 		}
 		keyName, err := parseKeyName(fs, *name, notPublished)
 		if err != nil {
 			return err
+		}
+		if d != nil {
+			return a.keyDeliver(ctx, d, positional)
 		}
 		return a.keyPublish(ctx, origin, env, positional, keyName)
 	case "list":
@@ -145,7 +160,7 @@ func (a *App) keyPublish(ctx context.Context, origin string, env secretEnv, args
 	var publicKey string
 	var err error
 	if len(args) == 0 {
-		publicKey, err = a.defaultPublicKey()
+		publicKey, err = a.defaultPublicKey("'secrex keygen --publish' creates and publishes a key, and 'secrex key publish <public key or file>' publishes another one")
 	} else {
 		publicKey, err = readPublicKey(args[0])
 	}
@@ -196,8 +211,9 @@ func readPublicKey(arg string) (string, error) {
 	return publicKey, nil
 }
 
-// defaultPublicKey computes the public key from the private key that keygen saved in the default place.
-func (a *App) defaultPublicKey() (string, error) {
+// defaultPublicKey computes the public key from the private key that keygen saved in the default place. hint ends the
+// message if there is none.
+func (a *App) defaultPublicKey(hint string) (string, error) {
 	path, err := defaultIdentityPath()
 	if err != nil {
 		return "", &Error{Code: ExitFile, Message: err.Error() + notPublished, Err: err}
@@ -205,7 +221,7 @@ func (a *App) defaultPublicKey() (string, error) {
 	data, err := filesafe.ReadLimitedInput(path, nil, maxIdentityFileBytes)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return "", &Error{Code: ExitFile, Message: path + " does not exist" + notPublished + "; 'secrex keygen --publish' creates and publishes a key, and 'secrex key publish <public key or file>' publishes another one", Err: err}
+		return "", &Error{Code: ExitFile, Message: path + " does not exist" + notPublished + "; " + hint, Err: err}
 	case errors.Is(err, filesafe.ErrInputTooLarge):
 		return "", &Error{Code: ExitUsage, Message: path + " is too large for a private key" + notPublished, Err: err}
 	case err != nil:
@@ -282,14 +298,16 @@ func (a *App) keyDelete(ctx context.Context, origin string, env secretEnv, id st
 func (a *App) printKeyHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex key publish [<public key or file>] [--name <name>] [--host <host>]
+  secrex key publish [<public key or file>] --to <email> --from <your email> [--message] [--host <host>]
   secrex key list [--json] [--host <host>]
   secrex key delete <key ID> [--host <host>]
 
 Manages the public keys of your account. 'secrex send --to <email>' encrypts a secret for all public keys
-that the account with this email address has published. An account can have up to 5.
+that the account with this email address has published. An account can have up to 5. With --to and --from,
+'key publish' delivers the public key to the account of someone else instead (see below).
 
 These commands work only with the closed-source server secrex.scaletag.top, not with the open-source
-server. They need an API token: one saved with 'secrex token set', or the environment variable
+server. Without --to, they need an API token: one saved with 'secrex token set', or the environment variable
 SECREX_TOKEN (see 'secrex send --help'). The short-lived tokens of GitHub Actions OIDC do not work.
 
 Commands:
@@ -302,8 +320,14 @@ Commands:
            the SHA-256 hash of the text of the public key.
   delete   Delete a published key by its ID. The private key on your computer stays as it is.
 
+Publish for someone else:
+`+deliveryHelp+`  - With --message, the argument of publish can only be the public key itself, not a file.
+
 Flags:
-  --name <name>  Name of the published key, 1 to 64 characters (only for publish)
+  --name <name>  Name of the published key, 1 to 64 characters (only for publish, not with --to)
+  --to <email>   Deliver the public key to the account with this email address (only for publish, needs --from)
+  --from <email> Your own email address (only with --to)
+  --message      Ask for a message to the owner of the account, or read it from stdin (only with --to)
   --json         Write {"keys": [{"id", "name", "fingerprint", "createdAt"}]} to stdout, with createdAt in
                  milliseconds since 1970 (only for list)
   --host <host>  Secrex HTTPS host (default: secrex.scaletag.top)

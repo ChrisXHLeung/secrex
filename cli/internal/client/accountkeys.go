@@ -22,21 +22,40 @@ func accountKeyError(resp transport.Response) error {
 	return err
 }
 
-// LookupPublicKeys returns the public keys that the account with this email address has published. The list is empty
-// if there is no such account or it has none. The caller must check the keys. The request has no credentials.
-func (c *Client) LookupPublicKeys(ctx context.Context, origin, email string) ([]string, error) {
+// lookupError describes why a lookup failed. A rejected token stays recognizable by the status code 401.
+func lookupError(resp transport.Response) error {
+	err := parseServerError(resp)
+	switch {
+	case err.StatusCode == 403 && err.Code == "token_scope":
+		err.Message = "this server does not accept this token for getting public keys; it may be an older version that must be updated first"
+	case err.StatusCode == 403:
+		err.Message = "the server, or a proxy in front of it, refused the request"
+	case err.StatusCode == 404:
+		return accountKeyError(resp)
+	case err.StatusCode == 429:
+		err.Message = "too many requests for public keys; try again later"
+	case err.StatusCode >= 500:
+		err.Message = "the server has a problem; try again later"
+	}
+	return err
+}
+
+// LookupPublicKeys returns the public keys that the server has for this email address. The list can be empty. The caller
+// must check the keys. apiToken is an API token or a short-lived token, and empty for a guest. A rejected token is an
+// error, and the request is never repeated without it.
+func (c *Client) LookupPublicKeys(ctx context.Context, origin, apiToken, email string) ([]string, error) {
 	body, err := json.Marshal(protocol.LookupRequest{Email: email})
 	if err != nil {
 		return nil, errors.New("failed to encode the request for public keys")
 	}
 	resp, err := c.transport().Do(ctx, transport.Request{
-		Origin: origin, Path: protocol.LookupPath, Body: body, MaxResponseBytes: maxKeysResponseBytes,
+		Origin: origin, Path: protocol.LookupPath, Body: body, APIToken: apiToken, MaxResponseBytes: maxKeysResponseBytes,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
-		return nil, accountKeyError(resp)
+		return nil, lookupError(resp)
 	}
 	var answer protocol.LookupResponse
 	if json.Unmarshal(resp.Body, &answer) != nil || answer.PublicKeys == nil ||

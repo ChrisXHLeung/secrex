@@ -122,7 +122,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--to-key recipient.txt` | 用这里写的[公钥](#公钥)，或这个文件里的全部公钥加密，不使用密码。可以写多次。 |
 | `--to-github octocat` | 用这个 GitHub 用户的 SSH 公钥加密，不使用密码。可以写多次。 |
 | `--to-code ABCD-EFGH-2345` | 发给正在用这个[短码](#用短码发送)等待的收件人，不使用密码。 |
-| `--to sam@example.com` | 用这个邮箱对应[账户的公钥](#账户的公钥)加密，不使用密码。只能用闭源 Server，不需要 token。 |
+| `--to sam@example.com` | 用这个邮箱对应[账户的公钥](#账户的公钥)加密，不使用密码。只能用闭源 Server，不需要 token。使用 token 时，优先用你的账户为这个邮箱[确认过的公钥](#没有账户时投递公钥)。 |
 | `--oidc-rule sxg_...` | 用 GitHub Actions 规则登录，代替 API token。见[在 CI 里使用 Secrex](CI.zh-CN.md)。 |
 | `--url-out link.txt` | 把分享链接存进新文件，不在屏幕上显示。 |
 | `--password-out pass.txt` | 把随机生成的密码存进新文件，不在屏幕上显示。不能和预设 key 或公钥一起用。 |
@@ -455,17 +455,61 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 Inbox:    Queued if recipient has an active account with a published key.
 ```
 
+- 使用 API token 或 `--oidc-rule` 时，Secrex 查询公钥也会带上 token。如果你的账户为这个邮箱[确认过公钥](#没有账户时投递公钥)，密信只用那一个公钥加密。输出不会说明这一点。
+- 如果服务器不接受 token，什么都不会发出，退出码是 `4`。Secrex 不会改以访客身份继续。
 - 使用 API token 或 `--oidc-rule` 时，服务器可以把密信列入收件人的[收件箱](#收件箱)。输出不会说明有没有列入。两者都没有时，最后一行是 `Inbox:    Not queued (anonymous send). Share this ID with the recipient.`
 - 不加 `--email` 就不会发邮件。加上后，ID 会发到同一个邮箱，这需要 API token 或 `--oidc-rule`。
 - 输出不会显示服务器返回了几个公钥。不管这个邮箱有没有账户，输出都一样。
 - 发件人不需要账户，也不需要 token。如果保存了 token，密信照常出现在**发送记录**里。
-- 密信用这个账户的全部已发布公钥加密。其中任何一个对应的私钥都能打开，但仍然只能打开一次。
+- 没有确认过的公钥时，密信用这个账户的全部已发布公钥加密。其中任何一个对应的私钥都能打开，但仍然只能打开一次。
 - 收件人用 `secrex receive` 和 ID 打开，方法见[上文](#用私钥打开)。要把 ID 发到另一个邮箱，用 `--email-to` 代替 `--email`。
 - `--expires` 可以是 `15m`、`1h` 或 `1d`，默认是 `1d`。
-- 如果这个邮箱没有账户，或账户没有发布公钥，服务器仍会返回一个看起来有效的公钥，但没有人有对应的私钥。密信会照常发出，退出码是 `0`，也没有提示，但没有人能打开它。`--expires` 到期时它会被删除，最多 1 天。
+- 如果没有确认过的公钥，而且这个邮箱没有账户，或账户没有发布公钥，服务器仍会返回一个看起来有效的公钥，但没有人有对应的私钥。密信会照常发出，退出码是 `0`，也没有提示，但没有人能打开它。`--expires` 到期时它会被删除，最多 1 天。
 - `--to` 只能写一次。不能和 `--to-code`、`--to-key` 或 `--to-github` 一起用，否则提示 `Choose one recipient mode: --to, --to-key, --to-github, or --to-code.` 也不能和 `--key-file`、`SECREX_KEY` 或 `--password-out` 一起用。
 
 服务器在其中的作用，见[公钥由谁提供](SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
+
+### 没有账户时投递公钥
+
+**只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 没有账户的人可以把公钥投递给有账户的人。之后对方就能发来只有对应私钥才能打开的密信。
+
+下面的例子里，Sam 有账户，邮箱是 `sam@example.com`。Alex 没有账户，运行：
+
+```sh
+secrex keygen --publish --to sam@example.com --from alex@example.org
+```
+
+```text
+Private key: saved to /home/alex/.config/secrex/identity.txt (0600)
+Public key:
+age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
+Public key submitted to secrex.scaletag.top for sam@example.com.
+Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+It has no effect unless it is confirmed there within 24 hours. The server does not say whether this address has an account.
+```
+
+Sam 在 24 小时内到网站上确认这个公钥。之后，Sam 用保存的 [API token](#api-token) 发送，`--email` 会把 ID 发到 Alex 的邮箱：
+
+```sh
+secrex send --to alex@example.org --email
+```
+
+Alex 用 `secrex receive` 和 ID 打开，方法见[上文](#用私钥打开)。
+
+| 选项 | 作用 |
+| --- | --- |
+| `--to sam@example.com` | 接收公钥的账户。 |
+| `--from alex@example.org` | 你自己的邮箱。Sam 会看到它。服务器不验证它。 |
+| `--message` | 询问要给 Sam 的留言，一行，最多 140 个字符。stdin 不是终端时，从 stdin 读取，最多 1 KiB。留言不能写在 `--message` 后面。 |
+
+- `secrex key publish --to sam@example.com --from alex@example.org` 提交你已有密钥对的公钥。可以用参数写明一个公钥，或包含一个公钥的文件。使用 `--message` 时，参数只能是公钥本身。
+- 不需要账户，也不需要 token。已保存的 token 和 `SECREX_TOKEN` 都不会使用。
+- `--to` 和 `--from` 必须一起写，各写一次，而且是两个不同的邮箱。不能加 `--name`。否则退出码是 `2`，什么都不会生成或提交。
+- 留言不加密，服务器能读到。换行和制表符会变成空格，控制字符会去掉。在提示处按 Ctrl+C 会取消命令，什么都不会生成或提交。
+- 不管 `--to` 的邮箱有没有账户，输出都一样。
+- 只有 Sam 的账户能取得确认后的公钥。其他账户和访客发给 `alex@example.org` 时取不到，它也不会加进 Sam 自己发布的公钥。
+- 每个账户最多保存 5 个确认过的公钥。Sam 为 `alex@example.org` 再确认一个时，会替换之前的那个。
+- 如果公钥没能提交，密钥对仍然保存着，提示里会显示提交它的命令，不用重新生成。同一个公钥可以再次提交。
 
 ## 发邮件给收件人
 

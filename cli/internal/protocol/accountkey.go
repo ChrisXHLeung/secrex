@@ -27,7 +27,9 @@ type LookupRequest struct {
 	Email string `json:"email"`
 }
 
-// LookupResponse is the JSON response body for HTTP 200 from POST /api/secrex/public-keys/lookup.
+// LookupResponse is the JSON response body for HTTP 200 from POST /api/secrex/public-keys/lookup. The keys are those that
+// the account with this address has published or, with a token, the one that the account of the token has confirmed for
+// this address. The answer does not say which.
 type LookupResponse struct {
 	PublicKeys []string `json:"publicKeys"`
 }

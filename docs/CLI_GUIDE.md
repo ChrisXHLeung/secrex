@@ -122,7 +122,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--to-key recipient.txt` | Encrypts for the [public key](#public-keys) given here, or for all public keys in this file, instead of using a password. Can be used more than once. |
 | `--to-github octocat` | Encrypts for the public SSH keys of this GitHub user instead of using a password. Can be used more than once. |
 | `--to-code ABCD-EFGH-2345` | Encrypts for the recipient who waits with this [code](#send-with-a-code) instead of using a password. |
-| `--to sam@example.com` | Encrypts for the [public keys of the account](#public-keys-of-an-account) with this email address instead of using a password. Works only with the closed-source server and needs no token. |
+| `--to sam@example.com` | Encrypts for the [public keys of the account](#public-keys-of-an-account) with this email address instead of using a password. Works only with the closed-source server and needs no token. With a token, your account's [confirmed key](#deliver-a-public-key-without-an-account) for this address comes first. |
 | `--oidc-rule sxg_...` | Signs in with a GitHub Actions rule instead of an API token. See [Use Secrex in CI](CI.md). |
 | `--url-out link.txt` | Saves the share link in a new file instead of showing it. |
 | `--password-out pass.txt` | Saves the random password in a new file instead of showing it. Cannot be used with a preset key or public keys. |
@@ -455,17 +455,61 @@ Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 Inbox:    Queued if recipient has an active account with a published key.
 ```
 
+- With an API token or `--oidc-rule`, Secrex also sends the token when it gets the public keys. If your account has [confirmed a public key](#deliver-a-public-key-without-an-account) for this address, the secret is encrypted only for that key. The output does not say so.
+- If the server rejects the token, nothing is sent, and the exit code is `4`. Secrex does not go on as a guest.
 - With an API token or `--oidc-rule`, the server can list the secret in the [inbox](#inbox) of the recipient. The output does not say whether it did. Without them, the last line is `Inbox:    Not queued (anonymous send). Share this ID with the recipient.`
 - No email is sent unless you add `--email`, which sends the ID to the same address. This needs an API token or `--oidc-rule`.
 - The output does not show how many public keys the server returned. It is the same whether or not the address has an account.
 - The sender needs no account and no token. With a saved token, the secret is listed under **Sent secrets** as usual.
-- The secret is encrypted for all published keys of the account. Each of them can open it, but it opens only once.
+- Without a confirmed key, the secret is encrypted for all published keys of the account. Each of them can open it, but it opens only once.
 - The recipient opens it with `secrex receive` and the ID, as [above](#open-with-a-private-key). `--email-to` can be added instead of `--email` to email the ID to another address.
 - `--expires` can be `15m`, `1h`, or `1d`. The default is `1d`.
-- If there is no account with this address, or it has published no key, the server still returns a public key that looks valid, but nobody has its private key. The secret is sent as usual, with exit code `0` and no notice, but nobody can open it. It is deleted when `--expires` runs out, after 1 day at most.
+- If there is no confirmed key, and no account with this address or no published key, the server still returns a public key that looks valid, but nobody has its private key. The secret is sent as usual, with exit code `0` and no notice, but nobody can open it. It is deleted when `--expires` runs out, after 1 day at most.
 - `--to` can be used once. It cannot be combined with `--to-code`, `--to-key`, or `--to-github`; the message is then `Choose one recipient mode: --to, --to-key, --to-github, or --to-code.` It also cannot be combined with `--key-file`, `SECREX_KEY`, or `--password-out`.
 
 [Who provides the public key](SECURITY_MODEL.md#who-provides-the-public-key) describes the role of the server.
+
+### Deliver a public key without an account
+
+**Only on the closed-source server (`secrex.scaletag.top`).** Someone without an account can deliver a public key to a person who has one. That person can then send secrets that only the matching private key opens.
+
+In this example, Sam has an account with the address `sam@example.com`. Alex has none and runs:
+
+```sh
+secrex keygen --publish --to sam@example.com --from alex@example.org
+```
+
+```text
+Private key: saved to /home/alex/.config/secrex/identity.txt (0600)
+Public key:
+age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
+Public key submitted to secrex.scaletag.top for sam@example.com.
+Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+It has no effect unless it is confirmed there within 24 hours. The server does not say whether this address has an account.
+```
+
+Sam confirms the public key on the website within 24 hours. After that, Sam sends with a saved [API token](#api-token), and `--email` emails the ID to Alex:
+
+```sh
+secrex send --to alex@example.org --email
+```
+
+Alex opens the secret with `secrex receive` and the ID, as [above](#open-with-a-private-key).
+
+| Option | What it does |
+| --- | --- |
+| `--to sam@example.com` | The account that gets the public key. |
+| `--from alex@example.org` | Your own email address. Sam sees it. The server does not check it. |
+| `--message` | Asks for a message to Sam, one line with at most 140 characters. If stdin is not a terminal, the message is read from there, up to 1 KiB. It cannot be written after `--message`. |
+
+- `secrex key publish --to sam@example.com --from alex@example.org` submits the public key of a key pair that you already have. A public key or a file with one can be added as an argument. With `--message`, only the public key itself can be added.
+- No account and no token are needed. A saved token and `SECREX_TOKEN` are not used.
+- `--to` and `--from` must be given together, once each, and with two different addresses. `--name` cannot be added. Otherwise the exit code is `2`, and nothing is created or submitted.
+- The message is not encrypted, so the server can read it. Line breaks and tabs become spaces, and control characters are removed. Ctrl+C at the prompt cancels the command, and nothing is created or submitted.
+- The output is the same whether or not the `--to` address has an account.
+- Only Sam's account gets the confirmed public key. Other accounts and guests that send to `alex@example.org` do not, and it is not added to Sam's own published public keys.
+- An account keeps at most 5 confirmed public keys. If Sam confirms another one for `alex@example.org`, it replaces the earlier one.
+- If the public key cannot be submitted, the key pair stays saved. The message then shows the command that submits it, without creating a new pair. The same public key can be submitted again.
 
 ## Send by email
 

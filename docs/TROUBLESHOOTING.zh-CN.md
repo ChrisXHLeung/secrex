@@ -87,13 +87,19 @@
 | 看到的提示或现象 | 含义和处理方法 |
 | --- | --- |
 | `no public key is published for` | 服务器为这个邮箱返回的公钥列表是空的。什么都没有发出，退出码是 `4`。`secrex.scaletag.top` 不会这样回答，见下一条。 |
-| `secrex send --to` 发送成功，但收件人打不开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥。`secrex send` 不会显示这一点，那封密信没有人能打开。收件人先用 `secrex init`、`secrex keygen --publish` 或 `secrex key publish` 发布公钥，然后发件人重新发送内容。 |
+| `secrex send --to` 发送成功，但收件人打不开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥，你的账户也没有为它确认过公钥。也可能是你的账户为这个邮箱确认过公钥，而收件人用的是另一个私钥。`secrex send` 不会显示这一点，那封密信没有人能打开。收件人先用 `secrex init`、`secrex keygen --publish` 或 `secrex key publish` 发布公钥，然后发件人重新发送内容。 |
 | `--expires can be at most 1d with --to` | 改用 `15m`、`1h` 或 `1d`，或不写 `--expires`。 |
 | `Choose one recipient mode` | 密信没有发出。`--to`、`--to-code`，以及 `--to-key` 或 `--to-github`，只能选一种。最后这两个可以一起用。 |
 | `This server may be an older version that does not support --to with an API token or OIDC` | 密信没有发出。需要服务器的管理员更新。 |
 | `requires an API token, but none is saved` | 运行 `secrex init` 或 `secrex token set`，或设置 `SECREX_TOKEN`。 |
+| `HTTP 401` 之后有 `so no secret was created` | 服务器不接受 token，`secrex send --to` 在查询公钥时就会这样。提示里写了怎样更换 token。 |
+| `this server does not accept this token for getting public keys` | 什么都没有发出。服务器版本较旧。 |
 | `this server does not support public keys of accounts` | 你连接的是开源 Server，或版本较旧。可以用 `--to-key` 或 `--to-code`。 |
 | `The key pair was created, and the private key is saved in` | 公钥没有发布。运行 `secrex key publish` 可以发布。 |
+| `This command submits the public key without creating a new pair` | 密钥对已经保存。提示里的命令会提交它的公钥。 |
+| `it is not known whether the public key was submitted` | 没有收到服务器的回答，回答无效，或服务器出错。提示里的命令会再次提交同一个公钥。 |
+| `this server does not support delivering public keys with --to and --from` | 你连接的是开源 Server，或版本较旧。公钥没有提交。 |
+| `--message does not accept a value` 或 `the only argument can be a public key` | 什么都没有生成或提交。只写 `--message`，Secrex 会询问留言，或从 stdin 读取。 |
 | `may have been published` 或 `may have been deleted` | 没有收到服务器的回答。`secrex key list` 会显示已发布的公钥。 |
 | `this public key is already published for your account` | `secrex key list` 里可以看到它。 |
 | `your account already has 5 public keys` | 用 `secrex key delete` 和 `secrex key list` 里的 ID 可以删除一个。 |

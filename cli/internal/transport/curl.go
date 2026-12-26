@@ -222,7 +222,7 @@ func checkCredentials(req Request) error {
 //   - Request body is piped via stdin (--data-binary @-), never placed in argv.
 //   - An API token is never placed in argv or the environment. It takes over stdin as a curl config
 //     (-K -), and the body moves to a private temporary file. Such a body holds only encrypted content,
-//     the recipient address for email, or a public key. This is preferred over a header file because older curl
+//     the address of a recipient, or a public key. This is preferred over a header file because older curl
 //     versions only warn when "-H @file" cannot be read and would then silently send the request
 //     without the token.
 //   - Only the methods, paths, and uses of a token that protocol.CheckEndpoint lists are possible.

@@ -92,8 +92,9 @@ func (s *serverKeys) lifetime(minutes int, given bool) (int, error) {
 	return 0, &Error{Code: ExitUsage, Message: "--expires can be at most 1d with " + toFlag + nothingCreated}
 }
 
-// fetch gets the public keys from the server. Every key must be a valid post-quantum key.
-func (s *serverKeys) fetch(ctx context.Context, a *App, origin string) (*recipient.PublicKeys, error) {
+// fetch gets the public keys from the server. Every key must be a valid post-quantum key. With --to, token is sent if it
+// is not empty, and a rejected token never falls back to a guest.
+func (s *serverKeys) fetch(ctx context.Context, a *App, origin string, token sendToken) (*recipient.PublicKeys, error) {
 	var keys []string
 	var err error
 	source := "the recipient with this code"
@@ -106,7 +107,10 @@ func (s *serverKeys) fetch(ctx context.Context, a *App, origin string) (*recipie
 		}
 	} else {
 		source = s.email
-		keys, err = a.client().LookupPublicKeys(ctx, origin, s.email)
+		keys, err = a.client().LookupPublicKeys(ctx, origin, token.value, s.email)
+		if token.value != "" && isRejectedToken(err) {
+			return nil, rejectedTokenError(token, err)
+		}
 	}
 	if err != nil {
 		return nil, &Error{Code: ClassifyError(err), Message: fmt.Sprintf("could not get the public key of %s: %v%s", source, err, nothingCreated), Err: err}

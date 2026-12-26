@@ -197,7 +197,7 @@ secrex send --attach certificates --email-to sam@example.com --json > "$RUNNER_T
 
 ### 发给账户
 
-`--to` 用这个邮箱对应账户已发布的公钥加密，没有密码。按上面的方法设置 `SECREX_OIDC_RULE` 或 `SECREX_TOKEN` 后：
+`--to` 用这个邮箱对应账户已发布的公钥加密；如果你的账户为这个邮箱[确认过](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)公钥，就只用那一个。没有密码。按上面的方法设置 `SECREX_OIDC_RULE` 或 `SECREX_TOKEN` 后：
 
 ```sh
 secrex send --attach certificates --to sam@example.com --json > "$RUNNER_TEMP/secrex.json"

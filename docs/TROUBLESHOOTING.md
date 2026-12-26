@@ -87,13 +87,19 @@ Only the closed-source server (`secrex.scaletag.top`) has these. Details are und
 | What you see | What it means and what to do |
 | --- | --- |
 | `no public key is published for` | The server returned an empty list of public keys for this email address. Nothing was sent, and the exit code is `4`. `secrex.scaletag.top` does not answer this way; see the next entry. |
-| `secrex send --to` succeeds, but the recipient cannot open the secret | One possible cause: when the secret was sent, there was no account with this email address, or it had published no key. `secrex send` does not show this, and nobody can open that secret. The recipient first publishes a key with `secrex init`, `secrex keygen --publish`, or `secrex key publish`, and then the sender sends the content again. |
+| `secrex send --to` succeeds, but the recipient cannot open the secret | One possible cause: when the secret was sent, there was no account with this email address, or it had published no key, and your account had not confirmed one for it. Or your account had confirmed a public key for this address, and the recipient uses a different private key. `secrex send` does not show this, and nobody can open that secret. The recipient first publishes a key with `secrex init`, `secrex keygen --publish`, or `secrex key publish`, and then the sender sends the content again. |
 | `--expires can be at most 1d with --to` | Use `15m`, `1h`, or `1d`, or leave out `--expires`. |
 | `Choose one recipient mode` | Nothing was sent. Use only one of `--to`, `--to-code`, and `--to-key` or `--to-github`. The last two can be used together. |
 | `This server may be an older version that does not support --to with an API token or OIDC` | Nothing was sent. The operator of the server must update it. |
 | `requires an API token, but none is saved` | Run `secrex init` or `secrex token set`, or set `SECREX_TOKEN`. |
+| `so no secret was created` after `HTTP 401` | The server rejected the token, already when `secrex send --to` got the public keys. The message says how to replace the token. |
+| `this server does not accept this token for getting public keys` | Nothing was sent. The server is an older version. |
 | `this server does not support public keys of accounts` | You are using an open-source server or an older version. Use `--to-key` or `--to-code`. |
 | `The key pair was created, and the private key is saved in` | The public key was not published. `secrex key publish` publishes it. |
+| `This command submits the public key without creating a new pair` | The key pair is saved. The command shown submits its public key. |
+| `it is not known whether the public key was submitted` | The answer of the server did not arrive or was not valid, or the server had a problem. The command shown submits the same public key again. |
+| `this server does not support delivering public keys with --to and --from` | You are using an open-source server or an older version. Nothing was submitted. |
+| `--message does not accept a value` or `the only argument can be a public key` | Nothing was created or submitted. Write only `--message`; Secrex then asks for the text or reads it from stdin. |
 | `may have been published` or `may have been deleted` | The answer of the server did not arrive. `secrex key list` shows the published keys. |
 | `this public key is already published for your account` | `secrex key list` shows it. |
 | `your account already has 5 public keys` | `secrex key delete` with an ID from `secrex key list` deletes one. |

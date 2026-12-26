@@ -200,6 +200,7 @@ With `--to-code`, the public key comes from the recipient's `secrex receive --wa
 - **Email.** `--email-to sam@example.com` emails the ID and instructions to the recipient. The email does not contain the password; you give it to the recipient separately. An account can send at most 10 emails in any 24 hours, and the **Sent secrets** page shows how many are left. Sending without email does not count.
 - **Preset keys**, to use one agreed key for many secrets.
 - **Published public keys.** `secrex keygen --publish` creates a key pair and publishes the public key for your account. `secrex key publish`, `secrex key list`, and `secrex key delete` manage the published keys. `secrex send --to sam@example.com` encrypts for the keys of the account with this email address, and the sender needs no account. With an API token, `--email` also emails the ID to this address. [Details](docs/CLI_GUIDE.md#public-keys-of-an-account)
+- **Deliver a public key without an account.** `secrex keygen --publish --to sam@example.com --from alex@example.org` creates a key pair and submits the public key to the account of `sam@example.com`. Its owner confirms it on the website within 24 hours and can then send to `alex@example.org`. [Details](docs/CLI_GUIDE.md#deliver-a-public-key-without-an-account)
 - **GitHub Actions OIDC**, to send from a job [without a stored token](docs/CI.md#github-actions-without-a-stored-token).
 - **Website in 9 languages**, with optional two-factor authentication for signing in.
 

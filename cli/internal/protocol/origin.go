@@ -24,8 +24,10 @@ const (
 	OIDCPath = "/api/auth/github-oidc"
 	// WaitPath creates a code under which a recipient waits for a secret.
 	WaitPath = "/api/secrex/wait"
-	// LookupPath returns the public keys of an account (closed-source server only).
+	// LookupPath returns the public keys for an email address (closed-source server only).
 	LookupPath = "/api/secrex/public-keys/lookup"
+	// SubmitKeyPath delivers a public key to an account, whose owner must confirm it (closed-source server only).
+	SubmitKeyPath = "/api/secrex/public-keys/submit"
 	// AccountKeysPath lists and adds the public keys of an account (closed-source server only).
 	AccountKeysPath = "/api/secrex/account-keys"
 	// InitPath exchanges a one-time setup code for an API token (closed-source server only).
@@ -177,7 +179,7 @@ type TokenUse int
 const (
 	// NoToken means that the request must not have an Authorization header.
 	NoToken TokenUse = iota
-	// SendToken allows an API token or a short-lived token.
+	// SendToken allows an API token or a short-lived token, and also none.
 	SendToken
 	// AccountToken requires an API token. A short-lived token can only send.
 	AccountToken
@@ -187,9 +189,9 @@ const (
 // It is the complete list of requests to a Secrex server.
 func CheckEndpoint(method, path string) (use TokenUse, ok bool) {
 	switch method + " " + path {
-	case "POST " + CreatePath, "GET " + PresetKeySaltPath:
+	case "POST " + CreatePath, "GET " + PresetKeySaltPath, "POST " + LookupPath:
 		return SendToken, true
-	case "POST " + OIDCPath, "POST " + WaitPath, "POST " + LookupPath, "POST " + InitPath:
+	case "POST " + OIDCPath, "POST " + WaitPath, "POST " + SubmitKeyPath, "POST " + InitPath:
 		return NoToken, true
 	case "GET " + AccountKeysPath, "POST " + AccountKeysPath, "GET " + InboxPath:
 		return AccountToken, true

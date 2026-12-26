@@ -40,9 +40,11 @@ sequenceDiagram
 | `--to-key` | From the sender, who got it from the recipient without Secrex |
 | `--to-github` | From GitHub |
 | `--to-code` | From the Secrex server, which got it from the `secrex receive --wait` that shows the code |
-| `--to` (closed-source server only) | From the Secrex server, on which the account with this email address published it, on the website or with its API token |
+| `--to` (closed-source server only) | From the Secrex server, on which the account with this email address published it, on the website or with its API token. With a token of your account, first the key that your account has [confirmed](CLI_GUIDE.md#deliver-a-public-key-without-an-account) for this address |
 
-With `--to-code` and `--to`, the CLI encrypts for the public key that the server sends. It checks that this is a valid post-quantum key, but it cannot check whose key it is. If the server sent a different key, whoever has the private key for that one could decrypt the content. With `--to-key`, the server has no part in choosing the key. If there is no account with the email address given with `--to`, or it has published no key, the server returns a valid public key for which nobody has the private key. Nobody can open a secret that was sent to it.
+With `--to-code` and `--to`, the CLI encrypts for the public key that the server sends. It checks that this is a valid post-quantum key, but it cannot check whose key it is. If the server sent a different key, whoever has the private key for that one could decrypt the content. With `--to-key`, the server has no part in choosing the key. If your account has confirmed no key for the email address given with `--to`, and there is no account with this address or it has published no key, the server returns a valid public key for which nobody has the private key. Nobody can open a secret that was sent to it.
+
+A public key that was [delivered without an account](CLI_GUIDE.md#deliver-a-public-key-without-an-account) comes from anyone who runs the command with these two addresses. The server does not check the `--from` address. It uses the key only after the owner of the `--to` account has confirmed it, and only for that account.
 
 The code is not a part of the encryption. Anyone who has it can get the public key from the server, and can send the one secret that it allows. `secrex receive --wait` does not show who sent the secret.
 
@@ -75,7 +77,8 @@ The closed-source server also knows:
 - Your account's email address, and the names of your API tokens, preset keys, and GitHub Actions rules, with the repository and the branch, tag, or environment of each rule.
 - For secrets sent with an API token or a rule: which account and which token or rule sent them. Entries in **Sent secrets** are removed 90 days after the secret expires.
 - For email: the recipient's address, which is passed to a mail service to deliver the email. The email shows the sender's account address.
-- For [published public keys](CLI_GUIDE.md#public-keys-of-an-account): the keys, their names, and when they were published. Anyone who knows the email address of an account can get its public keys. With `--to`, the server receives the email address that the sender gives.
+- For [published public keys](CLI_GUIDE.md#public-keys-of-an-account): the keys, their names, and when they were published. Anyone who knows the email address of an account can get its public keys. With `--to`, the server receives the email address that the sender gives. With an API token or a rule, it also knows which account asks for the public keys of this address.
+- For [public keys delivered without an account](CLI_GUIDE.md#deliver-a-public-key-without-an-account): both email addresses, the public key, and the message, which is not encrypted. A public key that is not confirmed within 24 hours can no longer be confirmed.
 - For the [inbox](CLI_GUIDE.md#inbox): if a secret is sent with `--to` and an API token or a rule, which account it is for. The recipient sees the account address or the repository of the sender, in the inbox and when opening the secret.
 - For preset keys: a hash that lets it recognize the key, and when the key was last used. The key itself never leaves your browser or computer. When you send with a preset key, the CLI computes a check value from the key and a salt of your account and sends only that value. Someone who has the value and the salt could use them to guess a weak key. Secrex treats the check value like a token: it is not shown or logged, and only sent to the token's server.
 
