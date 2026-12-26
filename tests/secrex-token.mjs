@@ -1,5 +1,5 @@
-// CI checks for the CLI: API token, preset keys, public keys, codes of receive --wait, keys of an account, init, inbox,
-// GitHub Actions OIDC, --message, --email-to, typed input, receive and attachments, run against a mock server on loopback (Linux, Windows and macOS).
+// CI checks for the CLI: API token, preset keys, public keys, codes of receive --wait, keys of an account, public keys
+// delivered without an account, init, inbox, GitHub Actions OIDC, --message, --email-to, typed input, receive and attachments, run against a mock server on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
@@ -248,7 +248,12 @@ function answer({ action, check_label, accepts_attachment }, id, auth, body) {
   if (replies[action]) return replies[action];
   if (action === 'email') return emailReply;
   if (['wait', 'wait key', 'poll', 'cancel'].includes(action)) return answerWait(action, id, body);
-  if (action === 'lookup') return [200, { publicKeys: directory[JSON.parse(body).email] ?? [] }];
+  if (action === 'lookup') {
+    // A guest is welcome, but a token must be valid.
+    if (auth !== undefined && !accepted.has(auth.replace(/^Bearer /, ''))) return [401, { error: 'invalid_token' }];
+    return [200, { publicKeys: directory[JSON.parse(body).email] ?? [] }];
+  }
+  if (action === 'submit') return [202, { status: 'accepted' }];
   if (action.startsWith('key ')) return answerAccountKeys(action, id, auth, body);
   if (action === 'init') return answerInit(body);
   if (action === 'inbox') {
@@ -308,6 +313,7 @@ function route({ method, url, headers }) {
   const fixed = {
     'POST /api/secrex/wait': 'wait', 'POST /api/secrex/public-keys/lookup': 'lookup', 'GET /api/secrex/account-keys': 'key list',
     'POST /api/secrex/account-keys': 'key publish', 'POST /api/secrex/init': 'init', 'GET /api/secrex/inbox': 'inbox',
+    'POST /api/secrex/public-keys/submit': 'submit',
   }[`${method} ${url}`];
   if (fixed) return [fixed];
   if (method === 'GET') {
@@ -3548,27 +3554,30 @@ async function sentToAccount() {
   directory = { [recipient]: keys.map(({ publicKey }) => publicKey) };
   const to = ['--to', recipient];
   const sendIt = (from, args, options) => run(from, ['send', ...at(A), '--message-file', 'message', ...to, ...args], options);
-  const lookup = ['lookup', A, 'none', 200];
+  const lookup = auth => ['lookup', A, auth, 200];
   for (const [name, from, args, env, minutes, expected, email] of [
-    ['guest, default lifetime', guestHome, [], {}, 1440, [['create', A, 'none', 201]]],
-    ['--expires 1d', guestHome, ['--expires', '1d'], {}, 1440, [['create', A, 'none', 201]]],
-    ['API token, --email-to, --attach and --expires 15m', home, [...emailTo, '--attach', 'message', '--expires', '15m'], {}, 15, createdAndEmailed(200), 'sent'],
-    ['OIDC and --expires 1h', guestHome, ['--expires', '1h'], oidcEnv(), 60, signedIn(A, ['create', A, 'short token', 201])],
+    ['guest, default lifetime', guestHome, [], {}, 1440, [lookup('none'), ['create', A, 'none', 201]]],
+    ['--expires 1d', guestHome, ['--expires', '1d'], {}, 1440, [lookup('none'), ['create', A, 'none', 201]]],
+    ['API token, --email-to, --attach and --expires 15m', home, [...emailTo, '--attach', 'message', '--expires', '15m'], {}, 15,
+      [lookup('token A'), ...createdAndEmailed(200)], 'sent'],
+    ['OIDC and --expires 1h', guestHome, ['--expires', '1h'], oidcEnv(), 60,
+      signedIn(A, lookup('short token'), ['create', A, 'short token', 201])],
   ]) {
     const record = recording(from);
     const result = await sendIt(from, [...args, '--json'], { env: { ...record.env, ...env } });
-    const [first] = requests;
+    const first = requests.find(({ action }) => action === 'lookup');
     const body = createBody();
     const values = result.exit_code === 0 ? JSON.parse(result.stdout) : {};
     const known = from === home || 'SECREX_OIDC_RULE' in env; // the sender
     check(name, {
-      exit_code: 0, requests: [lookup, ...expected], lookup: { method: 'POST', url: '/api/secrex/public-keys/lookup', content_type: 'application/json', body: { email: recipient } },
-      address_in_process: false, minutes, public_keys: false, inbox_attempted: known, recipient_email: known ? recipient : 'absent',
+      exit_code: 0, requests: expected, lookup: { method: 'POST', url: '/api/secrex/public-keys/lookup', content_type: 'application/json', body: { email: recipient } },
+      address_in_process: false, token_in_process: false, minutes, public_keys: false, inbox_attempted: known, recipient_email: known ? recipient : 'absent',
       encrypted_for: ['mlkem768x25519', 'mlkem768x25519'],
       attachment: args.includes('--attach'), wait_code: false, email, stderr: '',
     }, {
       ...sent(result), lookup: { method: first?.method, url: first?.url, content_type: first?.content_type, body: JSON.parse(first?.body.toString() || '{}') },
-      address_in_process: contains(processData(), recipient) || commandUrls().some(url => url.includes('example.com')), minutes: body.expiresInMinutes,
+      address_in_process: contains(processData(), recipient) || commandUrls().some(url => url.includes('example.com')),
+      token_in_process: containsAny(processData(), [tokenA, shortToken]), minutes: body.expiresInMinutes,
       public_keys: 'publicKeys' in values, inbox_attempted: values.inboxAttempted, recipient_email: body.recipientEmail ?? 'absent',
       encrypted_for: encryptedFor(body), attachment: body.attachment !== undefined, wait_code: 'waitCode' in body,
       email: values.email, stderr: result.stderr,
@@ -3586,7 +3595,7 @@ async function sentToAccount() {
     directory = { [recipient]: found };
     replies = answers;
     const result = await sendIt(home, []);
-    check(name, { exit_code: 4, requests: [['lookup', A, 'none', status]], stdout: '', stderr: `error: ${message}\n` },
+    check(name, { exit_code: 4, requests: [['lookup', A, 'token A', status]], stdout: '', stderr: `error: ${message}\n` },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
   }
 
@@ -3598,6 +3607,225 @@ async function sentToAccount() {
   ]) {
     const result = await run(home, ['send', ...at(A), '--message-file', 'message', ...args], { env });
     check(name, { exit_code: 2, requests: [], stdout: '', stderr }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+}
+
+// ---- Public keys delivered without an account, and the token of send --to ----
+const [owner, claimant] = ['owner@example.com', 'me+ci@example.com'];
+const deliverTo = ['--to', owner, '--from', claimant];
+const submitted = status => [['submit', A, 'none', status]];
+const submitBody = () => JSON.parse(requests.find(({ action }) => action === 'submit')?.body ?? '{}');
+const deliveredText = publicKey => `Public key submitted to ${A} for ${owner}.\nFingerprint: ${sha256Hex(publicKey)}\nIt has no effect unless it is `
+  + 'confirmed there within 24 hours. The server does not say whether this address has an account.\n';
+const messagePrompt = 'Message (one line, at most 140 characters, or only Enter for none):';
+const notSubmitted = 'no public key was submitted';
+
+async function deliverKey() {
+  const home = await homeWith('deliver', tokenA);
+  const own = await postQuantumKey(home);
+  const { env } = recording(home);
+  let result = await run(home, ['key', 'publish', '--to', ' Owner@Example.COM ', '--from', '\tMe+CI@example.com ', ...at(A)],
+    { env: { ...env, ...envToken(tokenB, A) } });
+  check('key publish with a saved token and SECREX_TOKEN: neither is used, and addresses are in lower case', {
+    exit_code: 0, requests: submitted(202), origin: `https://${A}`, content_type: 'application/json', body: true, stdout: deliveredText(own.publicKey),
+    stderr: '', in_process: false, private_key_sent: false,
+  }, {
+    ...sent(result), origin: requests[0]?.origin, content_type: requests[0]?.content_type,
+    body: isDeepStrictEqual(submitBody(), { to: owner, from: claimant, publicKey: own.publicKey }), stdout: result.stdout, stderr: result.stderr,
+    in_process: containsAny(processData(), [tokenA, tokenB, owner, claimant, own.privateKey]),
+    private_key_sent: requests.some(({ raw }) => contains(raw, own.privateKey)),
+  }, result);
+
+  const guestHome = makeHome('deliver-guest');
+  const path = identityOf(guestHome);
+  const args = ['keygen', '--publish', ...deliverTo, ...at(A)];
+  result = await run(guestHome, args, recording(guestHome));
+  const original = existsSync(path) ? choosePrivate(read(path, 'utf8')) : '';
+  const privateKey = original.trim().split('\n').at(-1);
+  const publicKey = /^# public key: (\S+)$/m.exec(original)?.[1] ?? 'missing';
+  check('keygen --publish without a token', {
+    exit_code: 0, requests: submitted(202), body: true, post_quantum: true, only_public_key_on_stdout: true,
+    file_mode: windows ? 'not applicable' : '600', stderr: `Private key: saved to ${path} (0600)\nPublic key:\n${deliveredText(publicKey)}`,
+    private_key: { sent: false, in_process: false, shown: false },
+  }, {
+    ...sent(result), body: isDeepStrictEqual(submitBody(), { to: owner, from: claimant, publicKey }), post_quantum: postQuantum.test(publicKey),
+    only_public_key_on_stdout: result.stdout === `${publicKey}\n`,
+    file_mode: windows ? 'not applicable' : (statSync(path).mode & 0o777).toString(8), stderr: result.stderr,
+    private_key: { sent: requests.some(({ raw }) => contains(raw, privateKey)), in_process: contains(processData(), privateKey),
+      shown: showsPart(result, privateKey) },
+  }, result);
+
+  // In a terminal, where the prompt would be visible.
+  result = await terminal(guestHome, [...args, '--message'], []);
+  const exists = 'already exists and was not changed; no key was created; use --out <file> to save a new key somewhere else';
+  check('keygen --publish --message with an existing file does not ask for the message', { exit_code: 6, requests: [], shown: [exists], unchanged: true },
+    { ...sent(result), shown: shownOn(result, [exists, messagePrompt]), unchanged: read(path, 'utf8') === original }, result);
+}
+
+async function deliverMessage() {
+  const home = makeHome('deliver-message');
+  const { publicKey, privateKey } = await postQuantumKey(home);
+  const args = ['key', 'publish', ...deliverTo, '--message', ...at(A)];
+  for (const [name, input, message] of [
+    ['line breaks, a tab, and invisible characters', '\ufeffa\r\nb\t\u202e\u2066c\u200f\r\n', 'a b c'],
+    ['140 emoji', '😀'.repeat(140), '😀'.repeat(140)],
+    ['empty', ''], ['only white space', ' \r\n\t\ufeff '],
+    ['1,024 bytes, mostly spaces', `${' '.repeat(1020)}text`, 'text'],
+  ]) {
+    const result = await run(home, args, { input });
+    const { message: received = 'absent', ...others } = submitBody();
+    check(`message from stdin: ${name}`, { exit_code: 0, requests: submitted(202), message: message ?? 'absent', others: true, stderr: '' }, {
+      ...sent(result), message: received, others: isDeepStrictEqual(others, { to: owner, from: claimant, publicKey }), stderr: result.stderr,
+    }, result);
+  }
+  for (const [name, input, problem, secret] of [
+    ['141 emoji', '😀'.repeat(141), 'the message can have at most 140 characters', '😀'],
+    ['1,025 bytes', `${' '.repeat(1021)}text`, 'the message is too long (more than 1,024 bytes)', 'text'],
+    ['not UTF-8', Buffer.from('confidential\xff', 'latin1'), 'the message is not valid UTF-8 text', 'confidential'],
+    ['a private key', `my key: ${privateKey}`, 'the message contains a private key', privateKey.slice(-40)],
+  ]) {
+    const result = await run(home, args, { input });
+    check(`refused message: ${name}`, { exit_code: 2, requests: [], stdout: '', stderr: `error: ${problem}; ${notSubmitted}\n`, text_shown: false },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr, text_shown: leaks(result, secret) }, result);
+  }
+
+  const typed = 'hello from CI';
+  let result = await terminal(home, args, [{ text: messagePrompt, send: `${typed}\r` }]);
+  check('typed message, which is visible', { exit_code: 0, requests: submitted(202), message: typed, shown: [`${messagePrompt} ${typed}`], ...terminalClean },
+    { ...sent(result), message: submitBody().message, shown: shownOn(result, [`${messagePrompt} ${typed}`]), ...terminalAfter(result) }, result);
+
+  const none = makeHome('deliver-canceled');
+  result = await terminal(none, ['keygen', '--publish', ...deliverTo, '--message', ...at(A)],
+    [{ text: messagePrompt, send: 'half' }, { text: messagePrompt, send: '\x03' }]);
+  const canceled = 'error: input canceled; no key was created';
+  check('Ctrl+C while typing the message', { exit_code: 2, requests: [], shown: [canceled], echo_after: true, settings_restored: true, file: false }, {
+    ...sent(result), shown: shownOn(result, [canceled]), echo_after: result.echo_after, settings_restored: result.settings_restored,
+    file: existsSync(identityOf(none)),
+  }, result);
+}
+
+async function deliverRefused() {
+  // With a token and a key in the default place, nothing may be published for the account of the user instead.
+  const home = await homeWith('deliver-refused', tokenA);
+  const { publicKey } = await postQuantumKey(home);
+  const none = makeHome('deliver-refused-keygen');
+  const marker = 'confidential-words';
+  const cwd = emptyFolder();
+  writeFileSync(join(cwd, marker), `${publicKey}\n`);
+  const publish = ['key', 'publish'];
+  const create = ['keygen', '--publish'];
+  for (const [name, command, args, problem] of [
+    ['--message=<text>', publish, [...deliverTo, `--message=${marker}`], '--message does not accept a value; the text is typed when asked, or read from stdin'],
+    ['--message <text>, which is also the name of a file with a public key', publish, [...deliverTo, '--message', marker],
+      'with --message, the only argument can be a public key (age1pq1...); the text of the message is typed when asked, or read from stdin'],
+    ['keygen --message <text>', create, [...deliverTo, '--message', marker], null],
+    ['--to without --from', publish, ['--to', `${marker}@example.com`], '--to requires --from <email>'],
+    ['--from without --to', publish, ['--from', `${marker}@example.com`], '--from requires --to <email>'],
+    ['--message without --to and --from', publish, ['--message'], '--message requires --to <email> and --from <email>'],
+    ['the same address twice', publish, ['--to', `${marker}@example.com`, '--from', `${marker}@EXAMPLE.com`],
+      '--to and --from must be two different addresses; without them, the public key is published for your own account'],
+    ['keygen --name with --to', create, [...deliverTo, '--name', marker], '--name cannot be used together with --to'],
+  ]) {
+    const keygenUsed = command === create;
+    const result = await run(keygenUsed ? none : home, [...command, ...at(A), ...args], { cwd });
+    const stderr = problem === null ? 'error: keygen does not accept positional arguments; the text for --message is typed when asked, or read from stdin\n'
+      : `error: ${problem}; ${keygenUsed ? 'no key was created' : notSubmitted}\n`;
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, text_shown: false, new_key: false }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr, text_shown: leaks(result, marker), new_key: existsSync(identityOf(none)),
+    }, result);
+  }
+}
+
+async function deliverFails() {
+  const home = makeHome('deliver-fails');
+  await postQuantumKey(home);
+  const text = 'confidential-words';
+  const server = (status, problem) => `server error (HTTP ${status}): ${problem}`;
+  const unknown = 'it is not known whether the public key was submitted';
+  const invalid = `invalid response from server to the public key; ${unknown}`;
+  const unsupported = 'this server does not support delivering public keys with --to and --from';
+  const json = { 'content-type': 'application/json' };
+  // again: the error shows the command that submits the key again.
+  for (const [name, reply, exit_code, problem, again, from = claimant, shownFrom = from] of [
+    ['202 with another field', [202, { status: 'accepted', account: true }], 3, invalid, true],
+    ['202 with a space', [202, '{"status": "accepted"}', json], 3, invalid, true],
+    ['200 instead of 202', [200, { status: 'accepted' }], 3, invalid, true],
+    ['400 with the message in the answer', [400, { error: `Invalid message: ${text}` }], 4,
+      `${server(400, 'the server did not accept the form of the request')}; ${notSubmitted}`, false],
+    ['404', noSuchEndpoint, 4, `${server(404, unsupported)}; ${notSubmitted}`, false],
+    ['405', [405, { error: 'Method not allowed.' }], 4, `${server(405, unsupported)}; ${notSubmitted}`, false],
+    ['429 with Retry-After', [429, { error: 'rate_limited' }, { 'retry-after': '45' }], 4,
+      `${server(429, 'too many requests')}; try again in 45 seconds; ${notSubmitted}`, true],
+    ['503', [503, { error: text }], 4, `${server(503, 'the server has a problem')}; ${unknown}`, true],
+    ['connection dropped, and an address with characters that a shell would interpret', 'drop', 3,
+      `network transport error: curl failed with exit code <n>; ${unknown}`, true, "me'`id`@example.com", '<your email>'],
+  ]) {
+    replies = { submit: reply };
+    const result = await run(home, ['key', 'publish', '--to', owner, '--from', from, '--message', ...at(A)], { input: text });
+    const ending = again ? `. This command submits it again:\n  secrex key publish --to ${owner} --from ${shownFrom} --message --host ${A}\n` : '\n';
+    check(name, {
+      exit_code, requests: submitted(reply === 'drop' ? undefined : reply[0]), message: text, stdout: '', stderr: `error: ${problem}${ending}`, text_shown: false,
+    }, {
+      ...sent(result), message: submitBody().message, stdout: result.stdout, stderr: result.stderr.replace(/exit code \d+/, 'exit code <n>'),
+      text_shown: leaks(result, text),
+    }, result);
+  }
+
+  const none = makeHome('deliver-again');
+  const out = join(emptyFolder(), 'new-key.txt');
+  replies = { submit: [503, { error: 'mock failure' }] };
+  let result = await run(none, ['keygen', '--publish', ...deliverTo, '--message', '--out', out, ...at(A)], { input: text });
+  const original = existsSync(out) ? choosePrivate(read(out, 'utf8')) : '';
+  const publicKey = /^# public key: (\S+)$/m.exec(original)?.[1] ?? 'missing';
+  const command = `secrex key publish --to ${owner} --from ${claimant} --message --host ${A} ${publicKey}`;
+  check('keygen --publish --out: the private key is kept, and the error has the command for later', {
+    exit_code: 4, requests: submitted(503), submitted_key: true, only_public_key_on_stdout: true, private_key: true,
+    stderr: `Private key: saved to ${out} (0600)\nPublic key:\nerror: ${server(503, 'the server has a problem')}; ${unknown}. The key pair was created, and `
+      + `the private key is saved in ${out}. This command submits the public key without creating a new pair:\n  ${command}\n`,
+  }, {
+    ...sent(result), submitted_key: submitBody().publicKey === publicKey, only_public_key_on_stdout: result.stdout === `${publicKey}\n`,
+    private_key: /^AGE-SECRET-KEY-PQ-1[02-9AC-HJ-NP-Z]{58}$/m.test(original), stderr: result.stderr,
+  }, result);
+
+  replies = {};
+  const shownCommand = result.stderr.trimEnd().split('\n').at(-1).trim().split(' ');
+  result = await run(none, shownCommand.slice(1), { input: 'second try' });
+  check('the command from the error submits the same key and creates none', {
+    exit_code: 0, requests: submitted(202), body: true, stdout: deliveredText(publicKey), stderr: '', unchanged: true, default_file: false,
+  }, {
+    ...sent(result), body: isDeepStrictEqual(submitBody(), { to: owner, from: claimant, publicKey, message: 'second try' }), stdout: result.stdout,
+    stderr: result.stderr, unchanged: read(out, 'utf8') === original, default_file: existsSync(identityOf(none)),
+  }, result);
+}
+
+async function lookupRefused() {
+  const home = await homeWith('lookup-refused', tokenA);
+  const rejected = await homeWith('lookup-rejected', unknownToken);
+  // A guest would get this key, so a second lookup without the token would succeed.
+  directory = { [recipient]: [(await postQuantumKey(home)).publicKey] };
+  const invalid = (token, fix) => `server error (HTTP 401): ${token} is invalid or has been revoked, so ${nothingCreated}; ${fix}`;
+  const failed = (status, problem) => `could not get the public key of ${recipient}: server error (HTTP ${status}): ${problem}; ${nothingCreated}`;
+  const lookup = (auth, status) => ['lookup', A, auth, status];
+  for (const [name, from, env, reply, expected, message] of [
+    ['401, saved token', rejected, {}, undefined, [lookup('unknown token', 401)], invalid('the saved API token',
+      `save a valid token with 'secrex token set --host ${A}', or send as a guest after 'secrex token delete --host ${A}'`)],
+    ['401, SECREX_TOKEN before a valid saved token', home, envToken(revokedToken, A), undefined, [lookup('revoked token', 401)],
+      invalid('the API token in SECREX_TOKEN', 'set SECREX_TOKEN to a valid token, or unset it to use the saved token or, without one, to send as a guest')],
+    ['401, OIDC', home, oidcEnv(), [401, { error: 'invalid_token' }], signedIn(A, lookup('short token', 401)),
+      invalid('the short-lived token for this job', 'run the job again')],
+    ['403 token_scope', home, {}, [403, { error: 'token_scope' }], [lookup('token A', 403)], failed(403, 'this server does not accept this token for '
+      + 'getting public keys; it may be an older version that must be updated first')],
+    ['403 from a proxy', home, {}, [403, '<html>Forbidden</html>'], [lookup('token A', 403)],
+      failed(403, 'the server, or a proxy in front of it, refused the request')],
+    ['429', home, {}, [429, { error: 'rate_limited' }], [lookup('token A', 429)], failed(429, 'too many requests for public keys; try again later')],
+    ['503', home, {}, [503, { error: 'mock failure' }], [lookup('token A', 503)], failed(503, 'the server has a problem; try again later')],
+  ]) {
+    replies = reply ? { lookup: reply } : {};
+    const result = await run(from, ['send', ...at(A), '--message-file', 'message', '--to', recipient], { env });
+    check(name, { exit_code: 4, requests: expected, stdout: '', stderr: `error: ${message}\n`, tokens_shown: false, temporary_files: [] }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr,
+      tokens_shown: containsAny(result.stdout + result.stderr, [tokenA, unknownToken, revokedToken, shortToken]), temporary_files: readdirSync(from.tmp),
+    }, result);
   }
 }
 
@@ -3933,7 +4161,7 @@ async function accountEmail() {
   const keys = [await postQuantumKey(home), await postQuantumKey(home, join(keyDir, 'account-email-other'))].map(({ publicKey }) => publicKey);
   const [typed, address] = ['Sam@Example.com', 'sam@example.com'];
   const sendIt = (from, ...args) => run(from, ['send', ...at(A), '--message-file', 'message', ...args]);
-  const lookedUp = (...others) => [['lookup', A, 'none', 200], ...others];
+  const lookedUp = (...others) => [['lookup', A, 'token A', 200], ...others];
   const accountLines = shareLines.with(2, 'Public keys: provided by the server (age1pq1)');
   const queued = 'Inbox:    Queued if recipient has an active account with a published key.';
 
@@ -3968,7 +4196,7 @@ async function accountEmail() {
 
   result = await sendIt(guestHome, '--to', typed);
   check('guest, text output', {
-    exit_code: 0, requests: lookedUp(['create', A, 'none', 201]), address_in_create: false, stderr: '',
+    exit_code: 0, requests: [['lookup', A, 'none', 200], ['create', A, 'none', 201]], address_in_create: false, stderr: '',
     stdout: [...accountLines, 'Inbox:    Not queued (anonymous send). Share this ID with the recipient.', ''],
   }, { ...sent(result), address_in_create: 'recipientEmail' in createBody(), stderr: result.stderr, stdout: lines(result.stdout) }, result);
 
@@ -4582,6 +4810,11 @@ const groups = [
   [3, 'D1 keygen --publish', keygenPublish],
   [3, 'D2 public keys of an account', manageKeys],
   [3, 'D3 send --to', sentToAccount],
+  [3, 'D4 deliver a public key without an account', deliverKey],
+  [3, 'D5 message with a delivered public key', deliverMessage],
+  [1, 'D6 delivery is refused before any request', deliverRefused],
+  [1, 'D7 delivery fails', deliverFails],
+  [3, 'D8 send --to when the server refuses the lookup', lookupRefused],
   [2, 'I1 init', initDone],
   [2, 'I2 init is refused before any request', initRefused],
   [1, 'I3 init fails', initFails],
