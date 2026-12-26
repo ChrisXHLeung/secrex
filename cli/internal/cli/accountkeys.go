@@ -133,7 +133,11 @@ func (a *App) runKey(ctx context.Context, args []string, env secretEnv) error {
 			return a.keyDeliver(ctx, d, positional)
 		}
 		if len(positional) > 1 {
-			return &Error{Code: ExitUsage, Message: "key publish accepts only one public key or file" + notPublished}
+			consequence := notPublished
+			if d != nil {
+				consequence = notSubmitted
+			}
+			return &Error{Code: ExitUsage, Message: "key publish accepts only one public key or file" + consequence}
 		}
 		keyName, err := parseKeyName(fs, *name, notPublished)
 		if err != nil {
@@ -160,9 +164,9 @@ func (a *App) keyPublish(ctx context.Context, origin string, env secretEnv, args
 	var publicKey string
 	var err error
 	if len(args) == 0 {
-		publicKey, err = a.defaultPublicKey("'secrex keygen --publish' creates and publishes a key, and 'secrex key publish <public key or file>' publishes another one")
+		publicKey, err = a.defaultPublicKey(notPublished, "'secrex keygen --publish' creates and publishes a key, and 'secrex key publish <public key or file>' publishes another one")
 	} else {
-		publicKey, err = readPublicKey(args[0])
+		publicKey, err = readPublicKey(args[0], notPublished)
 	}
 	if err != nil {
 		return err
@@ -180,29 +184,29 @@ func (a *App) keyPublish(ctx context.Context, origin string, env secretEnv, args
 }
 
 // readPublicKey returns the public key that arg is, or that the file arg contains. No error repeats arg, which may be
-// a private key given by mistake.
-func readPublicKey(arg string) (string, error) {
+// a private key given by mistake. consequence says in every error what did not happen.
+func readPublicKey(arg, consequence string) (string, error) {
 	const source = "key publish"
 	text := []byte(arg)
 	switch {
 	case recipient.ContainsPrivateKey(text):
-		return "", &Error{Code: ExitUsage, Message: source + ": " + recipient.ErrPrivateKey.Error() + notPublished, Err: recipient.ErrPrivateKey}
+		return "", &Error{Code: ExitUsage, Message: source + ": " + recipient.ErrPrivateKey.Error() + consequence, Err: recipient.ErrPrivateKey}
 	case arg == "" || arg == "-":
-		return "", &Error{Code: ExitUsage, Message: source + " requires a public key (age1pq1...) or the path of a file with one" + notPublished}
+		return "", &Error{Code: ExitUsage, Message: source + " requires a public key (age1pq1...) or the path of a file with one" + consequence}
 	case !recipient.LooksLikeKey(arg):
 		var err error
 		text, err = filesafe.ReadLimitedInput(arg, nil, maxPublicKeyFileBytes)
 		if errors.Is(err, filesafe.ErrInputTooLarge) {
-			return "", &Error{Code: ExitUsage, Message: source + ": the file is too large" + notPublished, Err: err}
+			return "", &Error{Code: ExitUsage, Message: source + ": the file is too large" + consequence, Err: err}
 		}
 		if err != nil {
-			return "", &Error{Code: ExitFile, Message: source + ": the argument is not a public key (age1pq1...), and no file with this name can be read" + notPublished}
+			return "", &Error{Code: ExitFile, Message: source + ": the argument is not a public key (age1pq1...), and no file with this name can be read" + consequence}
 		}
 		defer crypto.Wipe(text)
 	}
 	publicKey, err := recipient.SinglePostQuantum(text)
 	if err != nil {
-		message := source + ": " + err.Error() + notPublished
+		message := source + ": " + err.Error() + consequence
 		if errors.Is(err, recipient.ErrPrivateKey) {
 			message += "; without an argument, the command uses the public key that belongs to " + identityFileName
 		}
@@ -211,31 +215,31 @@ func readPublicKey(arg string) (string, error) {
 	return publicKey, nil
 }
 
-// defaultPublicKey computes the public key from the private key that keygen saved in the default place. hint ends the
-// message if there is none.
-func (a *App) defaultPublicKey(hint string) (string, error) {
+// defaultPublicKey computes the public key from the private key that keygen saved in the default place. consequence
+// says in every error what did not happen, and hint ends the message if there is no such file.
+func (a *App) defaultPublicKey(consequence, hint string) (string, error) {
 	path, err := defaultIdentityPath()
 	if err != nil {
-		return "", &Error{Code: ExitFile, Message: err.Error() + notPublished, Err: err}
+		return "", &Error{Code: ExitFile, Message: err.Error() + consequence, Err: err}
 	}
 	data, err := filesafe.ReadLimitedInput(path, nil, maxIdentityFileBytes)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return "", &Error{Code: ExitFile, Message: path + " does not exist" + notPublished + "; " + hint, Err: err}
+		return "", &Error{Code: ExitFile, Message: path + " does not exist" + consequence + "; " + hint, Err: err}
 	case errors.Is(err, filesafe.ErrInputTooLarge):
-		return "", &Error{Code: ExitUsage, Message: path + " is too large for a private key" + notPublished, Err: err}
+		return "", &Error{Code: ExitUsage, Message: path + " is too large for a private key" + consequence, Err: err}
 	case err != nil:
-		return "", &Error{Code: ExitFile, Message: path + " cannot be read" + notPublished, Err: err}
+		return "", &Error{Code: ExitFile, Message: path + " cannot be read" + consequence, Err: err}
 	}
 	defer crypto.Wipe(data)
 	keys, err := recipient.ParsePrivateKeys(data, func() []byte { return nil }, a.passphraseFor(path))
 	if err != nil {
-		return "", &Error{Code: ExitUsage, Message: fmt.Sprintf("%s cannot be used: %v%s", path, err, notPublished), Err: err}
+		return "", &Error{Code: ExitUsage, Message: fmt.Sprintf("%s cannot be used: %v%s", path, err, consequence), Err: err}
 	}
 	defer keys.Wipe()
 	publicKey, err := keys.PostQuantumPublicKey()
 	if err != nil {
-		return "", &Error{Code: ExitUsage, Message: fmt.Sprintf("%s cannot be used: %v%s; give the public key as an argument", path, err, notPublished), Err: err}
+		return "", &Error{Code: ExitUsage, Message: fmt.Sprintf("%s cannot be used: %v%s; give the public key as an argument", path, err, consequence), Err: err}
 	}
 	return publicKey, nil
 }

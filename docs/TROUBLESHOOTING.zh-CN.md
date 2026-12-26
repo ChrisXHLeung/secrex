@@ -87,7 +87,8 @@
 | 看到的提示或现象 | 含义和处理方法 |
 | --- | --- |
 | `no public key is published for` | 服务器为这个邮箱返回的公钥列表是空的。什么都没有发出，退出码是 `4`。`secrex.scaletag.top` 不会这样回答，见下一条。 |
-| `secrex send --to` 发送成功，但收件人打不开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥，你的账户也没有为它确认过公钥。也可能是你的账户为这个邮箱确认过公钥，而收件人用的是另一个私钥。`secrex send` 不会显示这一点，那封密信没有人能打开。收件人先用 `secrex init`、`secrex keygen --publish` 或 `secrex key publish` 发布公钥，然后发件人重新发送内容。 |
+| `secrex send --to` 发送成功，但没有人能打开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥，也没有用到你的账户为它确认过的公钥。`secrex send` 不会显示这一点。收件人先用 `secrex init`、`secrex keygen --publish` 或 `secrex key publish` 发布公钥，或者[向你的账户投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)并由你确认，然后你重新发送内容。只有用你账户的 token 发送时，才会用到确认过的公钥。 |
+| `secrex send --to` 发送成功，但收件人的私钥不匹配 | 一种可能的原因：你的账户为这个邮箱确认过公钥，而收件人用的是另一个私钥。`secrex send` 不会显示这一点。密信过期之前，与确认过的公钥对应的私钥仍然能打开它：`secrex receive <ID> --identity <path>`。如果收件人已经没有这个私钥，就用同一个邮箱重新[投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)，由你确认，然后你重新发送内容。收件人只把公钥发布到自己的账户没有用，因为你的账户只会取得确认过的那一个。 |
 | `--expires can be at most 1d with --to` | 改用 `15m`、`1h` 或 `1d`，或不写 `--expires`。 |
 | `Choose one recipient mode` | 密信没有发出。`--to`、`--to-code`，以及 `--to-key` 或 `--to-github`，只能选一种。最后这两个可以一起用。 |
 | `This server may be an older version that does not support --to with an API token or OIDC` | 密信没有发出。需要服务器的管理员更新。 |

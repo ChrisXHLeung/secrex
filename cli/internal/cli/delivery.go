@@ -224,9 +224,9 @@ func (a *App) keyDeliver(ctx context.Context, d *delivery, args []string) error 
 	var publicKey, argument string
 	var err error
 	if len(args) == 0 {
-		publicKey, err = a.defaultPublicKey("'secrex keygen --publish' with " + toFlag + " and " + fromFlag + " creates and submits a key, and a public key or file as an argument submits another one")
+		publicKey, err = a.defaultPublicKey(notSubmitted, "'secrex keygen --publish' with "+toFlag+" and "+fromFlag+" creates and submits a key, and a public key or file as an argument submits another one")
 	} else {
-		publicKey, err = readPublicKey(args[0])
+		publicKey, err = readPublicKey(args[0], notSubmitted)
 		argument = publicKey
 	}
 	if err != nil {
