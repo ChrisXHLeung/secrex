@@ -45,6 +45,10 @@ type CreateRequest struct {
 	RecipientEnvelope string `json:"recipientEnvelope,omitempty"`
 	// WaitCode is the code of the recipient who waits for this secret. It is only valid with a RecipientEnvelope.
 	WaitCode string `json:"waitCode,omitempty"`
+	// RecipientEmail is the address given with 'send --to', in the form of NormalizeEmail, so that the server can list
+	// the secret in the inbox of that account. It is only sent together with a token. The answer of the server must
+	// not depend on whether there is such an account.
+	RecipientEmail string `json:"recipientEmail,omitempty"`
 }
 
 // CreateResponse is the JSON response body for HTTP 201 from POST /api/secrex/.
@@ -75,6 +79,8 @@ type ClaimResponse struct {
 	AttachmentNonce string `json:"attachmentNonce"`
 	ExpiresAt       int64  `json:"expiresAt"`
 	RemainingMs     int64  `json:"remainingMs"`
+	// From is the authenticated sender. Only the closed-source server sends it, and not for every secret.
+	From string `json:"from,omitempty"`
 }
 
 // EndRequest is the JSON request body for POST /api/secrex/<id>/end.

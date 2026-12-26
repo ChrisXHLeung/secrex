@@ -87,15 +87,35 @@
 | 看到的提示或现象 | 含义和处理方法 |
 | --- | --- |
 | `no public key is published for` | 服务器为这个邮箱返回的公钥列表是空的。什么都没有发出，退出码是 `4`。`secrex.scaletag.top` 不会这样回答，见下一条。 |
-| `secrex send --to` 发送成功，但收件人打不开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥。`secrex send` 不会显示这一点，那封密信没有人能打开。收件人先用 `secrex keygen --publish` 或 `secrex key publish` 发布公钥，然后发件人重新发送内容。 |
+| `secrex send --to` 发送成功，但收件人打不开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥。`secrex send` 不会显示这一点，那封密信没有人能打开。收件人先用 `secrex init`、`secrex keygen --publish` 或 `secrex key publish` 发布公钥，然后发件人重新发送内容。 |
 | `--expires can be at most 1d with --to` | 改用 `15m`、`1h` 或 `1d`，或不写 `--expires`。 |
-| `requires an API token, but none is saved` | 运行 `secrex token set`，或设置 `SECREX_TOKEN`。 |
+| `Choose one recipient mode` | 密信没有发出。`--to`、`--to-code`，以及 `--to-key` 或 `--to-github`，只能选一种。最后这两个可以一起用。 |
+| `This server may be an older version that does not support --to with an API token or OIDC` | 密信没有发出。需要服务器的管理员更新。 |
+| `requires an API token, but none is saved` | 运行 `secrex init` 或 `secrex token set`，或设置 `SECREX_TOKEN`。 |
 | `this server does not support public keys of accounts` | 你连接的是开源 Server，或版本较旧。可以用 `--to-key` 或 `--to-code`。 |
 | `The key pair was created, and the private key is saved in` | 公钥没有发布。运行 `secrex key publish` 可以发布。 |
 | `may have been published` 或 `may have been deleted` | 没有收到服务器的回答。`secrex key list` 会显示已发布的公钥。 |
 | `this public key is already published for your account` | `secrex key list` 里可以看到它。 |
 | `your account already has 5 public keys` | 用 `secrex key delete` 和 `secrex key list` 里的 ID 可以删除一个。 |
 | `your account has no public key with this ID` | 从 `secrex key list` 里复制 ID。 |
+
+## 设置电脑和收件箱
+
+只有闭源 Server（`secrex.scaletag.top`）才有这些功能。详细说明见[设置一台电脑](CLI_GUIDE.zh-CN.md#设置一台电脑)和[收件箱](CLI_GUIDE.zh-CN.md#收件箱)。
+
+| 看到的提示或现象 | 含义和处理方法 |
+| --- | --- |
+| `Setup code expired, already used, or invalid` | 没有保存任何内容。请在网站上生成新的接入码。 |
+| `invalid setup code format` | 没有发出请求。请复制完整的接入码，它以 `sxu_` 开头，共 47 个字符。 |
+| `SECREX_SETUP_TOKEN is empty` | 没有发出请求。把变量设为接入码，或取消设置，然后在提示时输入。 |
+| `this server does not support 'secrex init'` 或 `this server does not support 'secrex inbox'` | 你连接的是开源 Server，或版本较旧。 |
+| `It is not known whether the server accepted the setup code` | 没有收到服务器的回答，或服务器出错。token 没有保存。如果接入码不能再用，请在网站上生成新的。 |
+| `the API token could not be saved` | 接入码已经用掉。提示里写了文件为什么写不进去。请在网站上生成新的接入码，再运行 `secrex init`。 |
+| `NOT published: account limit 5/5` | token 和私钥已经保存。在网站的公钥页面删除一个公钥，再运行 `secrex key publish`。 |
+| `identity.txt cannot be used and was not changed` | 没有发出请求。这个文件里的后量子私钥（以 `AGE-SECRET-KEY-PQ-1` 开头）不是正好一个。把文件移到别处，就会生成新的私钥；也可以用 `--send-only`。 |
+| `your account already has as many active API tokens as it can have` | 没有保存任何内容。在网站的 **API token** 页面吊销一个。 |
+| `requires an API token (sxt_); OIDC tokens (sxs_) cannot read inbox` | 没有发出请求。去掉 `--oidc-rule`，取消设置 `SECREX_OIDC_RULE`，并使用 API token。 |
+| `No waiting items from authenticated senders` | 目前没有未读密信是由有账户或规则的发件人用 `--to` 发给你的。如果你有 ID，可以用 `secrex receive` 打开密信。 |
 
 ## 预设 key 和 GitHub Actions
 
@@ -118,11 +138,12 @@
 
 ## 用邮件发送
 
-只有闭源 Server（`secrex.scaletag.top`）能发邮件。第一种情况下，什么都没有发出。其他情况下，密信都已经创建；除第二种外，屏幕上会显示密信的信息。
+只有闭源 Server（`secrex.scaletag.top`）能发邮件。前两种情况下，什么都没有发出。其他情况下，密信都已经创建；除第三种外，屏幕上会显示密信的信息。
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
-| `--email-to requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。在 CI 里，请检查 `SECREX_TOKEN` 有没有设置，是不是空的；如果不是发往 `secrex.scaletag.top`，还要设置 `SECREX_TOKEN_HOST`。 |
+| `--email requires --to <email>` | 密信没有发出。`--email` 使用 `--to` 的邮箱。用其他方式发送时，用 `--email-to` 写明邮箱。 |
+| `--email-to requires an API token` 或 `--email requires an API token` | 密信没有发出。请先用 `secrex token set` 保存 token。在 CI 里，请检查 `SECREX_TOKEN` 有没有设置，是不是空的；如果不是发往 `secrex.scaletag.top`，还要设置 `SECREX_TOKEN_HOST`。 |
 | `the JSON output could not be written` | 密信已经创建，但输出里的值都丢失了，除非已经存进文件。请腾出磁盘空间，或把输出存到别处。提示里写了邮件有没有发出。如果密码是随机生成的，它也丢失了，没有人能打开那封密信，请重新发送。如果用的是预设 key，收件人仍然能打开。 |
 | `this server does not support sending email` | 你用的是开源 Server，它不能发邮件。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |

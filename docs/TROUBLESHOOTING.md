@@ -87,15 +87,35 @@ Only the closed-source server (`secrex.scaletag.top`) has these. Details are und
 | What you see | What it means and what to do |
 | --- | --- |
 | `no public key is published for` | The server returned an empty list of public keys for this email address. Nothing was sent, and the exit code is `4`. `secrex.scaletag.top` does not answer this way; see the next entry. |
-| `secrex send --to` succeeds, but the recipient cannot open the secret | One possible cause: when the secret was sent, there was no account with this email address, or it had published no key. `secrex send` does not show this, and nobody can open that secret. The recipient first publishes a key with `secrex keygen --publish` or `secrex key publish`, and then the sender sends the content again. |
+| `secrex send --to` succeeds, but the recipient cannot open the secret | One possible cause: when the secret was sent, there was no account with this email address, or it had published no key. `secrex send` does not show this, and nobody can open that secret. The recipient first publishes a key with `secrex init`, `secrex keygen --publish`, or `secrex key publish`, and then the sender sends the content again. |
 | `--expires can be at most 1d with --to` | Use `15m`, `1h`, or `1d`, or leave out `--expires`. |
-| `requires an API token, but none is saved` | Run `secrex token set`, or set `SECREX_TOKEN`. |
+| `Choose one recipient mode` | Nothing was sent. Use only one of `--to`, `--to-code`, and `--to-key` or `--to-github`. The last two can be used together. |
+| `This server may be an older version that does not support --to with an API token or OIDC` | Nothing was sent. The operator of the server must update it. |
+| `requires an API token, but none is saved` | Run `secrex init` or `secrex token set`, or set `SECREX_TOKEN`. |
 | `this server does not support public keys of accounts` | You are using an open-source server or an older version. Use `--to-key` or `--to-code`. |
 | `The key pair was created, and the private key is saved in` | The public key was not published. `secrex key publish` publishes it. |
 | `may have been published` or `may have been deleted` | The answer of the server did not arrive. `secrex key list` shows the published keys. |
 | `this public key is already published for your account` | `secrex key list` shows it. |
 | `your account already has 5 public keys` | `secrex key delete` with an ID from `secrex key list` deletes one. |
 | `your account has no public key with this ID` | Copy the ID from `secrex key list`. |
+
+## Setting up a computer, and the inbox
+
+Only the closed-source server (`secrex.scaletag.top`) has these. Details are under [Set up a computer](CLI_GUIDE.md#set-up-a-computer) and [Inbox](CLI_GUIDE.md#inbox).
+
+| What you see | What it means and what to do |
+| --- | --- |
+| `Setup code expired, already used, or invalid` | Nothing was saved. Create a new setup code on the website. |
+| `invalid setup code format` | Nothing was sent. Copy the whole code; it starts with `sxu_` and has 47 characters. |
+| `SECREX_SETUP_TOKEN is empty` | Nothing was sent. Set the variable to a setup code, or unset it to type the code. |
+| `this server does not support 'secrex init'` or `this server does not support 'secrex inbox'` | You are using an open-source server or an older version. |
+| `It is not known whether the server accepted the setup code` | The answer of the server did not arrive, or the server had a problem. No token was saved. If the code no longer works, create a new one on the website. |
+| `the API token could not be saved` | The setup code is used up. The message says why the file could not be written. Create a new setup code on the website and run `secrex init` again. |
+| `NOT published: account limit 5/5` | The token and the private key are saved. Delete a public key on the public keys page of the website, then run `secrex key publish`. |
+| `identity.txt cannot be used and was not changed` | Nothing was sent. The file does not have exactly one post-quantum private key, which starts with `AGE-SECRET-KEY-PQ-1`. Move the file somewhere else to have a new key created, or use `--send-only`. |
+| `your account already has as many active API tokens as it can have` | Nothing was saved. Revoke a token on the **API tokens** page of the website. |
+| `requires an API token (sxt_); OIDC tokens (sxs_) cannot read inbox` | Nothing was sent. Leave out `--oidc-rule`, unset `SECREX_OIDC_RULE`, and use an API token. |
+| `No waiting items from authenticated senders` | No sender with an account or a rule has sent you a secret with `--to` that is still unread. If you have an ID, `secrex receive` opens the secret. |
 
 ## Preset keys and GitHub Actions
 
@@ -118,11 +138,12 @@ Only the closed-source server (`secrex.scaletag.top`) has these. In all of these
 
 ## Sending by email
 
-Only the closed-source server (`secrex.scaletag.top`) can send email. In the first case, nothing was sent. In the others, the secret was created, and except in the second, its details are shown.
+Only the closed-source server (`secrex.scaletag.top`) can send email. In the first two cases, nothing was sent. In the others, the secret was created, and except in the third, its details are shown.
 
 | What you see | What to do |
 | --- | --- |
-| `--email-to requires an API token` | Nothing was sent. Save a token with `secrex token set` first. In CI, check that `SECREX_TOKEN` is set and not empty, and for a host other than `secrex.scaletag.top` also `SECREX_TOKEN_HOST`. |
+| `--email requires --to <email>` | Nothing was sent. `--email` uses the address of `--to`. For other ways to send, use `--email-to` with the address. |
+| `--email-to requires an API token` or `--email requires an API token` | Nothing was sent. Save a token with `secrex token set` first. In CI, check that `SECREX_TOKEN` is set and not empty, and for a host other than `secrex.scaletag.top` also `SECREX_TOKEN_HOST`. |
 | `the JSON output could not be written` | The secret was created, but the values in the output are lost unless you saved them in files. Free some disk space or choose another place for the output. The message says whether the email was sent. If the password was random, it is lost too and nobody can open that secret, so send it again. With a preset key, the recipient can open it. |
 | `this server does not support sending email` | You are using an open-source server, which cannot send email. Give the link and password to the recipient yourself, in two different ways. |
 | `the email was not sent` | Give the link and password to the recipient yourself, in two different ways. |

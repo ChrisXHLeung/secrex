@@ -30,6 +30,23 @@ const (
 	autoSessionName   = "secrex-session.json"
 )
 
+const (
+	// deletedFromServer is shown only after the server has confirmed it.
+	deletedFromServer = "Deleted from server."
+	// ciphertextNotDeleted ends the message about a secret that no private key opened. It is true only if the secret was not
+	// claimed, because claiming starts the reading session, at whose end the server deletes the secret.
+	ciphertextNotDeleted = "Ciphertext was NOT deleted."
+
+	maxSenderChars = 300
+)
+
+// printSender shows who sent a decrypted secret, if the server says so.
+func (a *App) printSender(from string) {
+	if from = cleanText(from); from != "" {
+		fmt.Fprintf(a.stderr(), "From: %s\n", shorten(from, maxSenderChars))
+	}
+}
+
 // receiveTargets holds the destinations given to receive. Text, title, and files without one are
 // saved automatically.
 type receiveTargets struct {

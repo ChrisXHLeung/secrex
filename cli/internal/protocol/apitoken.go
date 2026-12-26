@@ -5,6 +5,7 @@ import "strings"
 const (
 	apiTokenPrefix   = "sxt_"
 	shortTokenPrefix = "sxs_"
+	setupCodePrefix  = "sxu_"
 	tokenBodyChars   = 43
 
 	oidcRulePrefix   = "sxg_"
@@ -35,6 +36,17 @@ func IsValidAPIToken(token string) bool {
 // tokens issued for GitHub Actions.
 func IsValidShortToken(token string) bool {
 	return isToken(token, shortTokenPrefix)
+}
+
+// HasShortTokenPrefix reports whether token claims to be a short-lived token, even if it is not complete.
+func HasShortTokenPrefix(token string) bool {
+	return strings.HasPrefix(token, shortTokenPrefix)
+}
+
+// IsValidSetupCode reports whether code matches ^sxu_[A-Za-z0-9_-]{43}$, the form of the one-time codes that
+// 'secrex init' exchanges for an API token.
+func IsValidSetupCode(code []byte) bool {
+	return isToken(string(code), setupCodePrefix)
 }
 
 // IsValidOIDCRule reports whether rule has the form of a GitHub Actions rule ID, sxg_ and hexadecimal digits.

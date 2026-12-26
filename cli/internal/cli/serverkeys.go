@@ -25,7 +25,7 @@ type serverKeys struct {
 	emails []string
 
 	code  string // in the form of protocol.ParseWaitCode
-	email string
+	email string // in the form of protocol.NormalizeEmail
 }
 
 func (s *serverKeys) given() bool {
@@ -45,14 +45,12 @@ func (s *serverKeys) check(fs *flag.FlagSet, others recipientKeys, keys keySourc
 	if len(s.codes) == 0 {
 		name = toFlag
 	}
+	// --to-key and --to-github can be used together, because both only add public keys.
+	if len(s.codes) > 0 && len(s.emails) > 0 || others.given() {
+		return &Error{Code: ExitUsage, Message: "Choose one recipient mode: --to, --to-key, --to-github, or --to-code."}
+	}
 	other := ""
 	switch {
-	case len(s.codes) > 0 && len(s.emails) > 0:
-		other = toFlag
-	case len(others.keys) > 0:
-		other = toKeyFlag
-	case len(others.github) > 0:
-		other = toGitHubFlag
 	case keys.fileGiven:
 		other = keyFlag
 	case keys.env.set:
@@ -78,7 +76,8 @@ func (s *serverKeys) check(fs *flag.FlagSet, others recipientKeys, keys keySourc
 	if err := protocol.ValidateEmail(s.emails[0]); err != nil {
 		return &Error{Code: ExitUsage, Message: toFlag + " requires one plain email address, such as name@example.com" + nothingCreated, Err: err}
 	}
-	s.email = s.emails[0]
+	// The same form goes into every request, also for the inbox and the email.
+	s.email = protocol.NormalizeEmail(s.emails[0])
 	return nil
 }
 
@@ -133,14 +132,23 @@ func unavailableCodeError(err error) error {
 	}
 }
 
-// explainRefused describes why the server did not create a secret for its own public keys.
-func (s *serverKeys) explainRefused(err error, attachment bool) error {
+// explainRefused describes why the server did not create a secret for its own public keys. inbox says whether the request
+// had the address of the recipient.
+func (s *serverKeys) explainRefused(err error, attachment, inbox bool) error {
 	var transportErr *transport.Error
+	var serverErr *client.ServerError
 	switch {
 	case s.code != "" && client.IsCodeUnavailable(err):
 		return unavailableCodeError(err)
 	case s.code != "" && errors.As(err, &transportErr) && !transportErr.NotSent:
 		return &Error{Code: ExitNetwork, Message: err.Error() + "; it is not known whether the secret was created. If it was, the waiting recipient gets it", Err: err}
+	case inbox && errors.As(err, &serverErr) && serverErr.StatusCode == 400:
+		return &Error{
+			Code: ExitServer,
+			Message: err.Error() + " This server may be an older version that does not support " + toFlag +
+				" with an API token or OIDC. If so, it must be updated first. No secret was created.",
+			Err: err,
+		}
 	case attachment:
 		return explainRefusedAttachment(err)
 	}

@@ -194,10 +194,12 @@ With `--to-code`, the public key comes from the recipient's `secrex receive --wa
 `secrex.scaletag.top` runs a different server, whose code is not in this repository. It handles encrypted content in the same way, and all commands above work with it without `--host`. The same CLI also supports its extra features, which the open-source server does not have:
 
 - **Accounts and API tokens.** `secrex token set` saves a token on your computer. Only the sender needs an account, never the recipient.
+- **`secrex init`** sets up a computer with a one-time setup code from the website: it saves an API token, creates a key pair, and publishes the public key. [Details](docs/CLI_GUIDE.md#set-up-a-computer)
+- **Inbox.** `secrex inbox` lists the unread secrets that senders with an account sent to yours with `--to`. `secrex receive <ID>` opens one. [Details](docs/CLI_GUIDE.md#inbox)
 - **Sent secrets page**, which shows whether each secret was read.
 - **Email.** `--email-to sam@example.com` emails the ID and instructions to the recipient. The email does not contain the password; you give it to the recipient separately. An account can send at most 10 emails in any 24 hours, and the **Sent secrets** page shows how many are left. Sending without email does not count.
 - **Preset keys**, to use one agreed key for many secrets.
-- **Published public keys.** `secrex keygen --publish` creates a key pair and publishes the public key for your account. `secrex key publish`, `secrex key list`, and `secrex key delete` manage the published keys. `secrex send --to sam@example.com` encrypts for the keys of the account with this email address, and the sender needs no account. [Details](docs/CLI_GUIDE.md#public-keys-of-an-account)
+- **Published public keys.** `secrex keygen --publish` creates a key pair and publishes the public key for your account. `secrex key publish`, `secrex key list`, and `secrex key delete` manage the published keys. `secrex send --to sam@example.com` encrypts for the keys of the account with this email address, and the sender needs no account. With an API token, `--email` also emails the ID to this address. [Details](docs/CLI_GUIDE.md#public-keys-of-an-account)
 - **GitHub Actions OIDC**, to send from a job [without a stored token](docs/CI.md#github-actions-without-a-stored-token).
 - **Website in 9 languages**, with optional two-factor authentication for signing in.
 

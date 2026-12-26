@@ -29,6 +29,7 @@ const nothingCreated = "; no secret was created"
 // them on to a child process.
 type secretEnv struct {
 	token        string
+	setupCode    envValue
 	key          envValue
 	identity     envValue
 	oidcToken    string
@@ -45,6 +46,7 @@ type envValue struct {
 func takeSecretEnv() secretEnv {
 	var env secretEnv
 	env.token = takeEnv(tokenEnv).value
+	env.setupCode = takeEnv(setupCodeEnv)
 	env.key = takeEnv(keyEnv)
 	env.identity = takeEnv(identityEnv)
 	env.oidcToken = takeEnv(oidcRequestTokenEnv).value

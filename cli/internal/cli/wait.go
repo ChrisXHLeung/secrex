@@ -178,6 +178,7 @@ func (a *App) receiveWait(ctx context.Context, origin string, minutes int, targe
 		return a.abandonWait(wait, res, claimed, err)
 	}
 	defer res.Bundle.Wipe()
+	a.printSender(res.From)
 
 	saved, saveErr := a.saveReceived(ctx, res, targets)
 	// Nothing can open the content on the server from now on, whether everything was saved or not. An interrupt
@@ -190,6 +191,9 @@ func (a *App) receiveWait(ctx context.Context, origin string, minutes int, targe
 			endErr, formatExpiryISO(res.ExpiresAt))
 	}
 	if saveErr != nil {
+		if endErr == nil {
+			fmt.Fprintln(a.stderr(), deletedFromServer)
+		}
 		return saveErr
 	}
 	attachments := len(res.Bundle.Files)
@@ -201,6 +205,9 @@ func (a *App) receiveWait(ctx context.Context, origin string, minutes int, targe
 		ending = ""
 	}
 	fmt.Fprintf(a.stderr(), "Decrypted secret (text: %d bytes, attachments: %d, saved: %d).%s\n", len(res.Bundle.Text), attachments, saved, ending)
+	if endErr == nil {
+		fmt.Fprintln(a.stderr(), deletedFromServer)
+	}
 	return nil
 }
 

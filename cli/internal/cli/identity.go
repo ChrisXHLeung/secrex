@@ -169,6 +169,14 @@ func (a *App) defaultIdentity(path string) (*recipient.PrivateKeys, string) {
 // It leaves input as it is if the secret needs a password. Nothing here opens the secret on the server, so after
 // any error it is still unread. envelope comes from a session file, or is nil to ask the server.
 func (a *App) openWithIdentity(ctx context.Context, input *client.ReceiveInput, envelope []byte, source identitySource, chosen *recipient.PrivateKeys) error {
+	// With a session, the secret was claimed before, and the server will delete it.
+	unclaimed := envelope == nil && input.Session == ""
+	failed := func(message string, code int, err error) error {
+		if unclaimed {
+			message += ". " + ciphertextNotDeleted
+		}
+		return &Error{Code: code, Message: message, Err: err}
+	}
 	if envelope == nil {
 		var err error
 		envelope, err = a.client().Unlock(ctx, input.Origin, input.ID)
@@ -204,11 +212,11 @@ func (a *App) openWithIdentity(ctx context.Context, input *client.ReceiveInput, 
 		input.Master, input.RecipientEnvelope = master, envelope
 		return nil
 	case errors.As(err, &cliErr):
-		return err
+		return failed(cliErr.Message, cliErr.Code, err)
 	case !errors.Is(err, recipient.ErrNoMatch):
-		return &Error{Code: ExitCrypto, Message: err.Error() + notOpened, Err: err}
+		return failed(err.Error()+notOpened, ExitCrypto, err)
 	case chosen != nil:
-		return &Error{Code: ExitCrypto, Message: source.name() + " does not match any public key that this secret was sent to" + notOpened, Err: err}
+		return failed(source.name()+" does not match any public key that this secret was sent to"+notOpened, ExitCrypto, err)
 	}
 	fmt.Fprintln(a.stderr(), "This secret was sent to a public key. Private keys in the default places:")
 	for _, key := range tried {
@@ -218,9 +226,6 @@ func (a *App) openWithIdentity(ctx context.Context, input *client.ReceiveInput, 
 		}
 		fmt.Fprintf(a.stderr(), "  %s: %s\n", key.path, reason)
 	}
-	return &Error{
-		Code:    ExitCrypto,
-		Message: "no private key for this secret was found" + notOpened + "; use " + identityFlag + " <path> or " + identityEnv + " for a key in another place",
-		Err:     err,
-	}
+	return failed("no private key for this secret was found"+notOpened+"; use "+identityFlag+" <path> or "+identityEnv+" for a key in another place",
+		ExitCrypto, err)
 }

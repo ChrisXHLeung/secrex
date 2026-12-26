@@ -28,6 +28,10 @@ const (
 	LookupPath = "/api/secrex/public-keys/lookup"
 	// AccountKeysPath lists and adds the public keys of an account (closed-source server only).
 	AccountKeysPath = "/api/secrex/account-keys"
+	// InitPath exchanges a one-time setup code for an API token (closed-source server only).
+	InitPath = "/api/secrex/init"
+	// InboxPath lists the unread secrets for the account of an API token (closed-source server only).
+	InboxPath = "/api/secrex/inbox"
 )
 
 var (
@@ -185,9 +189,9 @@ func CheckEndpoint(method, path string) (use TokenUse, ok bool) {
 	switch method + " " + path {
 	case "POST " + CreatePath, "GET " + PresetKeySaltPath:
 		return SendToken, true
-	case "POST " + OIDCPath, "POST " + WaitPath, "POST " + LookupPath:
+	case "POST " + OIDCPath, "POST " + WaitPath, "POST " + LookupPath, "POST " + InitPath:
 		return NoToken, true
-	case "GET " + AccountKeysPath, "POST " + AccountKeysPath:
+	case "GET " + AccountKeysPath, "POST " + AccountKeysPath, "GET " + InboxPath:
 		return AccountToken, true
 	}
 	rest, found := strings.CutPrefix(path, "/api/secrex/")

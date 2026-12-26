@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/ttyinput"
@@ -13,6 +15,22 @@ import (
 func isTerminalWriter(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	return ok && ttyinput.IsInteractive(f)
+}
+
+// isHiddenRune reports whether r is a control or format character, or a line or paragraph separator. Among them are all
+// characters that change the direction of text.
+func isHiddenRune(r rune) bool {
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
+// cleanText makes a short text from the server, such as a name or an address, safe to show within a line.
+func cleanText(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if isHiddenRune(r) {
+			return -1
+		}
+		return r
+	}, s))
 }
 
 // visibleText replaces characters that could control the terminal or disguise the order of the text with

@@ -83,6 +83,26 @@ func locate(rawOrigin string) (origin, dir, name string, err error) {
 	return origin, dir, fileName(origin), nil
 }
 
+// Prepare creates the token directory if necessary and verifies that Save can write there. It returns the token that Save
+// would replace, or "" if there is none or its record is corrupted.
+func Prepare(rawOrigin string) (string, error) {
+	_, dir, _, err := locate(rawOrigin)
+	if err != nil {
+		return "", err
+	}
+	if err := filesafe.CreatePrivateDir(dir); err != nil {
+		return "", err
+	}
+	if err := filesafe.ProbeDir(dir); err != nil {
+		return "", err
+	}
+	token, err := Load(rawOrigin)
+	if errors.Is(err, ErrCorrupt) || errors.Is(err, filesafe.ErrInputTooLarge) {
+		return "", nil
+	}
+	return token, err
+}
+
 // Save stores token for exactly this origin, replacing any previous token.
 func Save(rawOrigin, token string) error {
 	if !protocol.IsValidAPIToken(token) {

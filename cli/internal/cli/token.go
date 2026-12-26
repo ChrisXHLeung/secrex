@@ -227,8 +227,10 @@ func (a *App) printTokenHelp(w io.Writer) {
   secrex token status [--host <host>]
   secrex token delete [--host <host>]
 
-Manages the optional API token that 'secrex send', 'secrex key', and 'secrex keygen --publish' use
-to identify you. One token can be saved per host, and it is sent only to that host. Without a token,
+'secrex init' saves a token too, and also sets up a key pair, with a one-time setup code from the website.
+
+Manages the optional API token that 'secrex send', 'secrex inbox', 'secrex key', and 'secrex keygen --publish'
+use to identify you. One token can be saved per host, and it is sent only to that host. Without a token,
 secrets are sent as a guest. receive, end, and revoke never use a token.
 
 API tokens work only with the closed-source server secrex.scaletag.top, not with the

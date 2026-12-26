@@ -102,6 +102,10 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return ExitOK
 	case "help":
 		return a.runHelp(rest)
+	case "init":
+		return a.handleResult(a.runInit(ctx, rest, env))
+	case "inbox":
+		return a.handleResult(a.runInbox(ctx, rest, env))
 	case "send":
 		return a.handleResult(a.runSend(ctx, rest, env))
 	case "receive":
@@ -141,6 +145,12 @@ func (a *App) runHelp(args []string) int {
 		return ExitUsage
 	}
 	switch args[0] {
+	case "init":
+		a.printInitHelp(a.stdout())
+		return ExitOK
+	case "inbox":
+		a.printInboxHelp(a.stdout())
+		return ExitOK
 	case "send":
 		a.printSendHelp(a.stdout())
 		return ExitOK
@@ -163,7 +173,7 @@ func (a *App) runHelp(args []string) int {
 		a.printTokenHelp(a.stdout())
 		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use send, receive, end, revoke, keygen, key, or token)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, token, key, keygen, end, or revoke)\n")
 		return ExitUsage
 	}
 }
@@ -186,6 +196,12 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 		// Never echo the arguments: they may be a part of the secret.
 		if subcmd == "send" {
 			return &Error{Code: ExitUsage, Message: "send does not accept positional arguments; put the text for --message in quotes"}
+		}
+		switch subcmd {
+		case "init":
+			return &Error{Code: ExitUsage, Message: "init does not accept positional arguments; the setup code is typed when asked, or read from " + setupCodeEnv + " or stdin"}
+		case "inbox":
+			return &Error{Code: ExitUsage, Message: "inbox does not accept positional arguments; use --from <text> to filter by sender"}
 		}
 		return &Error{
 			Code:    ExitUsage,
@@ -253,6 +269,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	fs.Var(&attachPaths, "attach", "")
 	var emailFlags stringListFlag
 	fs.Var(&emailFlags, "email-to", "")
+	emailRecipient := fs.Bool("email", false, "")
 	keyFile := fs.String("key-file", "", "")
 	oidcRule := fs.String("oidc-rule", "", "")
 	var toKeys, toGitHub stringListFlag
@@ -297,6 +314,12 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	keys := keySource{file: *keyFile, fileGiven: flagGiven(fs, "key-file"), env: env.key, consequence: nothingCreated}
 	recipients := recipientKeys{keys: toKeys, github: toGitHub}
 	fromServer := serverKeys{codes: toCodes, emails: toEmails}
+	switch {
+	case *emailRecipient && len(emailFlags) > 0:
+		return &Error{Code: ExitUsage, Message: "Use either --email or --email-to, not both."}
+	case *emailRecipient && len(toEmails) == 0:
+		return &Error{Code: ExitUsage, Message: "--email requires --to <email>. Use --email-to <address> for other modes."}
+	}
 	if err := fromServer.check(fs, recipients, keys); err != nil {
 		return err
 	}
@@ -338,6 +361,10 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	if err != nil {
 		return err
 	}
+	emailFlag := "--email-to"
+	if *emailRecipient {
+		emailTo, emailFlag = fromServer.email, "--email"
+	}
 
 	var publicKeySet *recipient.PublicKeys
 	if recipients.given() {
@@ -359,7 +386,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	}
 	if oidc == nil && token.value == "" {
 		if emailTo != "" {
-			return needsAccountError("--email-to requires an API token", origin)
+			return needsAccountError(emailFlag+" requires an API token", origin)
 		}
 		if keys.given() {
 			return needsAccountError(keys.name()+" is a preset key, which requires an API token", origin)
@@ -464,6 +491,13 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		}
 	}
 
+	// The server can list the secret in the inbox of the recipient only if it knows the sender.
+	inboxEmail := ""
+	if token.value != "" {
+		inboxEmail = fromServer.email
+	}
+	inboxAttempted := inboxEmail != ""
+
 	res, err := a.client().Send(ctx, client.SendInput{
 		Origin:           origin,
 		Title:            string(titleBytes),
@@ -477,6 +511,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		Master:            master,
 		RecipientEnvelope: envelope,
 		WaitCode:          fromServer.code,
+		RecipientEmail:    inboxEmail,
 	})
 	if err != nil {
 		if key != nil && client.IsPresetKeyMismatch(err) {
@@ -489,7 +524,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 			return &Error{Code: ExitServer, Message: err.Error() + nothingCreated, Err: err}
 		}
 		if fromServer.given() {
-			return fromServer.explainRefused(err, attachment != nil)
+			return fromServer.explainRefused(err, attachment != nil, inboxAttempted)
 		}
 		if kind == publicKeys {
 			return explainRefusedRecipients(err, attachment != nil)
@@ -516,8 +551,12 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 			// Present instead of the password if the sender provided the key.
 			KeyProvided bool `json:"keyProvided,omitempty"`
 			// Present instead of the password if the secret was encrypted for public keys: how many of each type.
+			// Not present with --to, because the number of keys would show whether the address has an account.
 			PublicKeys map[string]int `json:"publicKeys,omitempty"`
-			// Present only with --email-to.
+			// Present only with --to: whether the server was asked to list the secret in the inbox of the recipient.
+			// It says nothing about the result, which the server does not tell.
+			InboxAttempted *bool `json:"inboxAttempted,omitempty"`
+			// Present only with --email-to or --email.
 			Email *client.EmailStatus `json:"email,omitempty"`
 		}{
 			URL:       res.ShareURL,
@@ -527,7 +566,10 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 
 			KeyProvided: key != nil,
 		}
-		if kind == publicKeys {
+		switch {
+		case fromServer.email != "":
+			outObj.InboxAttempted = &inboxAttempted
+		case kind == publicKeys:
 			outObj.PublicKeys = publicKeySet.Counts()
 		}
 		if !saved.password {
@@ -568,6 +610,9 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	}
 	fmt.Fprintf(a.stdout(), "Expires at:  %s\n", formatExpiryISO(res.ExpiresAt))
 	switch {
+	case fromServer.email != "":
+		// The number of keys would show whether the address has an account.
+		fmt.Fprintf(a.stdout(), "Public keys: provided by the server (%s)\n", recipient.TypePostQuantum)
 	case kind == publicKeys:
 		fmt.Fprintf(a.stdout(), "Public keys: %s\n", publicKeySet.Summary())
 	case key != nil:
@@ -587,6 +632,12 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		fmt.Fprintf(a.stdout(), "Revoke code: unavailable on server\n")
 	}
 	fmt.Fprintf(a.stdout(), "Secret ID:   %s\n", res.ID)
+	switch {
+	case inboxAttempted:
+		fmt.Fprintf(a.stdout(), "Inbox:    Queued if recipient has an active account with a published key.\n")
+	case fromServer.email != "":
+		fmt.Fprintf(a.stdout(), "Inbox:    Not queued (anonymous send). Share this ID with the recipient.\n")
+	}
 	if fromServer.code != "" {
 		a.printCodeHandover(res)
 		return nil
@@ -878,6 +929,7 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 		return explainUnopened(err)
 	}
 	defer res.Bundle.Wipe()
+	a.printSender(res.From)
 
 	attachments := len(res.Bundle.Files)
 	if res.Bundle.Archive != nil {
@@ -909,6 +961,7 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 				attachments,
 				savedAttachments,
 			)
+			fmt.Fprintln(a.stderr(), deletedFromServer)
 			return nil
 		}
 		fmt.Fprintf(a.stderr(), "Note: everything was saved, but the server could not be told to delete the secret now: %v. It deletes the secret by itself when the session expires.\n", err)
@@ -1072,38 +1125,44 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("Usage:\n")
 	b.WriteString("  secrex <command> [flags]\n")
 	b.WriteString("  secrex help [command]\n\n")
+	b.WriteString("Commands:\n")
+	b.WriteString("  init     Set up this computer with a one-time setup code (closed-source server only)\n")
+	b.WriteString("  send     Encrypt and create a new one-time secret\n")
+	b.WriteString("  inbox    List secrets waiting for your account (closed-source server only)\n")
+	b.WriteString("  receive  Open a secret by its ID, or wait for one with a code\n")
+	b.WriteString("\n")
 	b.WriteString("Examples:\n")
+	b.WriteString("  secrex init                                 Save an API token, create a key pair, and publish its public key\n")
+	b.WriteString("  secrex send --to sam@example.com --email    Send to an account, and email the ID\n")
+	b.WriteString("  secrex inbox                                List what is waiting for you\n")
+	b.WriteString("  secrex receive <ID>                         Open a secret by its ID\n")
+	b.WriteString("\n")
+	b.WriteString("  secrex send                                 Type a text and send it with a password\n")
 	b.WriteString("  secrex receive --wait                       Get a code, and wait for a secret sent with it\n")
 	b.WriteString("  secrex send --to-code ABCD-EFGH-2345        Send to the recipient who waits with this code\n")
-	b.WriteString("  secrex send                                 Type a text and send it\n")
-	b.WriteString("  secrex send --email-to sam@example.com      The same, and email it (closed-source server only, needs an account)\n")
-	b.WriteString("  secrex receive <ID>                         Open a secret by its ID\n")
-	b.WriteString("  secrex keygen                               Create a key pair to receive without a password\n")
-	b.WriteString("  secrex send --to-key age1pq1...             Send to a public key\n")
-	b.WriteString("  secrex send --to-github octocat             Send to the public SSH keys of a GitHub user\n")
-	b.WriteString("  secrex send --to sam@example.com            Send to the public keys of an account (closed-source server only)\n")
 	b.WriteString("\n")
-	b.WriteString("Commands:\n")
-	b.WriteString("  send     Encrypt and create a new one-time secret\n")
-	b.WriteString("  receive  Claim a reading session and decrypt a secret\n")
+	b.WriteString("Manual / advanced:\n")
+	b.WriteString("  token    Save, check, or delete an API token (closed-source server only)\n")
+	b.WriteString("  key      Publish, list, or delete public keys of your account (closed-source server only)\n")
+	b.WriteString("  keygen   Create a post-quantum key pair to receive secrets without a password\n")
 	b.WriteString("  end      End and destroy an active claimed reading session\n")
 	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
-	b.WriteString("  keygen   Create a post-quantum key pair to receive secrets without a password\n")
-	b.WriteString("  key      Publish, list, or delete public keys of your account (closed-source server only)\n")
-	b.WriteString("  token    Save, check, or delete the API token used by send, key, and keygen --publish (closed-source server only)\n")
-	b.WriteString("  help     Show help for a command\n\n")
-	b.WriteString("API tokens, preset keys, GitHub Actions OIDC, 'send --email-to', 'send --to', 'key', and 'keygen --publish'\n")
-	b.WriteString("work only with the closed-source server secrex.scaletag.top, not with the open-source server. Everything\n")
-	b.WriteString("else works with both.\n\n")
+	b.WriteString("\n")
+	b.WriteString("Run 'secrex help <command>' or 'secrex <command> --help' for all options of a command.\n")
+	b.WriteString("\n")
+	b.WriteString("'init', 'inbox', 'key', 'token', 'send --to', 'send --email-to', 'keygen --publish', preset keys, and GitHub Actions\n")
+	b.WriteString("OIDC work only with the closed-source server secrex.scaletag.top, not with the open-source server. Everything\n")
+	b.WriteString("else works with both.\n")
+	b.WriteString("\n")
 	b.WriteString("Security model:\n")
 	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
 	b.WriteString("  - Only 'send --to-github' connects to another server: it gets public keys from https://github.com.\n")
-	b.WriteString("  - Keys, tokens, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
-	b.WriteString("  - SECREX_TOKEN, SECREX_KEY, and SECREX_IDENTITY can hold an API token, an extraction key, and a private key.\n")
-	b.WriteString("    Child processes do not get them.\n")
+	b.WriteString("  - Keys, tokens, setup codes, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
+	b.WriteString("  - SECREX_TOKEN, SECREX_SETUP_TOKEN, SECREX_KEY, and SECREX_IDENTITY can hold an API token, a setup code, an extraction\n")
+	b.WriteString("    key, and a private key. Child processes do not get them.\n")
 	b.WriteString("  - With 'send --to-code' and 'send --to', the public key comes from the Secrex server. The CLI cannot check whose key it is.\n")
 	b.WriteString("  - Only the text to send can be an argument (send --message), besides public keys, codes, and email addresses. Arguments stay in the shell history, and other processes may see them.\n")
-	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', 'key', and 'keygen --publish', and only to the host it belongs to.\n")
+	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', 'inbox', 'key', and 'keygen --publish', and only to the host it belongs to.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
 	b.WriteString("Exit codes:\n")
 	b.WriteString(fmt.Sprintf("  %d  Success\n", ExitOK))
@@ -1127,7 +1186,7 @@ Without --message, --message-file, and --attach, you can type or paste the text 
 terminal. Press Ctrl+D to send it (twice if not on a new line), or Ctrl+C to
 cancel. Backspace corrects the current line. The arrow keys do nothing.
 
-API tokens, preset keys, --oidc-rule, --email-to, and --to work only with the closed-source server
+API tokens, preset keys, --oidc-rule, --email-to, --email, and --to work only with the closed-source server
 secrex.scaletag.top, not with the open-source server. Everything else works with both.
 
 --attach can be given once, with a file or a folder, which is sent with everything in it. Limits: 5 MiB
@@ -1172,9 +1231,11 @@ The command encrypts for the key that it receives and cannot check whose key it 
                 command receives the secret by itself. If the code was used or cancelled, or has
                 expired, no secret is created.
   --to          Sends to all public keys that the account with this email address has published with
-                'secrex keygen --publish' or 'secrex key publish'. The recipient opens the secret with
-                the ID and the private key; add --email-to to email the ID. The secret expires after 1 day
-                at most, which is also the default. Needs no API token.
+                'secrex init', 'secrex keygen --publish', or 'secrex key publish'. The recipient opens the secret with
+                the ID and the private key. The secret expires after 1 day at most, which is also the default.
+                Needs no API token. With one, or with --oidc-rule, the server can also list the secret in
+                'secrex inbox' of that account. The output is the same whether or not the address has an
+                account. No email is sent without --email.
 Neither can be given more than once, or together with the other, --to-key, --to-github, --key-file,
 SECREX_KEY, or --password-out. --to-code cannot be used together with --email-to.
 
@@ -1188,29 +1249,39 @@ It must have 16 to 256 characters (English letters, digits, spaces, and ASCII sy
 either end, and not only repeat 1 to 8 characters. The server could try to guess a weak key, so use
 a long random one, for example from: openssl rand -base64 24
 
-With --email-to, the recipient gets an email with the ID and instructions, but not the key. If the
+With --email or --email-to, the recipient gets an email with the ID and instructions, but not the key. If the
 secret is created but its email is not sent or cannot be confirmed, the details are still shown
 and the command exits with code 7.
 
-Flags:
-  --host <host>           Secrex HTTPS host (default: secrex.scaletag.top)
+Recipient mode (choose one):
+  --to <email>            Encrypt for the public keys of the account with this email address
+                          (closed-source server only)
+  --to-key <key|path>     Encrypt for a public key, or for those in a file
+  --to-github <user name> Encrypt for the public SSH keys of a GitHub user
+                          --to-key and --to-github can be used together, and each more than once
+  --to-code <code>        Encrypt for the recipient who waits with this code
+  Without any of them, the secret is encrypted with a random password, or with a preset key
+
+Notification (optional):
+  --email                 Email the ID to the address given with --to (closed-source server only,
+                          requires an API token or --oidc-rule)
+  --email-to <address>    Email the ID to this address, for every mode but --to-code (closed-source server
+                          only, requires an API token or --oidc-rule)
+
+Content:
   --message <text>        Send this text as it is, in quotes (max 12,000 bytes)
   --message-file <path|-> Read UTF-8 secret text from file or '-' for stdin (max 12,000 bytes)
   --title-file <path|->   Read optional UTF-8 secret title from file or '-' for stdin (max 120 chars / 480 bytes)
   --attach <path>         Attach one local file or folder (only once, max 5 MiB after compression)
+
+Other flags:
+  --host <host>           Secrex HTTPS host (default: secrex.scaletag.top)
   --expires <ttl>         Unread link lifetime: 15m (15), 1h (60), 1d (1440), or 7d (10080, default).
                           With --to, at most 1d (default)
   --url-out <file>        Save share URL to a new 0600 file
   --key-file <path|->     Read a preset key from file or '-' for stdin, where it is hidden if you type it
-  --to-key <key|path>     Encrypt for a public key, or for those in a file, instead of using a password
-  --to-github <user name> Encrypt for the public SSH keys of a GitHub user instead of using a password
-  --to-code <code>        Encrypt for the recipient who waits with this code instead of using a password
-  --to <address>          Encrypt for the public keys of the account with this email address instead of
-                          using a password (closed-source server only)
   --password-out <file>   Save the random password to a new 0600 file (omitted from stdout)
   --revoke-out <file>     Save private revoke JSON record to a new 0600 file (omitted from stdout)
-  --email-to <address>    Email the ID and instructions to one recipient (closed-source server only,
-                          requires an API token or --oidc-rule; see above)
   --oidc-rule <sxg_...>   Sign in with GitHub Actions OIDC and this rule (see above)
   --json                  Write machine-readable JSON summary to stdout
   -h, --help              Show this help
@@ -1248,8 +1319,8 @@ key itself and not a path. Without either, these files are tried:
   ~/.ssh/id_rsa
 A private key is an age key (AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1...) or an SSH key of the type
 ssh-ed25519 or ssh-rsa. If an SSH key has a passphrase, it is asked for only if the key matches the secret,
-with up to 3 tries. If no private key matches, the secret stays unread. --identity and SECREX_IDENTITY cannot
-be used together with a password.
+with up to 3 tries. If no private key matches, the secret stays unread and is not deleted. --identity and
+SECREX_IDENTITY cannot be used together with a password.
 
 The extraction key is the password or preset key that you got from the sender. It is never an argument.
 It is read with --key-file, then from the environment variable SECREX_KEY, both with one try, and
@@ -1263,6 +1334,9 @@ An attached file or folder is unpacked with its name, and existing files are nev
 Once everything is saved, a secret with an attachment is destroyed on the server at once, as with
 --end, unless you use --session-out. Files of a secret from an older version of Secrex are renamed
 if their name is taken or not allowed, and that secret is destroyed only with --end.
+
+If the server knows the sender, stderr has the line "From: <sender>" once the secret is decrypted. When the
+server has deleted the secret, stderr has the line "Deleted from server."
 
 Local problems are reported before the secret is claimed. If something still cannot be
 saved, the rest is saved, the secret is not destroyed (even with --end), and the exit code is 6.

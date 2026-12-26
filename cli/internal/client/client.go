@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -96,6 +97,8 @@ type SendInput struct {
 	RecipientEnvelope []byte
 	// WaitCode is the code of a waiting recipient, whose public key the envelope is for, or empty.
 	WaitCode string
+	// RecipientEmail is the normalized address given with 'send --to', or empty. It needs an APIToken and an envelope.
+	RecipientEmail string
 }
 
 // SendResult holds the share link and optional private revoke code returned by Send. Password is the random
@@ -130,6 +133,8 @@ type ReceiveResult struct {
 	ExpiresAt   int64
 	RemainingMs int64
 	Bundle      *crypto.DecryptedBundle
+	// From is the authenticated sender as the server names it, or empty. It is not checked in any way.
+	From string
 	// RecipientEnvelope is that of ReceiveInput. Receiving again needs it, and the server no longer has it.
 	RecipientEnvelope []byte
 }
@@ -148,7 +153,13 @@ type RevokeInput struct {
 	Secret string
 }
 
+// secretPattern matches API tokens, short-lived tokens, setup codes, and private keys, even if they are cut off.
+var secretPattern = regexp.MustCompile(`(?i)(sx[tsu]_|AGE-SECRET-KEY-)[A-Za-z0-9_-]+`)
+
+// sanitizeServerMessage makes an error text of the server safe to show. A server must not repeat a credential, but if
+// it does, the credential is left out.
 func sanitizeServerMessage(raw string) string {
+	raw = secretPattern.ReplaceAllString(raw, "${1}****")
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
@@ -258,6 +269,9 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 	if in.WaitCode != "" && !recipientMode {
 		return SendResult{}, fmt.Errorf("%w: a code needs a recipient envelope", crypto.ErrInvalidInput)
 	}
+	if in.RecipientEmail != "" && (in.APIToken == "" || !recipientMode || in.WaitCode != "") {
+		return SendResult{}, fmt.Errorf("%w: a recipient address needs a token and a recipient envelope", crypto.ErrInvalidInput)
+	}
 	if recipientMode && (in.Key != nil || in.KeyCheck != "" ||
 		len(in.RecipientEnvelope) == 0 || len(in.RecipientEnvelope) > crypto.MaxRecipientEnvelopeBytes) {
 		return SendResult{}, fmt.Errorf("%w: invalid recipient envelope", crypto.ErrInvalidInput)
@@ -291,6 +305,7 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 
 		RecipientEnvelope: crypto.EncodeBase64URL(in.RecipientEnvelope),
 		WaitCode:          in.WaitCode,
+		RecipientEmail:    in.RecipientEmail,
 	})
 	if err != nil {
 		return SendResult{}, fmt.Errorf("%w: failed to encode request", crypto.ErrInvalidInput)
@@ -462,6 +477,7 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 	}
 	opened.RemainingMs = claimResp.RemainingMs
 	opened.Bundle = bundle
+	opened.From = claimResp.From
 	return opened, nil
 }
 

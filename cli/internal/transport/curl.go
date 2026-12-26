@@ -443,20 +443,25 @@ func (t *CurlTransport) Do(ctx context.Context, req Request) (Response, error) {
 		limited.MaxResponseBytes = req.MaxResponseBytes
 		t = &limited
 	}
+	if !req.ReadRetryAfter {
+		return t.send(ctx, args, req)
+	}
+	limited := *t
+	if limited.MaxResponseBytes <= 0 {
+		limited.MaxResponseBytes = DefaultMaxResponseBytes
+	}
+	limited.MaxResponseBytes += maxRetryAfterBytes
+	resp, err := limited.send(ctx, args, req)
+	if err != nil {
+		return resp, err
+	}
+	return takeRetryAfter(resp), nil
+}
+
+// send runs curl with the body on stdin, or with the API token there and the body in a file.
+func (t *CurlTransport) send(ctx context.Context, args []string, req Request) (Response, error) {
 	if req.APIToken == "" {
-		if !req.ReadRetryAfter {
-			return t.run(ctx, args, req.Body, "")
-		}
-		limited := *t
-		if limited.MaxResponseBytes <= 0 {
-			limited.MaxResponseBytes = DefaultMaxResponseBytes
-		}
-		limited.MaxResponseBytes += maxRetryAfterBytes
-		resp, err := limited.run(ctx, args, req.Body, "")
-		if err != nil {
-			return resp, err
-		}
-		return takeRetryAfter(resp), nil
+		return t.run(ctx, args, req.Body, "")
 	}
 
 	workDir := ""

@@ -76,6 +76,7 @@ The closed-source server also knows:
 - For secrets sent with an API token or a rule: which account and which token or rule sent them. Entries in **Sent secrets** are removed 90 days after the secret expires.
 - For email: the recipient's address, which is passed to a mail service to deliver the email. The email shows the sender's account address.
 - For [published public keys](CLI_GUIDE.md#public-keys-of-an-account): the keys, their names, and when they were published. Anyone who knows the email address of an account can get its public keys. With `--to`, the server receives the email address that the sender gives.
+- For the [inbox](CLI_GUIDE.md#inbox): if a secret is sent with `--to` and an API token or a rule, which account it is for. The recipient sees the account address or the repository of the sender, in the inbox and when opening the secret.
 - For preset keys: a hash that lets it recognize the key, and when the key was last used. The key itself never leaves your browser or computer. When you send with a preset key, the CLI computes a check value from the key and a salt of your account and sends only that value. Someone who has the value and the salt could use them to guess a weak key. Secrex treats the check value like a token: it is not shown or logged, and only sent to the token's server.
 
 ## How many times it can be opened
@@ -121,7 +122,7 @@ The ID that the recipient types stays in the history of the terminal. It does no
 
 API tokens exist only on the closed-source server (`secrex.scaletag.top`).
 
-`secrex token set` stores the token unencrypted in a file in your user folder:
+`secrex token set` and `secrex init` store the token unencrypted in a file in your user folder:
 
 | System | Folder |
 | --- | --- |
@@ -133,8 +134,8 @@ On macOS and Linux, only your user can open the file. On Windows, the permission
 
 In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. `secrex key` and `secrex keygen --publish` can use it too. The same is true of a key in `SECREX_KEY` or `SECREX_IDENTITY`. A GitHub Actions job can also do without a stored token: it gets one that lasts 5 minutes and can only send secrets. See [Use Secrex in CI](CI.md).
 
-Someone who gets the token can send secrets and emails in your account's name, and can list, publish, and delete the public keys of your account. The token does not let them sign in to your account, and it does not open secrets that were already sent.
+Someone who gets the token can send secrets and emails in your account's name, can list, publish, and delete the public keys of your account, and can list your [inbox](CLI_GUIDE.md#inbox) with the IDs, senders, times, and sizes of the unread secrets. The token does not let them sign in to your account, and it does not open secrets that were already sent.
 
-It can give access to later secrets that are sent with `--to` and your email address. Someone who has the token can publish a public key of their own for your account. From then on, `secrex send --to` encrypts for this key too. If they also get the ID of such a secret, they can open it with their private key, if they are the first to open it. Secrets that were sent before the key was published are not affected.
+It can give access to later secrets that are sent with `--to` and your email address. Someone who has the token can publish a public key of their own for your account. From then on, `secrex send --to` encrypts for this key too. If they also get the ID of such a secret, for example from the inbox, they can open it with their private key, if they are the first to open it. Secrets that were sent before the key was published are not affected.
 
 If the token may have leaked, sign in on <https://secrex.scaletag.top>, open **API tokens**, and press **Revoke**. `secrex token delete` only removes it from your computer. Revoking a token does not delete public keys that were published with it. `secrex key list` shows the published keys, and `secrex key delete` deletes one; both need a valid API token of the account. The public keys page of the website also shows and deletes them, without a token. Deleting a key does not change secrets that were already encrypted for it.

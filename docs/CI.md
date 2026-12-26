@@ -12,6 +12,7 @@ A CI job can send a secret, and a CI job can open one. This page shows both for 
 | [GitHub Actions OIDC](#github-actions-without-a-stored-token), no stored token | No | Yes |
 | [API token](#with-an-api-token) in `SECREX_TOKEN` | No | Yes |
 | [Preset key](#the-preset-key) in `SECREX_KEY` when sending | No | Yes |
+| Send to an [account](#send-to-an-account) with `--to`, and email the ID with `--email` | No | Yes |
 | Email the recipient with `--email-to` | No | Yes |
 
 The first two examples use [your own open-source server](SELF_HOSTING.md). Replace `secrex.example.com` with its domain name. Without `--host`, the CLI uses `secrex.scaletag.top`.
@@ -99,7 +100,7 @@ secrex keygen --out ci-identity.txt > ci-public.txt
           secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-To send to a person with SSH keys on GitHub, use `--to-github octocat` with their user name instead of `--to-key`. To send to a person who waits with [`secrex receive --wait`](CLI_GUIDE.md#send-with-a-code), use `--to-code` with their code; the recipient's command then receives the secret by itself. On `secrex.scaletag.top`, `--to sam@example.com` sends to the [public keys of an account](CLI_GUIDE.md#public-keys-of-an-account), with or without a token. In all of these cases, `secrex.json` has `publicKeys` instead of `password`.
+To send to a person with SSH keys on GitHub, use `--to-github octocat` with their user name instead of `--to-key`. To send to a person who waits with [`secrex receive --wait`](CLI_GUIDE.md#send-with-a-code), use `--to-code` with their code; the recipient's command then receives the secret by itself. On `secrex.scaletag.top`, `--to sam@example.com` sends to the [public keys of an account](CLI_GUIDE.md#public-keys-of-an-account), with or without a token; see [Send to an account](#send-to-an-account). With `--to-key`, `--to-github`, and `--to-code`, `secrex.json` has `publicKeys` instead of `password`. With `--to`, it has neither, but `inboxAttempted`.
 
 **The job that receives** uses this step:
 
@@ -194,6 +195,23 @@ This works in every CI system. [Create an API token](https://secrex.scaletag.top
 - An empty `SECREX_TOKEN` counts as not set. Spaces and line breaks around the token are ignored. A token in the wrong format is an error; Secrex then uses neither a saved token nor a guest.
 - `SECREX_TOKEN` belongs to `secrex.scaletag.top`. If yours is for another host, set `SECREX_TOKEN_HOST` to that host. When you send to any other host, the token is not used and Secrex prints a note. It then uses the token saved for that host, or sends as a guest.
 
+### Send to an account
+
+`--to` encrypts for the published public keys of the account with this email address. There is no password. With `SECREX_OIDC_RULE` or `SECREX_TOKEN` set as above:
+
+```sh
+secrex send --attach certificates --to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
+```
+
+- No email is sent. The server can list the secret in the [inbox](CLI_GUIDE.md#inbox) of the recipient, which shows the repository or account that sent it. `inboxAttempted` in the file is `true`. The output is the same whether or not the address has an account.
+- `--email` also emails the ID to this address. An account can send 10 emails in 24 hours. Sending without `--email` does not count.
+- The secret expires after 1 day at most, which is also the default.
+- `SECREX_KEY` cannot be set at the same time. The exit code is then `2`.
+
+A job can list the inbox of an account with `secrex inbox --json` and an API token in `SECREX_TOKEN`. The short-lived token of GitHub Actions OIDC does not work for this, and the exit code is then `2`.
+
+To save a token on a runner that keeps its files, a job can also run `secrex init --send-only` with a setup code in `SECREX_SETUP_TOKEN`. The code works once.
+
 ### The preset key
 
 With a preset key in `SECREX_KEY`, the recipient already knows the key, and Secrex never prints it. The key must first be on the website; otherwise nothing is sent. If `SECREX_KEY` is set but empty, for example because the CI secret is missing, that is an error too.
@@ -206,16 +224,16 @@ To replace a key, delete it on the website, add a new one, and change `SECREX_KE
 
 - The examples pass values through `env` and use them as `"$MESSAGE"`, so the shell treats them as plain text. GitHub pastes a `${{ secrets.MESSAGE }}` inside `run` into the script itself, where the shell can run parts of it.
 - Keys and tokens are not accepted in the command. `--key` is an error.
-- `SECREX_KEY`, `SECREX_IDENTITY`, `SECREX_TOKEN`, and GitHub's request token are not passed on to the programs that Secrex starts.
+- `SECREX_KEY`, `SECREX_IDENTITY`, `SECREX_TOKEN`, `SECREX_SETUP_TOKEN`, and GitHub's request token are not passed on to the programs that Secrex starts.
 
 ## If something fails
 
 - **Exit code `4` when receiving**: the ID or key is wrong, or the secret was already opened, was cancelled, or has expired. The server gives the same answer in all of these cases. A wrong key does not use up the secret.
   With `SECREX_IDENTITY` or `--identity`, the secret may also need a password instead.
-- **Exit code `5` when receiving with a private key**: the private key does not match the secret. It stays unopened.
+- **Exit code `5` when receiving with a private key**: the private key does not match the secret. It stays unopened, and the message ends with `Ciphertext was NOT deleted.`
 - **Exit code `6` when receiving**: part of the content could not be saved. The log shows what is missing and until when the secret can be received again, at most 5 minutes after opening. See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved).
-- **Exit code `7` when sending with `--email-to`**: the secret was created, but the email was not sent or could not be confirmed. The ID is in the file, as `id`. If `email` in the file is `unconfirmed`, the recipient may or may not have received the email.
-- **The output file cannot be written**, for example because the disk is full: the secret exists, but the values in the output are lost. With `--email-to`, the error says whether the email was sent and whether to send the secret again.
+- **Exit code `7` when sending with `--email-to` or `--email`**: the secret was created, but the email was not sent or could not be confirmed. The ID is in the file, as `id`. If `email` in the file is `unconfirmed`, the recipient may or may not have received the email.
+- **The output file cannot be written**, for example because the disk is full: the secret exists, but the values in the output are lost. With `--email-to` or `--email`, the error says whether the email was sent and whether to send the secret again.
 - **`secrex` is not found**: on GitHub's Ubuntu runners, it works at once, even in the same step. On other runners, add this line to the install step. It takes effect from the next step on:
 
   ```sh

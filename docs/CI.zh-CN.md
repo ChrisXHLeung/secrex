@@ -12,6 +12,7 @@ CI 的 job 可以发送密信，也可以打开密信。这一页以 GitHub Acti
 | [GitHub Actions OIDC](#github-actions-里不用存-token)，不用存 token | 不可以 | 可以 |
 | 把 [API token](#使用-api-token) 放在 `SECREX_TOKEN` 里 | 不可以 | 可以 |
 | 发送时把[预设 key](#预设-key) 放在 `SECREX_KEY` 里 | 不可以 | 可以 |
+| 用 `--to` 发给[账户](#发给账户)，并用 `--email` 把 ID 发到邮箱 | 不可以 | 可以 |
 | 用 `--email-to` 发邮件给收件人 | 不可以 | 可以 |
 
 前两个例子使用[你自己部署的开源 Server](SELF_HOSTING.zh-CN.md)，请把 `secrex.example.com` 换成它的域名。不加 `--host` 时，CLI 使用 `secrex.scaletag.top`。
@@ -99,7 +100,7 @@ secrex keygen --out ci-identity.txt > ci-public.txt
           secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-如果要发给在 GitHub 上有 SSH 公钥的人，把 `--to-key` 换成 `--to-github octocat`，写对方的用户名。如果收件人正在用 [`secrex receive --wait`](CLI_GUIDE.zh-CN.md#用短码发送) 等待，用 `--to-code` 写对方的短码，对方的命令会自动接收密信。在 `secrex.scaletag.top` 上，`--to sam@example.com` 发给[账户的公钥](CLI_GUIDE.zh-CN.md#账户的公钥)，有没有 token 都可以。这几种情况下，`secrex.json` 里都没有 `password`，而是有 `publicKeys`。
+如果要发给在 GitHub 上有 SSH 公钥的人，把 `--to-key` 换成 `--to-github octocat`，写对方的用户名。如果收件人正在用 [`secrex receive --wait`](CLI_GUIDE.zh-CN.md#用短码发送) 等待，用 `--to-code` 写对方的短码，对方的命令会自动接收密信。在 `secrex.scaletag.top` 上，`--to sam@example.com` 发给[账户的公钥](CLI_GUIDE.zh-CN.md#账户的公钥)，有没有 token 都可以，见[发给账户](#发给账户)。使用 `--to-key`、`--to-github` 和 `--to-code` 时，`secrex.json` 里没有 `password`，而是有 `publicKeys`。使用 `--to` 时，这两个都没有，而是有 `inboxAttempted`。
 
 **接收的 job** 用这个 step：
 
@@ -194,6 +195,23 @@ secrex send --attach certificates --email-to sam@example.com --json > "$RUNNER_T
 - 空的 `SECREX_TOKEN` 当作没有设置，token 前后的空格和换行会被忽略。格式不对会报错，不会改用已保存的 token，也不会以访客身份发送。
 - `SECREX_TOKEN` 默认属于 `secrex.scaletag.top`。如果你的 token 属于其他服务器，请把 `SECREX_TOKEN_HOST` 设为那台服务器。发送到别的服务器时，不会使用这个 token，Secrex 会显示一句提示，然后使用为目标服务器保存的 token，没有就以访客身份发送。
 
+### 发给账户
+
+`--to` 用这个邮箱对应账户已发布的公钥加密，没有密码。按上面的方法设置 `SECREX_OIDC_RULE` 或 `SECREX_TOKEN` 后：
+
+```sh
+secrex send --attach certificates --to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
+```
+
+- 不会发邮件。服务器可以把密信列入收件人的[收件箱](CLI_GUIDE.zh-CN.md#收件箱)，那里会显示发送它的仓库或账户。文件里的 `inboxAttempted` 是 `true`。不管这个邮箱有没有账户，输出都一样。
+- 加上 `--email` 还会把 ID 发到这个邮箱。每个账户 24 小时内最多发 10 封邮件，不加 `--email` 的发送不计入。
+- 密信最多保留 1 天，默认也是 1 天。
+- 不能同时设置 `SECREX_KEY`，否则退出码是 `2`。
+
+job 可以用 `secrex inbox --json` 和 `SECREX_TOKEN` 里的 API token 列出账户的收件箱。GitHub Actions OIDC 的短时 token 不能用于这个命令，这时退出码是 `2`。
+
+在会保留文件的 runner 上，job 也可以运行 `secrex init --send-only` 保存 token，接入码放在 `SECREX_SETUP_TOKEN` 里。接入码只能用一次。
+
 ### 预设 key
 
 把预设 key 放在 `SECREX_KEY` 里时，收件人已经知道它，Secrex 也始终不会显示它。这个 key 必须先加到网站上，否则不会发送。如果设置了 `SECREX_KEY` 但内容为空（例如 CI 里缺少这个 secret），同样会报错。
@@ -206,16 +224,16 @@ secrex send --attach certificates --email-to sam@example.com --json > "$RUNNER_T
 
 - 例子通过 `env` 传入内容，写成 `"$MESSAGE"`，shell 只把它当作普通文字。如果在 `run` 里写 `${{ secrets.MESSAGE }}`，GitHub 会把文字原样放进脚本，其中的一部分可能被 shell 当成命令执行。
 - 命令里不接受 key 和 token，写 `--key` 会报错。
-- `SECREX_KEY`、`SECREX_IDENTITY`、`SECREX_TOKEN` 和 GitHub 的请求凭证都不会传给 Secrex 启动的其他程序。
+- `SECREX_KEY`、`SECREX_IDENTITY`、`SECREX_TOKEN`、`SECREX_SETUP_TOKEN` 和 GitHub 的请求凭证都不会传给 Secrex 启动的其他程序。
 
 ## 出错时
 
 - **接收时退出码 `4`**：ID 或 key 不对，或者密信已经被打开、撤回或到期。这几种情况，服务器的回答都一样。key 不对不会用掉密信。
   使用 `SECREX_IDENTITY` 或 `--identity` 时，也可能是密信需要的是密码。
-- **用私钥接收时退出码 `5`**：私钥和密信对不上。密信仍是未打开的状态。
+- **用私钥接收时退出码 `5`**：私钥和密信对不上。密信仍是未打开的状态，提示以 `Ciphertext was NOT deleted.` 结尾。
 - **接收时退出码 `6`**：有一部分内容没能保存。日志里会写明缺了什么，以及在什么时间之前可以重新接收，最多是打开后 5 分钟。见[有内容没能保存时](CLI_GUIDE.zh-CN.md#有内容没能保存时)。
-- **使用 `--email-to` 发送时退出码 `7`**：密信已经创建，但邮件没有发出或无法确认。文件里的 `id` 就是密信的 ID。如果文件里的 `email` 是 `unconfirmed`，收件人可能收到了邮件，也可能没有收到。
-- **输出文件写不进去**，例如磁盘已满：密信已经创建，但输出里的值会丢失。使用 `--email-to` 时，报错会说明邮件有没有发出，以及要不要重新发送。
+- **使用 `--email-to` 或 `--email` 发送时退出码 `7`**：密信已经创建，但邮件没有发出或无法确认。文件里的 `id` 就是密信的 ID。如果文件里的 `email` 是 `unconfirmed`，收件人可能收到了邮件，也可能没有收到。
+- **输出文件写不进去**，例如磁盘已满：密信已经创建，但输出里的值会丢失。使用 `--email-to` 或 `--email` 时，报错会说明邮件有没有发出，以及要不要重新发送。
 - **找不到 `secrex`**：在 GitHub 的 Ubuntu runner 上，安装后马上就能用，在同一个 step 里也可以。在其他 runner 上，请在安装的 step 里加上这一行，从下一个 step 开始生效：
 
   ```sh

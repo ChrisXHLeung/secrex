@@ -52,9 +52,8 @@ func lstatPrivateFile(dir, name string) (string, os.FileInfo, error) {
 	return path, info, nil
 }
 
-// ReplacePrivateFile atomically creates or replaces dir/name with a 0600 file, creating dir (0700)
-// if needed. Existing symlinks are rejected, never followed.
-func ReplacePrivateFile(dir, name string, data []byte) error {
+// CreatePrivateDir creates dir if needed and gives it 0700 permissions. A symlink is rejected.
+func CreatePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, privateDirMode); err != nil {
 		return fmt.Errorf("cannot create private directory: %w", err)
 	}
@@ -65,6 +64,15 @@ func ReplacePrivateFile(dir, name string, data []byte) error {
 		if err := os.Chmod(dir, privateDirMode); err != nil {
 			return fmt.Errorf("cannot restrict private directory permissions: %w", err)
 		}
+	}
+	return nil
+}
+
+// ReplacePrivateFile atomically creates or replaces dir/name with a 0600 file, creating dir (0700)
+// if needed. Existing symlinks are rejected, never followed.
+func ReplacePrivateFile(dir, name string, data []byte) error {
+	if err := CreatePrivateDir(dir); err != nil {
+		return err
 	}
 	path, _, err := lstatPrivateFile(dir, name)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
