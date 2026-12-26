@@ -23,7 +23,7 @@ Windows（x64）在 Git Bash 或 WSL 里运行，Linux（x64）和 Apple 芯片�
 
 ## 用短码发送
 
-收件人运行这条命令，并让它一直开着：
+两个人正在一起排障，其中一人需要对方提供一个密码。收件人运行这条命令，并让它一直开着：
 
 ```sh
 secrex receive --wait --host secrex.example.com
@@ -106,6 +106,12 @@ Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 
 
 密信（你发送的内容）只能打开一次。文字只显示，不会保存。密码输错不会用掉密信。标题和附带的文件或文件夹会存进新建的文件夹，名字是当时的日期和时间，例如 `secrex-20300101-091500`。
 
+如果要发送文件或文件夹，而不是输入文字，发件人加上 `--attach`：
+
+```sh
+secrex send --attach certificates --host secrex.example.com
+```
+
 ## 用公钥发送，不需要密码
 
 收件人先生成一次密钥对：
@@ -120,16 +126,16 @@ Public key:
 age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
 ```
 
-真正的公钥是一行文字，大约 2,000 个字符。收件人把它交给发件人，例如放在文件里。发件人写公钥本身或文件的路径都行：
+真正的公钥是一行文字，大约 2,000 个字符。收件人把它交给发件人，例如放在文件里。发件人写公钥本身或文件的路径都行。这里的文件是 `partner.pub`，发送的是 `certificates` 文件夹：
 
 ```sh
-secrex send --to-key recipient.txt --host secrex.example.com
+secrex send --to-key partner.pub --attach certificates --host secrex.example.com
 ```
 
 如果收件人在 GitHub 上有 SSH 公钥，知道对方的用户名就够了，收件人也不用运行 `secrex keygen`：
 
 ```sh
-secrex send --to-github octocat --host secrex.example.com
+secrex send --to-github octocat --attach certificates --host secrex.example.com
 ```
 
 这两种情况下，输出里没有密码，而是有一行 `Public keys:`。收件人只需要 ID，运行一条命令，Secrex 会自动找到私钥：
@@ -139,6 +145,16 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
 `secrex keygen` 生成的是后量子混合密钥（ML-KEM-768 加 X25519）。还支持哪些密钥，以及 Secrex 在哪里找私钥，见[公钥](docs/CLI_GUIDE.zh-CN.md#公钥)。
+
+## 撤回密信
+
+发件人附错了文件夹，还没有人打开密信。发件人把 `secrex send` 输出里的撤回码（`Revoke code`）存进文件 `revoke.txt`，然后运行：
+
+```sh
+secrex revoke --revoke-file revoke.txt --host secrex.example.com
+```
+
+屏幕上显示 `Unopened secret revoked.`，这封密信就打不开了。已经打开过的密信不能撤回。详细说明见[撤回密信](docs/CLI_GUIDE.zh-CN.md#撤回密信)。
 
 ## 部署自己的 Server
 
@@ -193,14 +209,12 @@ CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后
 
 `secrex.scaletag.top` 运行的是另一套 Server，代码不在本仓库。它用同样的方式处理加密内容，上面的命令去掉 `--host` 就能用于它。同一个 CLI 也支持它的额外功能，这些功能开源 Server 都没有：
 
-- **账户和 API token。** 用 `secrex token set` 把 token 保存在你的电脑上。只有发件人需要注册，收件人不需要。
-- **发送记录页面**，可以看到每封密信有没有被读过。
-- **邮件。** `--email-to sam@example.com` 把 ID 和打开方法发到收件人的邮箱。邮件里没有密码，由你另外告诉收件人。每个账户在任意 24 小时内最多发 10 封，**发送记录**页面会显示还剩几封。不发邮件的发送不计入。
-- **预设 key**，约定一个 key，用于多封密信。
-- **`secrex init`** 用网站上的一次性接入码设置一台电脑：保存 API token，生成密钥对，并发布公钥。[详细说明](docs/CLI_GUIDE.zh-CN.md#设置一台电脑)
-- **收件箱。** `secrex inbox` 列出有账户的发件人用 `--to` 发给你账户的未读密信，用 `secrex receive <ID>` 打开。[详细说明](docs/CLI_GUIDE.zh-CN.md#收件箱)
-- **发布公钥。** `secrex keygen --publish` 生成密钥对，并把公钥发布到你的账户。`secrex key publish`、`secrex key list` 和 `secrex key delete` 管理已发布的公钥。`secrex send --to sam@example.com` 用这个邮箱对应账户的公钥加密，发件人不需要账户。使用 API token 时，加上 `--email` 还会把 ID 发到这个邮箱。[详细说明](docs/CLI_GUIDE.zh-CN.md#账户的公钥)
-- **没有账户时投递公钥。** `secrex keygen --publish --to sam@example.com --from alex@example.org` 生成密钥对，并把公钥提交给 `sam@example.com` 的账户。账户主人在 24 小时内到网站上确认，之后就能发给 `alex@example.org`。[详细说明](docs/CLI_GUIDE.zh-CN.md#没有账户时投递公钥)
+- **账户和 API token**，用 [`secrex init`](docs/CLI_GUIDE.zh-CN.md#设置一台电脑) 或 `secrex token set` 保存在电脑上。网站会列出发送过的密信，以及每封有没有被读过。
+- **[账户的公钥](docs/CLI_GUIDE.zh-CN.md#账户的公钥)**，只要知道账户的邮箱就能发送。
+- **[没有账户的人投递的公钥](docs/CLI_GUIDE.zh-CN.md#没有账户时投递公钥)**，由账户主人在网站上确认。
+- **[收件箱](docs/CLI_GUIDE.zh-CN.md#收件箱)**，列出发给账户的未读密信。
+- **[邮件](docs/CLI_GUIDE.zh-CN.md#发邮件给收件人)**，把 ID 发到收件人的邮箱，邮件里没有密码。
+- **[预设 key](docs/CLI_GUIDE.zh-CN.md#使用预设-key)**，约定一个 key，用于多封密信。
 - **GitHub Actions OIDC**，job 里[不用存 token](docs/CI.zh-CN.md#github-actions-里不用存-token) 就能发送。
 - **网站有 9 种语言**，登录时可以选用两步验证。
 

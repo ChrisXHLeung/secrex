@@ -23,7 +23,7 @@ Run it in Git Bash or WSL on Windows (x64), or in the terminal on Linux (x64) or
 
 ## Send with a code
 
-The recipient runs this command and leaves it open:
+Two people are solving a problem together, and one of them needs a password from the other. The recipient runs this command and leaves it open:
 
 ```sh
 secrex receive --wait --host secrex.example.com
@@ -106,6 +106,12 @@ Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 
 
 This works only once. The text is shown but not saved. A mistyped password does not use up the secret. A title and an attached file or folder are saved in a new folder named after the date and time, such as `secrex-20300101-091500`.
 
+To send a file or folder instead of typing text, the sender adds `--attach`:
+
+```sh
+secrex send --attach certificates --host secrex.example.com
+```
+
 ## Send to a public key, without a password
 
 The recipient creates a key pair once:
@@ -120,16 +126,16 @@ Public key:
 age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
 ```
 
-The real public key is one line of about 2,000 characters. The recipient gives it to the sender, for example in a file. The sender uses the key itself or the path of the file:
+The real public key is one line of about 2,000 characters. The recipient gives it to the sender, for example in a file. The sender uses the key itself or the path of the file, here `partner.pub`, and sends the folder `certificates`:
 
 ```sh
-secrex send --to-key recipient.txt --host secrex.example.com
+secrex send --to-key partner.pub --attach certificates --host secrex.example.com
 ```
 
 If the recipient has SSH keys on GitHub, their user name is enough, and they do not need `secrex keygen`:
 
 ```sh
-secrex send --to-github octocat --host secrex.example.com
+secrex send --to-github octocat --attach certificates --host secrex.example.com
 ```
 
 In both cases, the output has a `Public keys:` line instead of a password. The recipient needs only the ID and runs one command, which finds the private key by itself:
@@ -139,6 +145,16 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
 The keys from `secrex keygen` are post-quantum hybrid keys (ML-KEM-768 with X25519). Which other keys work, and where Secrex looks for the private key: [Public keys](docs/CLI_GUIDE.md#public-keys)
+
+## Cancel a secret
+
+The sender has attached the wrong folder, and nobody has opened the secret yet. The sender saves the `Revoke code` from the output of `secrex send` in the file `revoke.txt` and runs:
+
+```sh
+secrex revoke --revoke-file revoke.txt --host secrex.example.com
+```
+
+Secrex shows `Unopened secret revoked.`, and the secret can no longer be opened. This does not work once it has been opened. Details: [Cancel a secret](docs/CLI_GUIDE.md#cancel-a-secret)
 
 ## Run your own server
 
@@ -193,14 +209,12 @@ With `--to-code`, the public key comes from the recipient's `secrex receive --wa
 
 `secrex.scaletag.top` runs a different server, whose code is not in this repository. It handles encrypted content in the same way, and all commands above work with it without `--host`. The same CLI also supports its extra features, which the open-source server does not have:
 
-- **Accounts and API tokens.** `secrex token set` saves a token on your computer. Only the sender needs an account, never the recipient.
-- **`secrex init`** sets up a computer with a one-time setup code from the website: it saves an API token, creates a key pair, and publishes the public key. [Details](docs/CLI_GUIDE.md#set-up-a-computer)
-- **Inbox.** `secrex inbox` lists the unread secrets that senders with an account sent to yours with `--to`. `secrex receive <ID>` opens one. [Details](docs/CLI_GUIDE.md#inbox)
-- **Sent secrets page**, which shows whether each secret was read.
-- **Email.** `--email-to sam@example.com` emails the ID and instructions to the recipient. The email does not contain the password; you give it to the recipient separately. An account can send at most 10 emails in any 24 hours, and the **Sent secrets** page shows how many are left. Sending without email does not count.
-- **Preset keys**, to use one agreed key for many secrets.
-- **Published public keys.** `secrex keygen --publish` creates a key pair and publishes the public key for your account. `secrex key publish`, `secrex key list`, and `secrex key delete` manage the published keys. `secrex send --to sam@example.com` encrypts for the keys of the account with this email address, and the sender needs no account. With an API token, `--email` also emails the ID to this address. [Details](docs/CLI_GUIDE.md#public-keys-of-an-account)
-- **Deliver a public key without an account.** `secrex keygen --publish --to sam@example.com --from alex@example.org` creates a key pair and submits the public key to the account of `sam@example.com`. Its owner confirms it on the website within 24 hours and can then send to `alex@example.org`. [Details](docs/CLI_GUIDE.md#deliver-a-public-key-without-an-account)
+- **Accounts and API tokens**, saved on a computer with [`secrex init`](docs/CLI_GUIDE.md#set-up-a-computer) or `secrex token set`. The website lists the sent secrets and shows whether each was read.
+- **[Published public keys](docs/CLI_GUIDE.md#public-keys-of-an-account)**, to send with only the email address of an account.
+- **[Public keys from people without an account](docs/CLI_GUIDE.md#deliver-a-public-key-without-an-account)**, which the owner of an account confirms on the website.
+- **[Inbox](docs/CLI_GUIDE.md#inbox)**, a list of the unread secrets that were sent to an account.
+- **[Email](docs/CLI_GUIDE.md#send-by-email)** to the recipient with the ID, without the password.
+- **[Preset keys](docs/CLI_GUIDE.md#use-a-preset-key)**, to use one agreed key for many secrets.
 - **GitHub Actions OIDC**, to send from a job [without a stored token](docs/CI.md#github-actions-without-a-stored-token).
 - **Website in 9 languages**, with optional two-factor authentication for signing in.
 
