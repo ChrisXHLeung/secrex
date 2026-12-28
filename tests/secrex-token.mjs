@@ -4662,8 +4662,8 @@ async function interactiveMenu() {
   ], {}, { cwd: menuDir });
   const soInitReqs = sent(soInitRes).requests;
   const lastInboxLine = soInitRes.screen.slice(soInitRes.screen.lastIndexOf('1) Browse inbox'), soInitRes.screen.lastIndexOf('1) Browse inbox') + 80);
-  const so403Home = await homeWith('it-sendonly-403', shortToken, defaultHost);
-  const so403Res = await terminal(so403Home, ['-it'], [
+  replies = { inbox: [403, { error: 'token_scope' }] };
+  const so403Res = await terminal(tokenHome, ['-it'], [
     { text: 'q) Quit', send: '2\r' },
     { text: '1) Browse inbox', send: '1\r' },
     { text: 'Press Enter to continue.', send: '\r' },
@@ -4671,10 +4671,11 @@ async function interactiveMenu() {
     { text: '1) Browse inbox  (this token can only send)', send: 'b\r' },
     { text: 'q) Quit', times: 3, send: 'q\r' },
   ], {}, { cwd: menuDir });
+  replies = {};
   check('session send_only disables inbox/keys and resets on token change', {
     init_send_only_requests: [['init', defaultHost, 'none', 201]],
     init_exit: 0, reset_after_replace: true,
-    runtime_403_exit: 0, runtime_403_requests: [['inbox', defaultHost, 'short token', 403]],
+    runtime_403_exit: 0, runtime_403_requests: [['inbox', defaultHost, 'token A', 403]],
   }, {
     init_send_only_requests: soInitReqs,
     init_exit: soInitRes.exit_code,
@@ -5009,7 +5010,7 @@ async function interactiveMenu() {
   ], {}, { cwd: menuDir });
   check('read-only status and key list stay in menu', {
     exit_code: 0,
-    requests: [['status', defaultHost, 'token A', 200], ['key list', defaultHost, 'token A', 200]],
+    requests: [['status', defaultHost, 'token A', 200], ['key list', defaultHost, 'token A', 200], ['key list', defaultHost, 'token A', 200]],
     ...terminalClean,
   }, {
     ...sent(result),
