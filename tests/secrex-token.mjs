@@ -109,6 +109,7 @@ async function group(name, fn) {
   directory = {};
   setupCodes.clear();
   inboxItems = [];
+  onCreate = null;
   try {
     await fn();
   } catch (error) {
@@ -130,6 +131,7 @@ let published; // the public keys of the account
 let directory; // the public keys that anyone can look up, by email address
 const setupCodes = new Set(); // each works once
 let inboxItems; // what waits for the account
+let onCreate = null; // optional one-shot hook invoked during create before replying 201
 let watchedTmp = null; // the CLI's temporary directory, inspected while a request is in flight
 const arrived = join(root, 'request-arrived');
 const accountSalt = 'A'.repeat(43);
@@ -303,6 +305,9 @@ function answer({ action, check_label, accepts_attachment }, id, auth, body) {
   }
   shares.set(payload.id, { payload, expiresAt, ...(wait && { claim: payload.claim, strict: true }) });
   createdIds.add(payload.id);
+  const hook = onCreate;
+  onCreate = null;
+  hook?.(payload);
   return [201, { id: payload.id, revocable: true, expiresAt }];
 }
 
@@ -4271,17 +4276,25 @@ async function senderShown() {
 
 async function helpText() {
   const home = makeHome('help');
+  const corrupt = await homeWith('help-corrupt', tokenA, defaultHost);
+  writeFileSync(join(corrupt.tokens, storedFiles(corrupt)[0]), '{');
   // The commands or flags below every heading. Longer explanations are indented further.
   const sections = text => text.split('\n\n').map(block => block.split('\n')).filter(([heading]) => /^\S.*:$/.test(heading))
     .map(([heading, ...rows]) => [heading, rows.map(row => /^ {2}((?:--)?[a-z][\w-]*)/.exec(row)?.[1]).filter(Boolean)]);
-  let result = await run(home, ['--help']);
-  const root = sections(result.stdout).filter(([heading]) => ['Commands:', 'Manual / advanced:'].includes(heading));
+  let result = await run(corrupt, ['--help']);
+  const rootHelp = result.stdout;
+  const root = sections(rootHelp).filter(([heading]) => ['Commands:', 'Manual / advanced:'].includes(heading));
   check('secrex --help: the four main commands come first', {
     exit_code: 0, requests: [], stderr: '', interrupted: true,
     sections: [['Commands:', ['init', 'send', 'inbox', 'receive']], ['Manual / advanced:', ['status', 'token', 'key', 'keygen', 'end', 'revoke', 'version']]],
-  }, { ...sent(result), stderr: result.stderr, interrupted: /^ {2}130 {2}'receive --wait' stopped with Ctrl\+C$/m.test(result.stdout), sections: root }, result);
+  }, { ...sent(result), stderr: result.stderr, interrupted: /^ {2}130 {2}'receive --wait' or '-it' stopped with Ctrl\+C$/m.test(rootHelp), sections: root }, result);
 
-  result = await run(home, ['send', '--help']);
+  const bare = await run(corrupt, [], { stdin: 'open pipe' });
+  check('bare secrex prints root help to stderr', {
+    exit_code: 2, requests: [], stdout: '', same_as_root_help: true,
+  }, { ...sent(bare), stdout: bare.stdout, same_as_root_help: bare.stderr === rootHelp }, bare);
+
+  result = await run(corrupt, ['send', '--help']);
   const groups = ['Recipient mode (choose one):', 'Notification (optional):', 'Content:'];
   check('send --help: flags by purpose', {
     exit_code: 0, requests: [], stderr: '', sections: [
@@ -4305,6 +4318,393 @@ async function helpText() {
       ...outcome, stderr: result.stderr, usage: result.stdout.split('\n').slice(0, 2), same_as_flag: same.exit_code === 0 && same.stdout === result.stdout,
     }, result);
   }
+
+  const topics = ['init', 'send', 'inbox', 'receive', 'status', 'token', 'key', 'keygen', 'end', 'revoke', 'version', '-it'];
+  const pages = new Map([['root', rootHelp]]);
+  const pageIssues = [];
+  const shortHelp = await run(corrupt, ['-h']);
+  const wordHelp = await run(corrupt, ['help']);
+  if (shortHelp.exit_code !== 0 || shortHelp.stdout !== rootHelp || shortHelp.stderr !== '' || requests.length !== 0) pageIssues.push('-h mismatch');
+  if (wordHelp.exit_code !== 0 || wordHelp.stdout !== rootHelp || wordHelp.stderr !== '' || requests.length !== 0) pageIssues.push('help mismatch');
+  for (const topic of topics) {
+    const viaHelp = await run(corrupt, ['help', topic]);
+    const viaHelpReqs = requests.length;
+    const viaFlag = await run(corrupt, [topic, '--help']);
+    const viaFlagReqs = requests.length;
+    if (viaHelp.exit_code !== 0 || viaHelp.stderr !== '' || viaHelpReqs !== 0) pageIssues.push(`help ${topic} failed`);
+    if (viaFlag.exit_code !== 0 || viaFlag.stderr !== '' || viaFlagReqs !== 0) pageIssues.push(`${topic} --help failed`);
+    if (viaHelp.stdout !== viaFlag.stdout) pageIssues.push(`${topic} help/--help differ`);
+    pages.set(topic, viaHelp.stdout);
+  }
+  const over80 = [];
+  const missingExitCodes = [];
+  for (const [name, text] of pages) {
+    for (const line of text.split('\n')) {
+      if (line.length > 80) over80.push(`${name}:${line.length}`);
+    }
+    if (!text.includes('\nExit codes:\n')) missingExitCodes.push(name);
+  }
+  const exitSection = text => text.split('\nExit codes:\n')[1] ?? '';
+  const exitCodesOf = text => [...exitSection(text).matchAll(/^ {2}(\d+)\b/gm)].map(m => m[1]);
+  const tokenCodes = exitCodesOf(pages.get('token'));
+  const inboxCodes = exitCodesOf(pages.get('inbox'));
+  const sendHelp = pages.get('send');
+  check('all 13 help pages fit 80 columns and list exit codes', {
+    issues: [], over80: [], missing_exit_codes: [],
+    token_no_3_or_4: true, inbox_has_2_3_4_6: true,
+    end_usage: true, revoke_usage: true, send_quota: true,
+  }, {
+    issues: pageIssues, over80, missing_exit_codes: missingExitCodes,
+    token_no_3_or_4: !tokenCodes.includes('3') && !tokenCodes.includes('4'),
+    inbox_has_2_3_4_6: ['2', '3', '4', '6'].every(code => inboxCodes.includes(code)),
+    end_usage: pages.get('end').startsWith('Usage:\n'),
+    revoke_usage: pages.get('revoke').startsWith('Usage:\n'),
+    send_quota: sendHelp.includes('10 emails') && sendHelp.includes('24 hours'),
+  });
+
+  for (const [name, args, stderr] of [
+    ['help unknown topic', ['help', 'not-a-command'],
+      'error: unknown help topic (use init, send, inbox, receive, status, token, key, keygen, end, revoke, version, or -it)\n'],
+    ['help with two topics', ['help', 'send', 'receive'], 'error: help accepts at most one subcommand\n'],
+  ]) {
+    result = await run(corrupt, args);
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+}
+
+async function interactiveMenuRefused() {
+  const corrupt = await homeWith('it-refused', tokenA, defaultHost);
+  writeFileSync(join(corrupt.tokens, storedFiles(corrupt)[0]), '{');
+  const unknown = "error: unknown command (run 'secrex --help' for usage)\n";
+  for (const args of [['-i'], ['-t'], ['-ti'], ['-it=true'], ['--it'], ['--host', A, '-it']]) {
+    const result = await run(corrupt, args);
+    check(`unknown command: ${args.join(' ')}`, { exit_code: 2, requests: [], stdout: '', stderr: unknown, arg_echoed: false }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr,
+      arg_echoed: args.some(arg => arg !== '-it' && arg !== '--host' && (result.stdout + result.stderr).includes(arg)),
+    }, result);
+  }
+
+  for (const [name, args, marker, stderr] of [
+    ['extra positional argument', ['-it', 'secret-arg-9182'], 'secret-arg-9182',
+      "error: secrex -it accepts only --host (run 'secrex -it --help' for usage)\n"],
+    ['unknown flag', ['-it', '--secret-flag-9182'], 'secret-flag-9182',
+      "error: invalid flags for -it (run 'secrex -it --help' for usage)\n"],
+    ['invalid --host', ['-it', '--host', 'http://bad-host-9182.example'], 'bad-host-9182',
+      'error: invalid origin: host must be a valid HTTPS domain name\n'],
+  ]) {
+    const result = await run(corrupt, args);
+    check(`-it ${name}`, { exit_code: 2, requests: [], stdout: '', stderr, marker_shown: false },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr, marker_shown: leaks(result, marker) }, result);
+  }
+
+  const needsTty = "error: secrex -it needs a terminal; see 'secrex --help'\n";
+  const piped = await run(corrupt, ['-it']);
+  check('-it without a terminal (piped)', { exit_code: 2, requests: [], stdout: '', stderr: needsTty },
+    { ...sent(piped), stdout: piped.stdout, stderr: piped.stderr }, piped);
+
+  if (!windows) {
+    const nullIn = await run(corrupt, ['-it'], { stdin: 'null device' });
+    check('-it with /dev/null stdin', { exit_code: 2, requests: [], stdout: '', stderr: needsTty },
+      { ...sent(nullIn), stdout: nullIn.stdout, stderr: nullIn.stderr }, nullIn);
+
+    const outNull = await terminal(corrupt, ['-it'], [], {}, { redirect: { stdout: '/dev/null' } });
+    check('-it with /dev/null stdout', { exit_code: 2, requests: [], shown: true },
+      { ...sent(outNull), shown: outNull.screen.includes(needsTty.trim()) }, outNull);
+
+    const errFile = join(corrupt.tmp, 'it-stderr.txt');
+    const errRedir = await terminal(corrupt, ['-it'], [], {}, { redirect: { stderr: errFile } });
+    check('-it with non-terminal stderr', { exit_code: 2, requests: [], stderr: needsTty },
+      { ...sent(errRedir), stderr: existsSync(errFile) ? read(errFile, 'utf8') : 'missing' }, errRedir);
+  }
+}
+
+async function interactiveMenu() {
+  const menuDir = join(root, 'menu-work');
+  mkdirSync(menuDir, { recursive: true });
+  const secretBody = 'menu-secret-body-7391';
+  const msgFile = 'menu-msg-7391.txt';
+  const attFile = 'menu-att-7391.txt';
+  writeFileSync(join(menuDir, msgFile), `${secretBody}\n`);
+  writeFileSync(join(menuDir, attFile), 'attachment-content-7391\n');
+
+  const guestHome = makeHome('it-guest');
+  const tokenHome = await homeWith('it-token', tokenA, defaultHost);
+  const hostAHome = await homeWith('it-host-a', tokenA, A);
+
+  let result = await terminal(guestHome, ['-it'], [{ text: 'q) Quit', send: 'q\r' }], {}, { cwd: menuDir });
+  check('main menu: q quits', { exit_code: 0, requests: [], ...terminalClean },
+    { ...sent(result), ...terminalAfter(result) }, result);
+
+  result = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '7\r' },
+    { text: '1) Create a key pair (keygen)', send: '1\r' },
+    { text: 'Create a key pair now? [y/N]:', send: 'n\r' },
+    { text: '1) Create a key pair (keygen)', times: 2, send: 'b\r' },
+    { text: 'q) Quit', times: 2, send: 'q\r' },
+  ], {}, { cwd: menuDir });
+  check('back and [y/N] decline do nothing', { exit_code: 0, requests: [], identity_created: false, ...terminalClean },
+    { ...sent(result), identity_created: existsSync(identityOf(guestHome)), ...terminalAfter(result) }, result);
+
+  result = await terminal(guestHome, ['-it'], [{ text: 'q) Quit', send: '\x03' }], {}, { cwd: menuDir });
+  check('Ctrl+C during navigation', { exit_code: 130, requests: [], stopped: true, ...terminalClean },
+    { ...sent(result), stopped: result.screen.includes('Stopped. Nothing was done.'), ...terminalAfter(result) }, result);
+
+  result = await terminal(guestHome, ['-it'], [{ text: 'q) Quit', send: windows ? '\x1a\r' : '\x04' }], {}, { cwd: menuDir });
+  check('EOF during navigation', { exit_code: 2, requests: [], ended: true, ...terminalClean },
+    { ...sent(result), ended: result.screen.includes('error: input ended; nothing was done'), ...terminalAfter(result) }, result);
+
+  if (linux) {
+    result = await terminal(guestHome, ['-it'], [
+      { text: 'q) Quit', send: '1\r' },
+      { text: 'Choose [2]:', send: '1\r' },
+      { text: 'Choose [2]:', times: 2, send: 'b\r' },
+      { text: 'q) Quit', times: 2, send: 'q\r' },
+    ], { TERM: 'dumb' }, { cwd: menuDir });
+    check('TERM=dumb disables text editor', {
+      exit_code: 0, requests: [], default_file: true, editor_off: true, refused_1: true, ...terminalClean,
+    }, {
+      ...sent(result),
+      default_file: result.screen.includes('Choose [2]:'),
+      editor_off: result.screen.includes('(not available in this terminal)'),
+      refused_1: result.screen.includes('This choice is not available here.'),
+      ...terminalAfter(result),
+    }, result);
+  }
+
+  const recipientChoice = async (home, args, firstSteps = [{ text: 'q) Quit', send: '1\r' }]) => {
+    const out = await terminal(home, ['-it', ...args], [
+      ...firstSteps,
+      { text: 'Send - what do you send?', send: '2\r' },
+      { text: 'Path of the text file:', send: `${msgFile}\r` },
+      { text: 'Attach a file or folder too?', send: '\r' },
+      { text: 'Who opens it?', send: '\x03' },
+    ], {}, { cwd: menuDir });
+    const tail = out.screen.slice(out.screen.lastIndexOf('Who opens it?'));
+    return { out, tail, reqs: requests.length };
+  };
+  const withTok = await recipientChoice(tokenHome, []);
+  const noTok = await recipientChoice(guestHome, []);
+  const selfHost = await recipientChoice(hostAHome, ['--host', A], [
+    { text: 'Choose [1]:', send: '4\r' },
+    { text: 'Choose [1]:', times: 2, send: '1\r' },
+  ]);
+  check('default recipient mode and self-hosted host', {
+    with_token_default_1: true, guest_default_4: true,
+    self_hosted_default_4: true, self_hosted_blocks_closed: true, requests: 0,
+  }, {
+    with_token_default_1: withTok.out.exit_code === 130 && withTok.tail.includes('Choose [1]:'),
+    guest_default_4: noTok.out.exit_code === 130 && noTok.tail.includes('Choose [4]:'),
+    self_hosted_default_4: selfHost.out.exit_code === 130 && selfHost.tail.includes('Choose [4]:')
+      && selfHost.tail.includes(`(${defaultHost} only)`),
+    self_hosted_blocks_closed: selfHost.out.screen.includes('This choice is not available here.'),
+    requests: withTok.reqs + noTok.reqs + selfHost.reqs,
+  }, selfHost.out);
+
+  const pwOkFile = 'menu-pw-ok-7391.txt';
+  const pwOkPath = join(menuDir, pwOkFile);
+  result = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r' },
+    { text: 'Send - what do you send?', send: '2\r' },
+    { text: 'Path of the text file:', send: `${msgFile}\r` },
+    { text: 'Attach a file or folder too?', send: `${attFile}\r` },
+    { text: 'Who opens it?', send: '\r' },
+    { text: 'Path of a new file for the password (0600):', send: `${pwOkFile}\r` },
+    { text: 'When does it expire', send: '4\r' },
+    { text: 'Save a revoke record', send: '\r' },
+    { text: 'Send now? [y/N]:', send: 'y\r' },
+  ], {}, { cwd: menuDir });
+  const savedPw = existsSync(pwOkPath) ? read(pwOkPath, 'utf8').trim() : '';
+  const afterSendOk = result.screen.slice(result.screen.indexOf('Send now?'));
+  check('send password mode with attachment, no leaks', {
+    exit_code: 0, requests: [['create', defaultHost, 'none', 201]],
+    has_attachment: true, pw_saved: true, password_shown: false, body_shown: false,
+    paths_in_output: false, template_ok: true, ...terminalClean,
+  }, {
+    ...sent(result),
+    has_attachment: createBody().attachment !== undefined,
+    pw_saved: savedPw.length >= 30,
+    password_shown: savedPw.length > 0 && result.screen.includes(savedPw),
+    body_shown: result.screen.includes(secretBody),
+    paths_in_output: [pwOkFile, msgFile, attFile].some(p => afterSendOk.includes(p)),
+    template_ok: afterSendOk.includes('Template for the same send (replace the words in capitals):')
+      && afterSendOk.includes('secrex send --expires 15m --message-file FILE --attach FILE --password-out PASSWORD_FILE'),
+    ...terminalAfter(result),
+  }, result);
+
+  const pwFail1 = 'menu-pw-fail1-7391.txt';
+  onCreate = () => writeFileSync(join(menuDir, pwFail1), 'taken');
+  result = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r' },
+    { text: 'Send - what do you send?', send: '2\r' },
+    { text: 'Path of the text file:', send: `${msgFile}\r` },
+    { text: 'Attach a file or folder too?', send: '\r' },
+    { text: 'Who opens it?', send: '\r' },
+    { text: 'Path of a new file for the password (0600):', send: `${pwFail1}\r` },
+    { text: 'When does it expire', send: '4\r' },
+    { text: 'Save a revoke record', send: '\r' },
+    { text: 'Send now? [y/N]:', send: 'y\r' },
+  ], {}, { cwd: menuDir });
+  const afterFail1 = result.screen.slice(result.screen.indexOf('Send now?'));
+  check('password file write fails without email', {
+    exit_code: 6, requests: [['create', defaultHost, 'none', 201]],
+    not_saved: true, path_hidden: true, password_shown: false, ...terminalClean,
+  }, {
+    ...sent(result),
+    not_saved: afterFail1.includes('Password:    NOT SAVED. Nobody can open this secret'),
+    path_hidden: afterFail1.includes('(the path you typed)') && !afterFail1.includes(pwFail1),
+    password_shown: /[A-Za-z0-9_-]{32,}/.test(afterFail1),
+    ...terminalAfter(result),
+  }, result);
+
+  const pwFail2 = 'menu-pw-fail2-7391.txt';
+  onCreate = () => writeFileSync(join(menuDir, pwFail2), 'taken');
+  result = await terminal(tokenHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r' },
+    { text: 'Send - what do you send?', send: '2\r' },
+    { text: 'Path of the text file:', send: `${msgFile}\r` },
+    { text: 'Attach a file or folder too?', send: '\r' },
+    { text: 'Who opens it?', send: '4\r' },
+    { text: 'Path of a new file for the password (0600):', send: `${pwFail2}\r` },
+    { text: 'Email the ID to an address?', send: `${recipient}\r` },
+    { text: 'When does it expire', send: '4\r' },
+    { text: 'Save a revoke record', send: '\r' },
+    { text: 'Send now? [y/N]:', send: 'y\r' },
+  ], {}, { cwd: menuDir });
+  const afterFail2 = result.screen.slice(result.screen.indexOf('Send now?'));
+  check('password file write fails with email', {
+    exit_code: 7, requests: [['create', defaultHost, 'token A', 201]],
+    not_saved: true, email_not_sent: true, path_hidden: true, password_shown: false, ...terminalClean,
+  }, {
+    ...sent(result),
+    not_saved: afterFail2.includes('Password:    NOT SAVED. Nobody can open this secret'),
+    email_not_sent: afterFail2.includes('Email:       not sent'),
+    path_hidden: afterFail2.includes('(the path you typed)') && !afterFail2.includes(pwFail2),
+    password_shown: /[A-Za-z0-9_-]{32,}/.test(afterFail2),
+    ...terminalAfter(result),
+  }, result);
+
+  result = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r' },
+    { text: 'Send - what do you send?', send: '2\r' },
+    { text: 'Path of the text file:', send: `${msgFile}\r` },
+    { text: 'Attach a file or folder too?', send: '\r' },
+    { text: 'Who opens it?', send: '1\r' },
+    { text: 'Email address of the account:', send: `${recipient}\r` },
+    { text: 'Not available: an email needs an API token.', send: '\r' },
+    { text: 'Who opens it?', times: 2, send: '\x03' },
+  ], {}, { cwd: menuDir });
+  const emailScreen = result.screen.slice(result.screen.indexOf(`Email the ID to ${recipient}?`));
+  check('guest --to: email screen defaults to b', {
+    exit_code: 130, requests: [], default_back: true, went_back: true, ...terminalClean,
+  }, {
+    ...sent(result),
+    default_back: emailScreen.includes('Choose [b]:'),
+    went_back: emailScreen.includes('Who opens it?'),
+    ...terminalAfter(result),
+  }, result);
+
+  const inboxKey = await postQuantumKey(tokenHome);
+  directory = { [recipient]: [inboxKey.publicKey] };
+  emailReply = [503, { error: 'email_failed' }];
+  result = await terminal(tokenHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r' },
+    { text: 'Send - what do you send?', send: '2\r' },
+    { text: 'Path of the text file:', send: `${msgFile}\r` },
+    { text: 'Attach a file or folder too?', send: '\r' },
+    { text: 'Who opens it?', send: '\r' },
+    { text: 'Email address of the account:', send: `${recipient}\r` },
+    { text: `Email the ID to ${recipient}?`, send: '\r' },
+    { text: 'When does it expire', send: '\r' },
+    { text: 'Save a revoke record', send: '\r' },
+    { text: 'Send now? [y/N]:', send: 'y\r' },
+  ], {}, { cwd: menuDir });
+  const afterExit7 = result.screen.slice(result.screen.indexOf('Send now?'));
+  const separateIdx = afterExit7.indexOf('Template for a new, separate send (replace the words in capitals):');
+  const templatePart = separateIdx >= 0 ? afterExit7.slice(separateIdx) : '';
+  check('exit 7: secret created, email failed', {
+    exit_code: 7,
+    requests: [['lookup', defaultHost, 'token A', 200], ['create', defaultHost, 'token A', 201], ['email', defaultHost, 'token A', 503]],
+    separate_template: true, placeholders_only: true, token_shown: false, body_shown: false, ...terminalClean,
+  }, {
+    ...sent(result),
+    separate_template: separateIdx >= 0 && templatePart.includes('secrex send --to EMAIL --email --expires 1d --message-file FILE'),
+    placeholders_only: !templatePart.includes(recipient) && !templatePart.includes(msgFile),
+    token_shown: result.screen.includes(tokenA),
+    body_shown: result.screen.includes(secretBody),
+    ...terminalAfter(result),
+  }, result);
+  emailReply = [200, { status: 'sent' }];
+
+  const openText = 'opened-via-hidden-link-7391';
+  const linkItem = place({ text: `${openText}\n` });
+  const hiddenLink = `https://${defaultHost}/secrex/${linkItem.id}#${linkItem.password}`;
+  result = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '2\r' },
+    { text: 'input is hidden', send: `${hiddenLink}\r` },
+    { text: 'Where should the text go?', send: '1\r' },
+    { text: `Open ${linkItem.id} now?`, send: 'y\r' },
+  ], {}, { cwd: menuDir });
+  check('open link with #password via hidden input', {
+    exit_code: 0, requests: [['claim', defaultHost, 'none', 200]],
+    text_shown: true, password_shown: false, template_ok: true, ...terminalClean,
+  }, {
+    ...sent(result),
+    text_shown: result.screen.includes(openText),
+    password_shown: passwordShown(result, linkItem),
+    template_ok: result.screen.includes('secrex receive SECREX_ID'),
+    ...terminalAfter(result),
+  }, result);
+
+  const placeEncrypted = (pub, text) => {
+    const master = randomBytes(32);
+    const placed = place({ text, key: master });
+    placed.share.recipientEnvelope = sealAge(master, pub).toString('base64url');
+    return placed;
+  };
+  const firstText = 'inbox-first-secret-7391';
+  const secondText = 'inbox-second-secret-7391';
+  const firstItem = placeEncrypted(inboxKey.publicKey, `${firstText}\n`);
+  const secondItem = placeEncrypted(inboxKey.publicKey, `${secondText}\n`);
+  inboxItems = [
+    { ...waitingItem('alice@example.com'), id: firstItem.id },
+    { ...waitingItem('bob@example.com'), id: secondItem.id },
+  ];
+
+  result = await terminal(tokenHome, ['-it'], [
+    { text: 'q) Quit', send: '4\r' },
+    { text: 'Open one? Type its number, or b:', send: 'b\r' },
+  ], {}, { cwd: menuDir });
+  check('inbox browse: back exits 0 without opening', {
+    exit_code: 0, requests: [['inbox', defaultHost, 'token A', 200]],
+    nothing_opened: true, ...terminalClean,
+  }, {
+    ...sent(result),
+    nothing_opened: result.screen.includes('Nothing was opened.'),
+    ...terminalAfter(result),
+  }, result);
+
+  result = await terminal(tokenHome, ['-it'], [
+    { text: 'q) Quit', send: '4\r' },
+    { text: 'Open one? Type its number, or b:', send: '2\r' },
+    { text: `Selected: ${secondItem.id}`, send: '1\r' },
+    { text: 'Where should the text go?', send: '1\r' },
+    { text: `Open ${secondItem.id} now?`, send: 'y\r' },
+  ], {}, { cwd: menuDir });
+  const claimedUrls = requests.filter(({ action }) => action === 'claim').map(({ url }) => url);
+  check('inbox browse: open chosen ID only', {
+    exit_code: 0,
+    requests: [['inbox', defaultHost, 'token A', 200], ['unlock', defaultHost, 'none', 200], ['claim', defaultHost, 'none', 200]],
+    claimed_urls: [`/api/secrex/${secondItem.id}/claim`],
+    opened_second: true, first_not_shown: true, token_shown: false, ...terminalClean,
+  }, {
+    ...sent(result),
+    claimed_urls: claimedUrls,
+    opened_second: result.screen.includes(secondText),
+    first_not_shown: !result.screen.includes(firstText) && !firstItem.share.session,
+    token_shown: result.screen.includes(tokenA),
+    ...terminalAfter(result),
+  }, result);
 }
 
 async function versionShown() {
@@ -4928,6 +5328,8 @@ const groups = [
   [3, 'I6 send --to with --email', accountEmail],
   [2, 'I7 the sender of a secret', senderShown],
   [3, 'H1 help', helpText],
+  [4, 'IM1 interactive menu refused', interactiveMenuRefused],
+  [4, 'IM2 interactive menu', interactiveMenu],
   [3, 'H2 version, and an old CLI', versionShown],
   [3, 'H3 secrex status', credentialStatus],
   [1, 'O1 send with GitHub Actions OIDC', oidcSent],
