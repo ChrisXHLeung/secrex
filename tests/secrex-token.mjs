@@ -254,6 +254,10 @@ function answer({ action, check_label, accepts_attachment }, id, auth, body) {
     return [200, { publicKeys: directory[JSON.parse(body).email] ?? [] }];
   }
   if (action === 'submit') return [202, { status: 'accepted' }];
+  if (action === 'status') {
+    if (auth === undefined) return [200, { authenticated: false, source: 'guest', scope: 'guest' }];
+    return accepted.has(auth.replace(/^Bearer /, '')) ? [200, { authenticated: true, source: 'token', scope: 'full' }] : [401, { error: 'invalid_token' }];
+  }
   if (action.startsWith('key ')) return answerAccountKeys(action, id, auth, body);
   if (action === 'init') return answerInit(body);
   if (action === 'inbox') {
@@ -313,7 +317,7 @@ function route({ method, url, headers }) {
   const fixed = {
     'POST /api/secrex/wait': 'wait', 'POST /api/secrex/public-keys/lookup': 'lookup', 'GET /api/secrex/account-keys': 'key list',
     'POST /api/secrex/account-keys': 'key publish', 'POST /api/secrex/init': 'init', 'GET /api/secrex/inbox': 'inbox',
-    'POST /api/secrex/public-keys/submit': 'submit',
+    'POST /api/secrex/public-keys/submit': 'submit', 'GET /api/secrex/status': 'status',
   }[`${method} ${url}`];
   if (fixed) return [fixed];
   if (method === 'GET') {
@@ -438,6 +442,16 @@ async function homeWith(name, token, host = A) {
 const corruptMessage = (action, host = A) => `error: failed to ${action} the API token for ${host}: the token file is `
   + `corrupted; run 'secrex token set --host ${host}' or 'secrex token delete --host ${host}'\n`;
 
+// The version that setup() builds into the CLI, and the two lines after an error that a version difference may have caused.
+const cliVersion = 'secrex-0123456789ab';
+const updateLine = 'Command that updates the CLI: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash\n';
+const serverNeedsUpdate = `the server needs an update, not this CLI (version ${cliVersion}).\n${updateLine}`;
+const skew = {
+  server: `If the server is an older version, ${serverNeedsUpdate}`,
+  accounts: `Only the closed-source server has this feature. If the server is an older version of it, ${serverNeedsUpdate}`,
+  cli: `This CLI (version ${cliVersion}) needs an update. The server does not.\n${updateLine}`,
+};
+
 // ---- Setup ----
 function findCurl() {
   for (const dir of process.env.PATH.split(delimiter)) {
@@ -476,7 +490,8 @@ const goBuild = (out, target, cwd, ldflags = '-s -w') => execFileSync('go',
 
 async function setup() {
   // receive --wait asks more often than in a release, so that the checks take less time.
-  goBuild(bin, './cmd/secrex', 'cli', '-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.waitPollInterval=100ms');
+  goBuild(bin, './cmd/secrex', 'cli', '-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.waitPollInterval=100ms '
+    + `-X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=${cliVersion}`);
   mkdirSync(recorder);
   goBuild(join(recorder, `curl${exe}`), resolve('tests/curl-recorder.go'), root);
   certificates();
@@ -1037,8 +1052,8 @@ const yourself = 'give the ID and the key to the recipient yourself in two diffe
 
 async function emailNotSent() {
   const home = await homeWith('email-failed', tokenA);
-  const notSent = cause => [['Email:       not sent'],
-    `error: the secret was created, but the email was not sent: ${cause}; ${yourself}\n`];
+  const notSent = (cause, hint = '') => [['Email:       not sent'],
+    `error: the secret was created, but the email was not sent: ${cause}; ${yourself}\n${hint}`];
   const unconfirmed = cause => [
     [`Email:       unconfirmed (it may or may not have been sent to ${recipient})`, ...passwordLines],
     'error: the secret was created, but it could not be confirmed whether the email was sent: '
@@ -1051,7 +1066,7 @@ async function emailNotSent() {
     ['404 not_found', [404, { error: 'not_found' }],
       notSent(server(404, 'the secret is no longer available to your account'))],
     ['404 no such endpoint', [404, { error: 'Endpoint not found.' }],
-      notSent(server(404, 'this server does not support sending email'))],
+      notSent(server(404, 'this server does not support sending email'), skew.accounts)],
     ['429', [429, { error: 'rate_limited' }], notSent(server(429, 'the email limit has been reached; try again later'))],
     ['503 email_failed', [503, { error: 'email_failed' }],
       notSent(server(503, 'the mail service did not accept the message'))],
@@ -2648,9 +2663,9 @@ async function presetKeyNotAccepted() {
   const invalidSalt = notChecked('invalid preset key response from server');
   const atSalt = status => [['salt', A, 'token A', status]];
   const atCreate = status => saltAnd(['create', A, 'token A', status]);
-  for (const [name, answers, exit_code, expected, message, { keys = [key], from = home, args = [], env = keyEnv(key) } = {}] of [
+  for (const [name, answers, exit_code, expected, message, { keys = [key], from = home, args = [], env = keyEnv(key), hint = '' } = {}] of [
     ['a server without preset keys', { salt: [404, { error: 'Endpoint not found.' }] }, 4, atSalt(404),
-      notChecked('server error (HTTP 404): this server does not support preset keys')],
+      notChecked('server error (HTTP 404): this server does not support preset keys'), { hint: skew.accounts }],
     ['an account without preset keys', {}, 4, atSalt(200),
       `your account has no preset keys; ${nothingCreated}; add this key on the website first, or send without a key of your own`, { keys: [] }],
     ['another key, from SECREX_KEY', {}, 4, atCreate(403), wrongKey(fromKeyEnv), { keys: [newKey()] }],
@@ -2673,7 +2688,7 @@ async function presetKeyNotAccepted() {
     accountKeys = keys;
     const output = `preset-failed-${++inputCount}`;
     const result = await send(from, A, [...keyOutputs(output), ...args], { env });
-    check(name, { exit_code, requests: expected, stdout: '', stderr: `error: ${message}\n`, output_files: false, temporary_files: [] }, {
+    check(name, { exit_code, requests: expected, stdout: '', stderr: `error: ${message}\n${hint}`, output_files: false, temporary_files: [] }, {
       ...sent(result), stdout: result.stdout, stderr: result.stderr.replace(/exit code \d+/, 'exit code <n>'),
       output_files: existsSync(join(work, `${output}.url`)), temporary_files: readdirSync(from.tmp),
     }, result);
@@ -3206,7 +3221,7 @@ async function unlockFails() {
   let result = await receiveIt('--identity', age.file);
   check('404 with --identity', { exit_code: 4, requests: noEnvelope, stdout: '',
     stderr: 'error: the private key from --identity cannot be used, because there is no unread secret for a public key with this ID; it may need a '
-      + 'password instead, was opened or cancelled, or has expired, or the server does not support public keys\n' },
+      + `password instead, was opened or cancelled, or has expired, or the server does not support public keys\n${skew.server}` },
   { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 
   replies = {};
@@ -3321,7 +3336,7 @@ async function waitInterrupted() {
   const result = await terminal(home, waitArgs(), [{ text: 'Press Ctrl+C to stop.', wait: 1, send: '\x03' }], {}, { redirect: { stdout } });
   const screen = squash(showCodes(result.screen));
   const shown = ['The code <code> is no longer valid.', 'error: interrupted; no secret was opened'];
-  check('Ctrl+C', { exit_code: 3, requests: [...polled, ...cancelledCode], stdout: '', codes: 0, shown, ...terminalClean }, {
+  check('Ctrl+C', { exit_code: 130, requests: [...polled, ...cancelledCode], stdout: '', codes: 0, shown, ...terminalClean }, {
     exit_code: result.exit_code, requests: flowOf(false), stdout: read(stdout, 'utf8'), codes: waits.size,
     shown: shown.filter(text => screen.includes(squash(text))), ...terminalAfter(result),
   }, result);
@@ -3381,7 +3396,7 @@ async function waitFails() {
   replies = { wait: noSuchEndpoint };
   let result = await run(home, waitArgs(), { cwd: emptyFolder() });
   check('receive --wait with a server without codes', {
-    exit_code: 4, requests: [['wait', A, 'none', 404]], stdout: '', stderr: `error: could not get a code: ${old}; no secret can be received\n`,
+    exit_code: 4, requests: [['wait', A, 'none', 404]], stdout: '', stderr: `error: could not get a code: ${old}; no secret can be received\n${skew.server}`,
   }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 
   const { publicKey } = await postQuantumKey(home);
@@ -3390,9 +3405,9 @@ async function waitFails() {
   const gone = `this code was already used or cancelled, or has expired, or it was never valid on this server; ${nothingCreated}; the recipient gets `
     + "a new code with 'secrex receive --wait'";
   const createFails = [asked(200), ['create', A, 'token A', 404]];
-  for (const [name, key, answers, expected, message] of [
+  for (const [name, key, answers, expected, message, hint = ''] of [
     ['a server without codes', undefined, { 'wait key': noSuchEndpoint }, [asked(404)],
-      `could not get the public key of the recipient with this code: ${old}; ${nothingCreated}`],
+      `could not get the public key of the recipient with this code: ${old}; ${nothingCreated}`, skew.server],
     ['a code that is not available', undefined, {}, [asked(404)], gone],
     ['a code that is used by someone else at the last moment', publicKey, { create: codeUnavailable }, createFails, gone],
     ['an answer with an age1 key', ageKeyPair().publicKey, {}, [asked(200)],
@@ -3402,7 +3417,7 @@ async function waitFails() {
     if (key) waits.set(code, { publicKey: key });
     replies = answers;
     result = await send(home, A, ['--to-code', code]);
-    check(`send to ${name}`, { exit_code: 4, requests: expected, stdout: '', stderr: `error: ${message}\n` },
+    check(`send to ${name}`, { exit_code: 4, requests: expected, stdout: '', stderr: `error: ${message}\n${hint}` },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
   }
 
@@ -3585,9 +3600,9 @@ async function sentToAccount() {
   }
 
   const invalidKey = `the server returned an invalid public key for ${recipient}; ${nothingCreated}`;
-  for (const [name, found, status, message, answers = {}] of [
+  for (const [name, found, status, message, answers = {}, hint = ''] of [
     ['a server without accounts', [], 404, `could not get the public key of ${recipient}: server error (HTTP 404): this server does not support public keys of accounts; `
-      + nothingCreated, { lookup: noSuchEndpoint }],
+      + nothingCreated, { lookup: noSuchEndpoint }, skew.accounts],
     ['no published key', [], 200, `no public key is published for ${recipient} on ${A}; ${nothingCreated}`],
     ['an age1 key next to a post-quantum key', [keys[0].publicKey, ageKeyPair().publicKey], 200, invalidKey],
     ['a damaged post-quantum key', [keys[0].publicKey.slice(0, -1)], 200, invalidKey],
@@ -3595,7 +3610,7 @@ async function sentToAccount() {
     directory = { [recipient]: found };
     replies = answers;
     const result = await sendIt(home, []);
-    check(name, { exit_code: 4, requests: [['lookup', A, 'token A', status]], stdout: '', stderr: `error: ${message}\n` },
+    check(name, { exit_code: 4, requests: [['lookup', A, 'token A', status]], stdout: '', stderr: `error: ${message}\n${hint}` },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
   }
 
@@ -3762,7 +3777,8 @@ async function deliverFails() {
   ]) {
     replies = { submit: reply };
     const result = await run(home, ['key', 'publish', '--to', owner, '--from', from, '--message', ...at(A)], { input: text });
-    const ending = again ? `. This command submits it again:\n  secrex key publish --to ${owner} --from ${shownFrom} --message --host ${A}\n` : '\n';
+    const ending = again ? `. This command submits it again:\n  secrex key publish --to ${owner} --from ${shownFrom} --message --host ${A}\n`
+      : `\n${problem.includes(unsupported) ? skew.accounts : ''}`;
     check(name, {
       exit_code, requests: submitted(reply === 'drop' ? undefined : reply[0]), message: text, stdout: '', stderr: `error: ${problem}${ending}`, text_shown: false,
     }, {
@@ -3806,7 +3822,7 @@ async function lookupRefused() {
   const invalid = (token, fix) => `server error (HTTP 401): ${token} is invalid or has been revoked, so ${nothingCreated}; ${fix}`;
   const failed = (status, problem) => `could not get the public key of ${recipient}: server error (HTTP ${status}): ${problem}; ${nothingCreated}`;
   const lookup = (auth, status) => ['lookup', A, auth, status];
-  for (const [name, from, env, reply, expected, message] of [
+  for (const [name, from, env, reply, expected, message, hint = ''] of [
     ['401, saved token', rejected, {}, undefined, [lookup('unknown token', 401)], invalid('the saved API token',
       `save a valid token with 'secrex token set --host ${A}', or send as a guest after 'secrex token delete --host ${A}'`)],
     ['401, SECREX_TOKEN before a valid saved token', home, envToken(revokedToken, A), undefined, [lookup('revoked token', 401)],
@@ -3814,7 +3830,7 @@ async function lookupRefused() {
     ['401, OIDC', home, oidcEnv(), [401, { error: 'invalid_token' }], signedIn(A, lookup('short token', 401)),
       invalid('the short-lived token for this job', 'run the job again')],
     ['403 token_scope', home, {}, [403, { error: 'token_scope' }], [lookup('token A', 403)], failed(403, 'this server does not accept this token for '
-      + 'getting public keys; it may be an older version that must be updated first')],
+      + 'getting public keys; it may be an older version that must be updated first'), skew.accounts],
     ['403 from a proxy', home, {}, [403, '<html>Forbidden</html>'], [lookup('token A', 403)],
       failed(403, 'the server, or a proxy in front of it, refused the request')],
     ['429', home, {}, [429, { error: 'rate_limited' }], [lookup('token A', 429)], failed(429, 'too many requests for public keys; try again later')],
@@ -3822,7 +3838,7 @@ async function lookupRefused() {
   ]) {
     replies = reply ? { lookup: reply } : {};
     const result = await run(from, ['send', ...at(A), '--message-file', 'message', '--to', recipient], { env });
-    check(name, { exit_code: 4, requests: expected, stdout: '', stderr: `error: ${message}\n`, tokens_shown: false, temporary_files: [] }, {
+    check(name, { exit_code: 4, requests: expected, stdout: '', stderr: `error: ${message}\n${hint}`, tokens_shown: false, temporary_files: [] }, {
       ...sent(result), stdout: result.stdout, stderr: result.stderr,
       tokens_shown: containsAny(result.stdout + result.stderr, [tokenA, unknownToken, revokedToken, shortToken]), temporary_files: readdirSync(from.tmp),
     }, result);
@@ -3891,7 +3907,7 @@ async function initDone() {
   check('existing: SECREX_SETUP_TOKEN before stdin, with a saved key and token', {
     exit_code: 0, requests: initSent(201), body: true, stderr: codeFromEnv, token_saved: true, key_unchanged: true, stdin_code_unused: true,
     in_process: false, variable: false, shown: false,
-    stdout: [`Replaced local token: ${mask(token)} (still active on server until revoked)`, ...machineLines('Unnamed', next),
+    stdout: [`Replaced local token: ${mask(token)} (still active on server until revoked at https://${A}/tokens)`, ...machineLines('Unnamed', next),
       `Key:      reused (0600) ${path}`, ...publishedLines('existing')],
   }, {
     ...sent(result), body: isDeepStrictEqual(initBody(), { setupCode: fromEnv, publicKey }), stderr: result.stderr, token_saved: savedAs(home, next),
@@ -4036,7 +4052,7 @@ async function initFails() {
     const home = makeHome(`init-fails-${++inputCount}`);
     const result = await init(home, [], { input: code });
     const ending = kept ? '. It is not known whether the server accepted the setup code. No API token was saved on this computer. The new private key '
-      + `stays in ${identityOf(home)}. If the setup code no longer works, create a new one on the website\n` : '. Nothing was saved.\n';
+      + `stays in ${identityOf(home)}. If the setup code no longer works, create a new one on the website\n` : `. Nothing was saved.\n${cause === unsupported ? skew.accounts : ''}`;
     check(name, {
       exit_code, requests: initSent(reply === 'drop' ? undefined : reply[0]), stdout: '', stderr: `${serverLine}error: ${cause}${ending}`,
       code_shown: false, tokens: [], private_key: kept,
@@ -4137,7 +4153,7 @@ async function inboxFails() {
   const server = (status, text) => `server error (HTTP ${status}): ${text}`;
   const needsApiToken = 'secrex inbox requires an API token (sxt_); OIDC tokens (sxs_) cannot read inbox.';
   const invalid = 'invalid inbox response from server';
-  for (const [name, message, exit_code, { reply, args = [], env }] of [
+  for (const [name, message, exit_code, { reply, args = [], env, hint = '' }] of [
     ['a short-lived token in SECREX_TOKEN', needsApiToken, 2, { env: envToken(shortToken, A) }],
     ['--oidc-rule', needsApiToken, 2, { args: ['--oidc-rule', oidcRule] }],
     ['SECREX_OIDC_RULE', needsApiToken, 2, { env: { SECREX_OIDC_RULE: oidcRule } }],
@@ -4145,12 +4161,12 @@ async function inboxFails() {
     ['an invalid ID', invalid, 3, { reply: [200, { items: [{ ...waitingItem('sam@example.com'), id: '../short' }] }] }],
     ['401', server(401, 'the saved API token is invalid or has been revoked'), 4, { reply: [401, { error: 'invalid_token' }] }],
     ['403', server(403, 'this token can only send secrets'), 4, { reply: [403, { error: 'token_scope' }] }],
-    ['404', server(404, "this server does not support 'secrex inbox'"), 4, { reply: noSuchEndpoint }],
+    ['404', server(404, "this server does not support 'secrex inbox'"), 4, { reply: noSuchEndpoint, hint: skew.accounts }],
     ['429', `${server(429, 'too many requests')}; try again in 5 minutes`, 4, { reply: [429, { error: 'rate_limited' }, { 'retry-after': '300' }] }],
   ]) {
     replies = reply ? { inbox: reply } : {};
     const result = await inbox(home, args, { env });
-    check(name, { exit_code, requests: reply ? inboxSent(reply[0]) : [], stdout: '', stderr: `error: ${message}\n` },
+    check(name, { exit_code, requests: reply ? inboxSent(reply[0]) : [], stdout: '', stderr: `error: ${message}\n${hint}` },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
   }
 }
@@ -4221,7 +4237,7 @@ async function accountEmail() {
   result = await sendIt(home, '--to', typed);
   check('an older server refuses the address', {
     exit_code: 4, requests: lookedUp(['create', A, 'token A', 400]), stdout: '', stderr: 'error: server error (HTTP 400): Invalid Secrex request. This server '
-      + 'may be an older version that does not support --to with an API token or OIDC. If so, it must be updated first. No secret was created.\n',
+      + `may be an older version that does not support --to with an API token or OIDC. If so, it must be updated first. No secret was created.\n${skew.accounts}`,
   }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 }
 
@@ -4255,9 +4271,9 @@ async function helpText() {
   let result = await run(home, ['--help']);
   const root = sections(result.stdout).filter(([heading]) => ['Commands:', 'Manual / advanced:'].includes(heading));
   check('secrex --help: the four main commands come first', {
-    exit_code: 0, requests: [], stderr: '',
-    sections: [['Commands:', ['init', 'send', 'inbox', 'receive']], ['Manual / advanced:', ['token', 'key', 'keygen', 'end', 'revoke']]],
-  }, { ...sent(result), stderr: result.stderr, sections: root }, result);
+    exit_code: 0, requests: [], stderr: '', interrupted: true,
+    sections: [['Commands:', ['init', 'send', 'inbox', 'receive']], ['Manual / advanced:', ['status', 'token', 'key', 'keygen', 'end', 'revoke', 'version']]],
+  }, { ...sent(result), stderr: result.stderr, interrupted: /^ {2}130 {2}'receive --wait' stopped with Ctrl\+C$/m.test(result.stdout), sections: root }, result);
 
   result = await run(home, ['send', '--help']);
   const groups = ['Recipient mode (choose one):', 'Notification (optional):', 'Content:'];
@@ -4274,6 +4290,7 @@ async function helpText() {
 
   for (const [command, usage] of [
     ['init', 'secrex init [--name <name>] [--send-only] [--host <host>]'], ['inbox', 'secrex inbox [--from <text>] [--json] [--host <host>]'],
+    ['status', 'secrex status [--json] [--host <host>]'], ['version', 'secrex version'],
   ]) {
     result = await run(home, ['help', command]);
     const outcome = sent(result);
@@ -4282,6 +4299,83 @@ async function helpText() {
       ...outcome, stderr: result.stderr, usage: result.stdout.split('\n').slice(0, 2), same_as_flag: same.exit_code === 0 && same.stdout === result.stdout,
     }, result);
   }
+}
+
+async function versionShown() {
+  const home = makeHome('version');
+  for (const argument of ['version', '--version']) {
+    const result = await run(home, [argument]);
+    check(argument, { exit_code: 0, requests: [], stdout: `secrex ${cliVersion}\n`, stderr: '' },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+
+  // What a server says to a CLI that is older than the attachment format.
+  const item = place(full);
+  item.share.reply = [426, { error: 'Update the Secrex CLI to open this secret.' }];
+  const result = await receiveIn(home, item, ['--stdout'], { from: 'argument' });
+  check('the server refuses an old CLI', {
+    exit_code: 4, requests: [['claim', A, 'none', 426]], stdout: '', files: {},
+    stderr: 'error: server error (HTTP 426): Update the Secrex CLI to open this secret. The secret was not opened. Update this CLI and run the same '
+      + `command again.\n${skew.cli}`,
+  }, { ...sent(result), stdout: result.stdout, files: tree(item.dir, item.share), stderr: result.stderr }, result);
+}
+
+// A server without this check is in secrex-e2e.mjs, and the real answers of the closed-source server are in its own tests.
+async function credentialStatus() {
+  const guestHome = makeHome('check-guest');
+  const home = await homeWith('check-saved', tokenB);
+  const { publicKey, privateKey } = await postQuantumKey(home);
+  const fingerprint = sha256Hex(publicKey);
+  const damaged = await homeWith('check-damaged', tokenB);
+  corrupt(damaged, '');
+  const accountKey = (id, text) => ({ id: `sxp_${id.repeat(16)}`, name: 'Laptop', fingerprint: sha256Hex(text), createdAt: Date.now() });
+  const other = accountKey('1', 'another key');
+  const own = accountKey('2', publicKey);
+  const asked = (auth, code = 200) => ['status', A, auth, code];
+  const listed = ['key list', A, 'token A', 200];
+  const report = values => ({
+    host: A, cliVersion, server: 'supported', localKey: { exists: true, path: identityOf(home), fingerprint }, cloudKeyMatch: 'skipped', ...values,
+  });
+  const check401 = 'error: server error (HTTP 401): the API token in SECREX_TOKEN is invalid or has been revoked\n';
+  for (const [name, from, env, expected, output, { keys = [], answers = {}, exit_code = 0, stderr = '' } = {}] of [
+    ['guest without a key', guestHome, {}, [asked('none')], report({
+      credentialSource: 'guest', credentialValid: null, scope: 'guest', localKey: { exists: false, path: identityOf(guestHome), fingerprint: null },
+    })],
+    ['SECREX_TOKEN, the key is published', home, envToken(tokenA, A), [asked('token A'), listed],
+      report({ credentialSource: 'env_token', credentialValid: true, scope: 'full', cloudKeyMatch: 'matched', cloudKeyId: own.id }), { keys: [other, own] }],
+    ['SECREX_TOKEN, the key is not published', home, envToken(tokenA, A), [asked('token A'), listed],
+      report({ credentialSource: 'env_token', credentialValid: true, scope: 'full', cloudKeyMatch: 'not_published' }), { keys: [other] }],
+    ['saved token that can only send', home, {}, [asked('token B')], report({ credentialSource: 'stored_token', credentialValid: true, scope: 'send_only' }),
+      { keys: [own], answers: { status: [200, { authenticated: true, source: 'token', scope: 'send_only' }] } }],
+    ['SECREX_OIDC_RULE outside GitHub Actions', home, { SECREX_OIDC_RULE: oidcRule }, [asked('none')],
+      report({ credentialSource: 'env_oidc', credentialValid: null, scope: null, oidcEnvReady: false })],
+    ['rejected token', home, envToken(unknownToken, A), [asked('unknown token', 401)],
+      report({ credentialSource: 'env_token', credentialValid: false, scope: null }), { exit_code: 4, stderr: check401 }],
+    ['damaged token file', damaged, {}, [], 'none', { exit_code: 6, stderr: corruptMessage('read') }],
+    ['503', home, {}, [asked('token B', 503)], 'none', { answers: { status: [503, { error: 'mock failure' }] }, exit_code: 3,
+      stderr: 'error: could not check the server: server error (HTTP 503): mock failure\n' }],
+  ]) {
+    published = keys;
+    replies = answers;
+    const result = await run(from, ['status', '--json', ...at(A)], { env });
+    check(name, { exit_code, requests: expected, report: output, stderr, secrets_shown: false, private_key_sent: false }, {
+      ...sent(result), report: result.stdout === '' ? 'none' : JSON.parse(result.stdout), stderr: result.stderr,
+      secrets_shown: containsAny(result.stdout + result.stderr, [tokenA, tokenB, unknownToken]) || showsPart(result, privateKey),
+      private_key_sent: requests.some(({ raw }) => contains(raw, privateKey)),
+    }, result);
+  }
+
+  published = [own];
+  replies = {};
+  const result = await run(home, ['status', ...at(A)], { env: envToken(tokenA, A) });
+  check('text output', {
+    exit_code: 0, requests: [asked('token A'), listed], stderr: '', secrets_shown: false, stdout: [
+      `Host:        ${A}`, `CLI version: ${cliVersion}`, 'Server:      supports this check', 'Credential:  API token in SECREX_TOKEN, accepted by the server',
+      'Scope:       full', `Private key: ${identityOf(home)}`, `Fingerprint: ${fingerprint}`, `Public key:  published for your account as ${own.id}`, ''],
+  }, {
+    ...sent(result), stderr: result.stderr, secrets_shown: containsAny(result.stdout, [tokenA, tokenB]) || showsPart(result, privateKey),
+    stdout: result.stdout.split('\n'),
+  }, result);
 }
 
 // ---- GitHub Actions OIDC ----
@@ -4381,7 +4475,8 @@ async function oidcFailed() {
   const atIdentity = status => [['identity', C, 'GitHub request token', status]];
   const atExchange = status => [...atIdentity(200), ['oidc', A, 'none', status]];
   const atCreate = status => signedIn(A, ['create', A, 'short token', status]);
-  for (const [name, answers, exit_code, expected, message] of [
+  const rejected = reason => ({ oidc: [401, { error: 'oidc_rejected', reason }] });
+  for (const [name, answers, exit_code, expected, message, hint = ''] of [
     ['GitHub refuses', { identity: [403, { message: 'mock failure' }] }, 4, atIdentity(403), noIdentity(server(403, 'GitHub refused the request'))],
     ['GitHub redirects', { identity: [307, {}] }, 3, atIdentity(307), noIdentity(redirected)],
     ['GitHub sends no JWT', { identity: [200, { value: 'not-a-jwt' }] }, 3, atIdentity(200), noIdentity('invalid response')],
@@ -4389,8 +4484,12 @@ async function oidcFailed() {
       noIdentity('network transport error: curl failed with exit code <n>')],
     ['oidc_rejected', { oidc: [401, { error: 'oidc_rejected' }] }, 4, atExchange(401), failed(server(401, 'the server did not accept this job '
       + 'for the OIDC rule; check the rule ID, and that the repository and the branch, tag, or environment of the job match the rule'))],
+    ['oidc_rejected, token_invalid', rejected('token_invalid'), 4, atExchange(401), failed(server(401, 'the server did not accept the identity token of '
+      + `this job; check that the job has 'permissions: id-token: write', that the token has not expired, and that its audience is https://${A}`))],
+    ['oidc_rejected, rule_mismatch', rejected('rule_mismatch'), 4, atExchange(401), failed(server(401, 'the server did not accept this job for the OIDC '
+      + 'rule; check that the rule ID in SECREX_OIDC_RULE or --oidc-rule belongs to the repository, the ref (branch or tag), and the environment of this job'))],
     ['a server without OIDC', { oidc: [404, { error: 'Endpoint not found.' }] }, 4, atExchange(404),
-      failed(server(404, 'this server does not support GitHub Actions OIDC'))],
+      failed(server(404, 'this server does not support GitHub Actions OIDC')), skew.accounts],
     ['oidc_limit', { oidc: [429, { error: 'oidc_limit' }] }, 4, atExchange(429), failed(server(429, 'too many failed GitHub Actions sign-ins; '
       + 'check the rule ID and the rule, wait a while, and run the job again'))],
     ['oidc_unavailable', { oidc: [503, { error: 'oidc_unavailable' }] }, 4, atExchange(503),
@@ -4404,7 +4503,7 @@ async function oidcFailed() {
     replies = answers;
     const output = `oidc-failed-${++inputCount}`;
     const result = await send(home, A, [...outputs(output), ...emailTo], { env: oidcEnv() });
-    check(name, { exit_code, requests: expected, stdout: '', stderr: `error: ${message}\n`, tokens_shown: false, output_files: false,
+    check(name, { exit_code, requests: expected, stdout: '', stderr: `error: ${message}\n${hint}`, tokens_shown: false, output_files: false,
       temporary_files: [] }, {
       ...sent(result), stdout: result.stdout, stderr: result.stderr.replace(/exit code \d+/, 'exit code <n>'),
       tokens_shown: containsAny(result.stdout + result.stderr, [requestToken, identityToken, shortToken]),
@@ -4823,6 +4922,8 @@ const groups = [
   [3, 'I6 send --to with --email', accountEmail],
   [2, 'I7 the sender of a secret', senderShown],
   [3, 'H1 help', helpText],
+  [3, 'H2 version, and an old CLI', versionShown],
+  [3, 'H3 secrex status', credentialStatus],
   [1, 'O1 send with GitHub Actions OIDC', oidcSent],
   [1, 'O2 OIDC is refused before any request', oidcRefused],
   [1, 'O3 OIDC fails', oidcFailed],

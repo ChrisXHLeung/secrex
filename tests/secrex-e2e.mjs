@@ -408,6 +408,18 @@ async function email() {
   mkdirSync(env.HOME);
   const saved = await execute(['token', 'set', '--host', host], ca, env, `sxt_${token()}`);
   check('email.token', { exit_code: 0 }, { exit_code: saved.exit_code });
+
+  // 'secrex status' cannot ask this server about the token. That is a result, not an error.
+  statuses.length = 0;
+  const asked = await execute(['status', '--json', '--host', host], ca, env);
+  const { server, credentialSource, credentialValid, scope, cloudKeyMatch, cliVersion } = asked.exit_code === 0 ? JSON.parse(asked.stdout) : {};
+  check('status.unsupported', {
+    exit_code: 0, http_status: [404], stderr_empty: true, server: 'unsupported', credentialSource: 'stored_token', credentialValid: null, scope: null,
+    cloudKeyMatch: 'unsupported', cliVersion: 'dev',
+  }, {
+    exit_code: asked.exit_code, http_status: statuses.slice(), stderr_empty: asked.stderr.length === 0, server, credentialSource, credentialValid, scope,
+    cloudKeyMatch, cliVersion,
+  });
   await cli('email.unsupported', sendArgs('email', ['--email-to', 'name@example.com']), 7, [201, 404],
     /this server does not support sending email/, host, ca, env);
   remember(text(join(tmp, 'email.pw')));
