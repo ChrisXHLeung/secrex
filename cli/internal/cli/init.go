@@ -275,14 +275,18 @@ func retryHint(err error) string {
 // reportInit shows the result after the token has been saved.
 func (a *App) reportInit(origin, oldToken string, answer protocol.InitResponse, key localKey) error {
 	w := a.stdout()
+	shown := func(token string) string { return protocol.MaskAPIToken(token) + " " }
+	if a.menu {
+		shown = func(string) string { return "" } // the menu shows no part of a token
+	}
 	if oldToken != "" && oldToken != answer.Token {
-		fmt.Fprintf(w, "Replaced local token: %s (still active on server until revoked at %s/tokens)\n", protocol.MaskAPIToken(oldToken), origin)
+		fmt.Fprintf(w, "Replaced local token: %s(still active on server until revoked at %s/tokens)\n", shown(oldToken), origin)
 	}
 	machine, err := protocol.ParseAccountKeyName(answer.MachineName)
 	if err != nil {
 		machine = "(the server sent no valid name)"
 	}
-	fmt.Fprintf(w, "Machine:  %s\nToken:    %s (saved, 0600)\n", machine, protocol.MaskAPIToken(answer.Token))
+	fmt.Fprintf(w, "Machine:  %s\nToken:    %s(saved, 0600)\n", machine, shown(answer.Token))
 	host := hostArg(origin)
 	if key.publicKey == "" {
 		fmt.Fprintf(w, "Pubkey:   skipped\n\nNext:\n  secrex send --to <email> --email%s\n", host)

@@ -53,17 +53,12 @@ secrex -it --host secrex.example.com
 
 ```text
 Secrex 1.2.3 - secrex.scaletag.top
-One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.
+Mode: full - saved API token (checked when used)
 
-  1) Send a secret
-  2) Open a secret by ID or link
-  3) Wait for a secret with a code
-  4) Browse inbox
-  5) Status
-  6) Set up this computer (init)
-  7) Keys
-  8) End a kept reading session
-  9) Revoke a secret you sent
+  1) Send      Text, a file, or a folder
+  2) Receive   Open a secret, or wait for one
+  3) Account   Status, API token, and keys
+  4) More      Cancel a secret, or close a reading session
   q) Quit
 
 Choose [1]:
@@ -71,52 +66,88 @@ Choose [1]:
 
 - 输入数字再按 Enter。直接按 Enter 会选方括号里的那一项。
 - `b` 返回上一屏，在主菜单里输入 `q` 退出。
-- 看到 `[y/N]` 时，输入 `y` 继续，其他回答都会返回上一屏。
+- 看到 `[y/N]` 时，输入 `y` 继续。其他回答都不会执行，而是回到主菜单。
 - Ctrl+C 停止，退出码是 `130`。
-- 每次运行只做一件事，结束时的[退出码](#退出码)就是这件事的退出码。
-- 输入 `y` 之前，不会发送、打开、创建或删除任何内容。状态、收件箱和公钥列表直接显示，不需要确认。
 
-| 菜单项 | 相当于 | 适用的 Server |
+### 基础模式和完整模式
+
+第二行显示当前模式和原因。菜单只看这台电脑上的设置，不会询问 Server。
+
+| 模式 | 什么时候 | 菜单能做什么 |
 | --- | --- | --- |
-| 1 Send a secret（发送密信） | `secrex send` | 两种都能用。按邮箱发给账户（`--to`）和发邮件只能用闭源 Server |
-| 2 Open a secret by ID or link（用 ID 或链接打开） | `secrex receive <ID>` | 两种都能用 |
-| 3 Wait for a secret with a code（用短码等待） | `secrex receive --wait` | 两种都能用 |
-| 4 Browse inbox（查看收件箱） | `secrex inbox`，选中一封后再运行 `secrex receive <ID>` | 仅闭源 |
-| 5 Status（状态） | `secrex status` | 两种都能用 |
-| 6 Set up this computer (init)（设置这台电脑） | `secrex init` | 仅闭源 |
-| 7 Keys：生成密钥对 | `secrex keygen` | 两种都能用 |
-| 7 Keys：列出、发布、删除公钥 | `secrex key` | 仅闭源 |
-| 8 End a kept reading session（结束保留的读取会话） | `secrex end` | 两种都能用 |
-| 9 Revoke a secret you sent（撤回密信） | `secrex revoke` | 两种都能用 |
+| 基础（basic） | 没有可用的 API token，或者使用自己的 Server | 用新密码、短码或公钥发送，打开和等待密信，生成密钥对 |
+| 完整（full） | 使用 `secrex.scaletag.top`，并且有 [API token](#api-token)（已保存，或在 `SECREX_TOKEN` 里） | 还能按邮箱发送、用邮件发送 ID、查看收件箱、管理公钥 |
 
-**把文件发给一个账户，并发邮件通知。** 选 `1`，再选 `3`，输入文件路径。选 `1`，输入对方账户的邮箱。选 `1` 用邮件发送 ID，这需要 [API token](#api-token)。然后选有效期，再按 Enter 跳过撤销记录。菜单会显示摘要：
+要从基础模式换到完整模式，选 `3`（Account，账户），然后选：
+
+- `1` **Enter an API token**：输入 API token，输入时不显示；或者
+- `2` **Connect with a setup code**：输入网站上的接入码，和 [`secrex init`](#设置一台电脑) 一样。
+
+接着菜单就以完整模式继续。如果设置了 `SECREX_TOKEN`，会先用它，而不是已保存的 token，菜单会说明这一点。菜单不使用 `SECREX_OIDC_RULE`。
+
+如果 Server 表示这个 token 只能发送，收件箱和公钥这几项会标上 `(this token can only send)`，不能选。
+
+### 菜单里有什么
+
+| 分组 | 基础模式 | 完整模式 |
+| --- | --- | --- |
+| 1 Send（发送） | 用新密码 · 对方正在等（短码） · 用公钥或 GitHub 用户名 | 按邮箱（用邮件发送 ID） · 对方正在等（短码） · 用新密码 · 用公钥或 GitHub 用户名 |
+| 2 Receive（接收） | 用 ID 或链接打开 · 用短码等待 | 查看收件箱 · 用 ID 或链接打开 · 用短码等待 |
+| 3 Account（账户） | 输入 API token · 用接入码连接 · 在本机生成密钥对 · 检查状态。使用自己的 Server 时只有后两项 | 检查状态 · 管理公钥 · API token（替换或删除） · 用接入码重新连接 |
+| 4 More（更多） | 撤回没人打开过的密信 · 关闭保存的读取会话 | 相同 |
+
+### 3 步发送
+
+这个例子把一个文件发给有账户的人。先选 `1`（Send）。
+
+1. **谁来打开（Who opens it?）**：选 `1`，输入对方账户的邮箱。
+2. **发送什么（What do you send?）**：选 `2`，输入文件路径。
+3. **核对并确认（Check and confirm）**：菜单会显示将要做什么：
 
 ```text
-Ready to send:
-  Server:         secrex.scaletag.top
-  Content:        a file
-  To:             account sam@example.com
-  Email:          yes, to sam@example.com
-  Expires:        1d
-  Revoke record:  not saved
-Send now? [y/N]:
+Step 3/3: Check and confirm
+  Host:         secrex.scaletag.top
+  To:           sam@example.com
+  Content:      a file
+  Email:        the ID to this address (at most 10 emails in 24 hours)
+  Expires:      1d
+
+  y) Send now   o) Options   b) Back   n/q) Cancel
+Choose [n]:
 ```
 
-输入 `y` 后，会显示发送结果、收件人要运行的命令，以及同一条命令的模板：
+输入 `y` 发送。直接按 Enter、输入 `n` 或 `q` 都不会发送。输入 `o` 打开选项：
+
+| 选项 | 什么时候能用 |
+| --- | --- |
+| 1 用邮件把 ID 发给这个账户 | 完整模式，按邮箱发送。默认开启。关闭后，密信只在对方的收件箱里等待 |
+| 2 用邮件把 ID 发到另一个地址 | 完整模式，不能用于短码。开启后选项 1 会关闭，反过来也一样 |
+| 3 有效期 | 随时可用：15m、1h、1d 或 7d。按邮箱发送时最长 1d |
+| 4 附带文件或文件夹 | 发送文字时 |
+| 5 把撤回码存进文件 | 随时可用。[撤回密信](#撤回密信)时用这个文件 |
+| 6 把密码存进文件 | 用新密码发送时 |
+
+发送后，菜单会显示结果、收件人要运行的命令，以及同一条命令的模板：
 
 ```text
 Template for the same send (replace the words in capitals):
   secrex send --to EMAIL --email --expires 1d --attach FILE
 ```
 
-**打开密信。** 选 `2`，粘贴 ID 或链接，输入时屏幕上不会显示。选择把文字显示在屏幕上还是存进新文件，再输入 `y`。如果密信有密码，会接着询问密码。
-
-菜单会显示什么：
-
-- 随机密码只保存在你指定的新文件里。
-- 指定了撤销记录的文件时，撤销码保存在这个文件里，否则显示 `not saved`。
-- 你输入的路径不会出现在提示和模板里。
+- 新密码只显示一次。用了选项 6 时，密码存进文件，不显示。
+- 用了选项 5 时，撤回码存进文件，否则显示 `not saved`。
 - 如果邮件没有发出或无法确认（退出码 `7`），密信已经创建，不会再次发送。
+
+### 在菜单里打开密信
+
+选 `2`（Receive），再选 `Open by ID or link`。粘贴 ID 或链接，屏幕上不会显示。选择把文字显示在屏幕上还是存进新文件，再输入 `y`。如果密信有密码，而链接里没有，菜单会接着询问。
+
+### 菜单什么时候结束
+
+- **继续**：检查状态、列出公钥、看了收件箱但没有打开、保存或删除 API token、使用接入码，以及没有确认的操作。这时显示 `Press Enter to continue.`，按 Enter 回到主菜单。
+- **结束**：发送、打开或等待密信，生成、发布或删除密钥，撤回密信，关闭读取会话。[退出码](#退出码)就是这次操作的退出码。
+
+你输入的路径不会出现在提示和模板里。
 
 菜单的输入和输出都必须是终端，否则以退出码 `2` 结束。如果终端不支持输入文字（`TERM=dumb`），文字从文件读取。
 

@@ -54,18 +54,23 @@ type sendToken struct {
 	fromEnv bool
 }
 
+// envTokenOwner returns the origin of the server that the token in SECREX_TOKEN belongs to.
+func envTokenOwner() (string, error) {
+	if host := os.Getenv(tokenHostEnv); host != "" {
+		return protocol.ValidateHost(host)
+	}
+	return protocol.DefaultOrigin, nil
+}
+
 // resolveToken returns the token for origin: the one in SECREX_TOKEN if it belongs to that host, and the
 // saved one otherwise. SECREX_TOKEN belongs to the default host unless SECREX_TOKEN_HOST names another one.
 // A token that is set but unusable is an error and never falls back to another one or to guest. consequence ends the
 // message about such a token.
 func (a *App) resolveToken(origin, envToken, consequence string) (sendToken, error) {
 	if envToken != "" {
-		owner := protocol.DefaultOrigin
-		if host := os.Getenv(tokenHostEnv); host != "" {
-			var err error
-			if owner, err = protocol.ValidateHost(host); err != nil {
-				return sendToken{}, &Error{Code: ExitUsage, Message: tokenHostEnv + " is not valid: " + err.Error(), Err: err}
-			}
+		owner, err := envTokenOwner()
+		if err != nil {
+			return sendToken{}, &Error{Code: ExitUsage, Message: tokenHostEnv + " is not valid: " + err.Error(), Err: err}
 		}
 		if owner == origin {
 			value := strings.TrimSpace(envToken)
@@ -160,7 +165,7 @@ func (a *App) runToken(args []string) error {
 
 func (a *App) readToken(origin string) ([]byte, error) {
 	if f, ok := a.stdin().(*os.File); ok && ttyinput.IsTerminal(f) {
-		raw, err := ttyinput.ReadHidden(f, a.stderr(), fmt.Sprintf("API token for %s (input is hidden): ", hostOf(origin)))
+		raw, err := a.readHidden(f, fmt.Sprintf("API token for %s (input is hidden): ", hostOf(origin)), "the API token")
 		if err != nil {
 			return nil, hiddenInputError(err,
 				fmt.Sprintf("cannot hide typed input in this terminal; pass the token through stdin instead, for example: secrex token set%s < token.txt", hostArg(origin)),
@@ -192,6 +197,10 @@ func (a *App) tokenSet(origin string) error {
 	}
 	if err := tokenstore.Save(origin, token); err != nil {
 		return tokenFileError(origin, "save", err)
+	}
+	if a.menu {
+		fmt.Fprintf(a.stdout(), "API token saved for %s.\n", hostOf(origin))
+		return nil
 	}
 	fmt.Fprintf(a.stdout(), "API token saved for %s (%s).\n", hostOf(origin), protocol.MaskAPIToken(token))
 	return nil

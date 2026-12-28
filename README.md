@@ -58,25 +58,26 @@ secrex -it --host secrex.example.com
 
 ```text
 Secrex 1.2.3 - secrex.example.com
-One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.
+Mode: basic - accounts exist only on secrex.scaletag.top
 
-  1) Send a secret
-  2) Open a secret by ID or link
-  3) Wait for a secret with a code
-  4) Browse inbox  (secrex.scaletag.top only)
-  5) Status
-  6) Set up this computer (init)  (secrex.scaletag.top only)
-  7) Keys
-  8) End a kept reading session
-  9) Revoke a secret you sent
+  1) Send      Text, a file, or a folder
+  2) Receive   Open a secret, or wait for one
+  3) Account   Status, API token, and keys
+  4) More      Cancel a secret, or close a reading session
   q) Quit
 
 Choose [1]:
 ```
 
-For example, to send a text with a password: choose `1` twice, type the text, press Enter to send no file, choose `4` (a new random password), and give the path of a new file for the password. The menu then asks when the secret expires and whether to save a revoke record, and shows a summary. After `y`, it sends the secret and shows the ID, the command for the recipient, and a template of the same command for scripts.
+For example, to send a text with a password, choose `1` (Send) and then go through 3 steps:
 
-The items marked `(secrex.scaletag.top only)` work only with the [closed-source service](#the-closed-source-service-secrexscaletagtop). More: [Use the menu](docs/CLI_GUIDE.md#use-the-menu).
+1. **Who opens it?** Choose `1` (With a new password).
+2. **What do you send?** Choose `1`, type the text, and press Ctrl+D twice.
+3. **Check and confirm.** Type `y` to send. `o` opens the options, for example when the secret expires.
+
+The menu then shows the ID, the password (once), and the command for the recipient.
+
+With an API token for the [closed-source service](#the-closed-source-service-secrexscaletagtop), the menu can do more. Details: [Use the menu](docs/CLI_GUIDE.md#use-the-menu).
 
 ## Example: send a certificate from CI
 

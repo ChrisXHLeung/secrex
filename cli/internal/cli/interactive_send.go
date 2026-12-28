@@ -17,71 +17,90 @@ import (
 
 const menuTextPrompt = "\nType or paste the text, then press Ctrl+D to finish (twice if not on a new\nline) or Ctrl+C to cancel. Nothing is sent until you confirm.\n"
 
-// The ways to choose who can open a secret, as numbered in the menu.
+// recipientMode is a way to choose who can open a secret.
+type recipientMode int
+
 const (
-	toAccount  = "1"
-	toCode     = "2"
-	toKeys     = "3"
-	toPassword = "4"
+	toPassword recipientMode = iota
+	toAccount
+	toCode
+	toKeys
 )
 
 // sendPlan is what the user chose to send. A path is empty if it was not given.
 type sendPlan struct {
-	m *menu
-	// credential says whether an API token or rule can be used. Without one, the secret is sent as a guest.
-	credential bool
+	m    *menu
+	mode recipientMode
+
+	email     string // for toAccount
+	code      string // for toCode
+	publicKey string // for toKeys: a key, or the path of a file with keys
+	github    string // for toKeys
 
 	text       []byte
 	textFile   string
 	attachment string
 
-	mode         string
-	email        string // for toAccount
-	code         string // for toCode
-	publicKey    string // for toKeys: a key, or the path of a file with keys
-	github       string // for toKeys
+	emailID      bool   // --email
+	emailTo      string // --email-to
+	expires      string
+	revokeFile   string
 	passwordFile string // for toPassword
-
-	emailID bool   // --email
-	emailTo string // --email-to
-
-	expires    string
-	revokeFile string
 }
 
-func (m *menu) send() error {
+// sendMenu is the first of the three steps.
+func (m *menu) sendMenu() error {
+	to := func(mode recipientMode) func() error {
+		return func() error { return m.send(mode) }
+	}
+	password := menuItem{"With a new password", "", to(toPassword)}
+	code := menuItem{"Someone ready now (short code)", "", to(toCode)}
+	keys := menuItem{"By public key / GitHub user", "", to(toKeys)}
+	const title = "Step 1/3: Who opens it?"
+	if !m.full {
+		return m.pick(title, password, code, keys)
+	}
+	return m.pick(title, menuItem{"By email address (emails the ID)", "", to(toAccount)}, code, password, keys)
+}
+
+func (m *menu) send(mode recipientMode) error {
 	if err := m.env.checkRemoved(); err != nil {
 		return err
 	}
-	// The same order as for 'secrex send', which fails with a credential that cannot be used.
-	oidc, err := resolveOIDC(m.origin, "", false, m.env)
-	if err != nil {
-		return err
-	}
-	p := &sendPlan{m: m, credential: oidc != nil}
-	if oidc == nil {
-		token, err := m.a.resolveToken(m.origin, m.env.token, nothingCreated)
-		if err != nil {
-			return err
-		}
-		p.credential = token.value != ""
+	p := &sendPlan{m: m, mode: mode, expires: "7d"}
+	if mode == toAccount {
+		p.emailID, p.expires = true, "1d"
 	}
 	defer func() { crypto.Wipe(p.text) }()
-	return walk(p.askContent, p.askAttachment, p.askRecipient, p.askEmail, p.askExpiry, p.askRevokeFile, p.confirm)
+	return walk(p.askRecipient, p.askContent, p.check)
+}
+
+func (p *sendPlan) askRecipient() (err error) {
+	switch p.mode {
+	case toAccount:
+		p.email, err = p.m.address("Email address of the account: ", false)
+	case toCode:
+		p.code, err = p.m.waitCode()
+	case toKeys:
+		err = p.askKeys()
+	default:
+		err = errSkip
+	}
+	return err
 }
 
 func (p *sendPlan) askContent() error {
 	m := p.m
 	for {
-		typed, standard, off := "", "1", ""
+		note, standard, off := "", "1", ""
 		if m.noEditor {
-			typed, standard, off = "  (not available in this terminal)", "2", "1"
+			note, standard, off = "  (not available in this terminal)", "3", "1"
 		}
-		fmt.Fprintf(m.w, "\nSend - what do you send?\n"+
-			"  1) Text, typed here%s\n"+
-			"  2) Text from a file\n"+
-			"  3) A file or folder\n"+
-			"  b) Back\n", typed)
+		fmt.Fprintf(m.w, "\nStep 2/3: What do you send?\n"+
+			"  1) Type or paste text%s\n"+
+			"  2) A file or folder\n"+
+			"  3) Text from a file\n"+
+			"  b) Back\n", note)
 		choice, err := m.choose(standard, "123", off)
 		if err != nil {
 			return err
@@ -98,7 +117,7 @@ func (p *sendPlan) askContent() error {
 			case errors.Is(err, ttyinput.ErrCanceled):
 				return errStopped
 			case errors.Is(err, ttyinput.ErrInputEnded):
-				return inputEndedError(err)
+				return m.inputEnded(err)
 			case errors.Is(err, ttyinput.ErrNoTextInput):
 				m.noEditor = true
 				continue
@@ -108,9 +127,9 @@ func (p *sendPlan) askContent() error {
 			}
 			return err
 		case "2":
-			p.textFile, err = m.existing("Path of the text file: ", false, false)
-		default:
 			p.attachment, err = m.existing("Path of the file or folder (one; put several files in a folder): ", true, false)
+		default:
+			p.textFile, err = m.existing("Path of the text file: ", false, false)
 		}
 		if !errors.Is(err, errBack) {
 			return err
@@ -119,49 +138,6 @@ func (p *sendPlan) askContent() error {
 }
 
 func (p *sendPlan) hasText() bool { return p.text != nil || p.textFile != "" }
-
-func (p *sendPlan) askAttachment() (err error) {
-	if !p.hasText() {
-		return errSkip
-	}
-	p.attachment, err = p.m.existing("Attach a file or folder too? (path, or Enter to skip): ", true, true)
-	return err
-}
-
-func (p *sendPlan) askRecipient() error {
-	m := p.m
-	for {
-		standard := toPassword
-		if m.closed && p.credential {
-			standard = toAccount
-		}
-		fmt.Fprint(m.w, "\nWho opens it?\n"+
-			"  1) An account, by email address"+m.onlyClosed()+
-			"  2) Someone waiting with a code from 'secrex receive --wait'\n"+
-			"  3) Public keys: a key, a key file, or a GitHub user\n"+
-			"  4) A new random password\n"+
-			"  b) Back\n")
-		choice, err := m.choose(standard, "1234", m.off(toAccount))
-		if err != nil {
-			return err
-		}
-		p.mode = choice
-		p.email, p.code, p.publicKey, p.github, p.passwordFile, p.emailID, p.emailTo = "", "", "", "", "", false, ""
-		switch choice {
-		case toAccount:
-			p.email, err = m.address("Email address of the account: ", false)
-		case toCode:
-			p.code, err = m.waitCode()
-		case toKeys:
-			err = p.askKeys()
-		default:
-			p.passwordFile, err = m.newFile("Path of a new file for the password (0600): ", p.revokeFile, false)
-		}
-		if !errors.Is(err, errBack) {
-			return err
-		}
-	}
-}
 
 // address asks for one email address. With optional, only Enter returns "".
 func (m *menu) address(prompt string, optional bool) (string, error) {
@@ -248,33 +224,182 @@ func (m *menu) githubUser() (string, error) {
 	}
 }
 
-// askEmail asks whether the server emails the ID. Without a credential it cannot, and the user has to choose that no
-// email is sent.
-func (p *sendPlan) askEmail() (err error) {
+// check shows everything that was chosen, and sends only after y.
+func (p *sendPlan) check() error {
 	m := p.m
-	p.emailID, p.emailTo = false, ""
-	switch {
-	case p.mode == toAccount && p.credential:
-		fmt.Fprintf(m.w, "\nEmail the ID to %s?\n"+
-			"  1) Yes (--email). The server sends at most 10 emails in 24 hours\n"+
-			"  2) No email. The secret waits only in their 'secrex inbox'\n"+
-			"  b) Back\n", p.email)
-		choice, err := m.choose("1", "12", "")
-		p.emailID = choice == "1"
-		return err
-	case p.mode == toAccount:
-		fmt.Fprintf(m.w, "\nEmail the ID to %s?\n"+
-			"  Not available: an email needs an API token. 'secrex init' or\n"+
-			"  'secrex token set' saves one.\n"+
-			"  1) No email. You give them the ID. It is not listed in their inbox\n"+
-			"  b) Back\n", p.email)
-		_, err := m.choose("b", "1", "")
-		return err
-	case p.mode != toCode && m.closed && p.credential:
-		p.emailTo, err = m.address("\nEmail the ID to an address? (Enter to skip): ", true)
-		return err
+	for {
+		p.show()
+		answer, err := m.ask("Choose [n]: ")
+		if err != nil {
+			return err
+		}
+		switch strings.ToLower(answer) {
+		case "y", "yes":
+			return p.send()
+		case "o":
+			if err := p.options(); err != nil {
+				return err
+			}
+		case "", "n", "no", "q":
+			fmt.Fprintln(m.w, "Nothing was sent.")
+			return errStay
+		default:
+			fmt.Fprintln(m.w, "Type one of the choices above.")
+		}
 	}
-	return errSkip
+}
+
+func (p *sendPlan) show() {
+	var content []string
+	if p.text != nil {
+		content = append(content, "text typed here")
+	}
+	if p.textFile != "" {
+		content = append(content, "text from a file")
+	}
+	if p.attachment != "" {
+		content = append(content, "a "+strings.ToLower(p.attachmentWord()))
+	}
+	to := map[recipientMode]string{
+		toAccount: p.email, toCode: "the person waiting with the short code", toKeys: "public key",
+		toPassword: "anyone with the ID and the new password",
+	}[p.mode]
+	if p.github != "" {
+		to = "GitHub user " + p.github
+	}
+	email := "no"
+	switch {
+	case p.emailID:
+		email = "the ID to this address (at most 10 emails in 24 hours)"
+	case p.emailTo != "":
+		email = "the ID to " + p.emailTo + " (at most 10 emails in 24 hours)"
+	case p.mode == toAccount:
+		email = "no. The secret waits only in their inbox"
+	}
+	w := p.m.w
+	fmt.Fprintf(w, "\nStep 3/3: Check and confirm\n"+
+		"  Host:         %s\n"+
+		"  To:           %s\n"+
+		"  Content:      %s\n"+
+		"  Email:        %s\n"+
+		"  Expires:      %s\n", hostOf(p.m.origin), to, strings.Join(content, " and "), email, p.expires)
+	if p.mode == toPassword {
+		password := "shown once after sending"
+		if p.passwordFile != "" {
+			password = "saved to a file"
+		}
+		fmt.Fprintf(w, "  Password:     %s\n", password)
+	}
+	if p.revokeFile != "" {
+		fmt.Fprintln(w, "  Cancel code:  saved to a file")
+	}
+	fmt.Fprintln(w, "\n  y) Send now   o) Options   b) Back   n/q) Cancel")
+}
+
+// options changes what is seldom needed. It returns nil to go back to the check.
+func (p *sendPlan) options() error {
+	m := p.m
+	for {
+		account := ""
+		switch {
+		case !m.closed:
+			account = protocol.DefaultHost + " only"
+		case !m.full:
+			account = "needs an API token"
+		}
+		emailID, emailTo, attachment, password := account, account, "", ""
+		if account == "" && p.mode != toAccount {
+			emailID = "only when you send by email address"
+		}
+		if account == "" && p.mode == toCode {
+			emailTo = "not with a short code"
+		}
+		if !p.hasText() {
+			attachment = "only together with text"
+		}
+		if p.mode != toPassword {
+			password = "only when you send with a new password"
+		}
+		off := ""
+		row := func(number, label, value, reason string) {
+			if reason != "" {
+				off, value = off+number, "("+reason+")"
+			}
+			fmt.Fprintf(m.w, "  %s) %-32s %s\n", number, label, value)
+		}
+		yes := func(on bool) string {
+			if on {
+				return "yes"
+			}
+			return "no"
+		}
+		other := "no"
+		if p.emailTo != "" {
+			other = p.emailTo
+		}
+		fmt.Fprintln(m.w, "\nOptions")
+		row("1", "Email the ID to the account", yes(p.emailID), emailID)
+		row("2", "Email the ID to another address", other, emailTo)
+		row("3", "When it expires", p.expires, "")
+		row("4", "Attach a file or folder", yes(p.hasText() && p.attachment != ""), attachment)
+		row("5", "Save a cancel code to a file", yes(p.revokeFile != ""), "")
+		row("6", "Save the password to a file", yes(p.passwordFile != ""), password)
+		fmt.Fprintln(m.w, "  b) Back to the check")
+		choice, err := m.choose("b", "123456", off)
+		if errors.Is(err, errBack) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := p.change(choice); err != nil && !errors.Is(err, errBack) {
+			return err
+		}
+	}
+}
+
+// change asks for the new value of one option. With errBack, the option stays as it was.
+func (p *sendPlan) change(option string) error {
+	m := p.m
+	switch option {
+	case "1":
+		p.emailID = !p.emailID
+		if p.emailID && p.emailTo != "" {
+			p.emailTo = ""
+			fmt.Fprintln(m.w, "Option 2 is now off. Only one address gets the ID.")
+		}
+	case "2":
+		address, err := m.address("Email address (Enter for none): ", true)
+		if err != nil {
+			return err
+		}
+		p.emailTo = address
+		if address != "" && p.emailID {
+			p.emailID = false
+			fmt.Fprintln(m.w, "Option 1 is now off. Only one address gets the ID.")
+		}
+	case "3":
+		return p.askExpiry()
+	case "4":
+		path, err := m.existing("Path of the file or folder (Enter for none): ", true, true)
+		if err != nil {
+			return err
+		}
+		p.attachment = path
+	case "5":
+		path, err := m.newFile("Path of a new file for the cancel code (Enter for none): ", p.passwordFile, true)
+		if err != nil {
+			return err
+		}
+		p.revokeFile = path
+	default:
+		path, err := m.newFile("Path of a new file for the password (Enter for none): ", p.revokeFile, true)
+		if err != nil {
+			return err
+		}
+		p.passwordFile = path
+	}
+	return nil
 }
 
 func (p *sendPlan) askExpiry() error {
@@ -294,56 +419,12 @@ func (p *sendPlan) askExpiry() error {
 	return err
 }
 
-func (p *sendPlan) askRevokeFile() (err error) {
-	p.revokeFile, err = p.m.newFile("Save a revoke record to a new file? (path, or Enter to skip): ", p.passwordFile, true)
-	return err
-}
-
-func (p *sendPlan) confirm() error {
+func (p *sendPlan) send() error {
 	m := p.m
-	var content []string
-	if p.text != nil {
-		content = append(content, "text typed here")
-	}
-	if p.textFile != "" {
-		content = append(content, "text from a file")
-	}
-	if p.attachment != "" {
-		content = append(content, "a "+strings.ToLower(p.attachmentWord()))
-	}
-	to := map[string]string{
-		toAccount: "account " + p.email, toCode: "the recipient waiting with a code", toKeys: "public keys",
-		toPassword: "a new random password, saved to a file",
-	}[p.mode]
-	if p.github != "" {
-		to = "public SSH keys of the GitHub user " + p.github
-	}
-	email := "no"
-	switch {
-	case p.emailID:
-		email = "yes, to " + p.email
-	case p.emailTo != "":
-		email = "yes, to " + p.emailTo
-	}
-	revoke := "not saved"
-	if p.revokeFile != "" {
-		revoke = "saved to a file"
-	}
-	fmt.Fprintf(m.w, "\nReady to send:\n"+
-		"  Server:         %s\n"+
-		"  Content:        %s\n"+
-		"  To:             %s\n"+
-		"  Email:          %s\n"+
-		"  Expires:        %s\n"+
-		"  Revoke record:  %s\n", hostOf(m.origin), strings.Join(content, " and "), to, email, p.expires, revoke)
-	if err := m.confirm("Send now?"); err != nil {
-		return err
-	}
-
 	args, words := p.command()
-	// The user chose how the secret is encrypted.
 	env := m.env
-	env.key = envValue{}
+	env.key = envValue{} // the user chose how the secret is encrypted
+	env.guest = !m.full
 	m.run(func() error { return m.a.send(m.ctx, args, env, p.text) })
 	switch m.code {
 	case ExitOK:
@@ -396,6 +477,7 @@ type createdSecret struct {
 	res            client.SendResult
 	saved          savedOutputs
 	saveErr        error
+	passwordToFile bool
 	revokeWanted   bool
 	kind           keyKind
 	token          sendToken
@@ -405,52 +487,64 @@ type createdSecret struct {
 	toCode         bool // sent with --to-code
 }
 
-// finishSend shows the result in the menu. Unlike the output of 'secrex send', it has no password, no revoke code, and no
-// path, whether or not they could be saved.
+// finishSend shows the result in the menu. Unlike the output of 'secrex send', it shows a random password only once, and
+// not at all if it was to be saved in a file. It never shows the cancel code or a path.
 func (a *App) finishSend(ctx context.Context, s createdSecret) error {
 	w := a.stdout()
-	state := func(saved bool, otherwise string) string {
-		if saved {
-			return "saved to the file you chose (0600)"
-		}
-		return otherwise
-	}
+	const saved = "saved to the file you chose (0600)"
 	fmt.Fprintf(w, "Share URL:   %s\nExpires at:  %s\n", s.res.ShareURL, formatExpiryISO(s.res.ExpiresAt))
+	lost := false
 	if s.kind == randomPassword {
-		fmt.Fprintf(w, "Password:    %s\n", state(s.saved.password, "NOT SAVED. Nobody can open this secret"))
+		password := s.res.Password
+		switch {
+		case s.saved.password:
+			password = saved
+		case s.passwordToFile:
+			password, lost = "NOT SAVED. Nobody can open this secret", true
+		}
+		fmt.Fprintf(w, "Password:    %s\n", password)
 	}
-	revoke := "not saved"
+	cancelCode := "not saved"
 	switch {
 	case !s.res.Revocable:
-		revoke = "unavailable on server"
+		cancelCode = "unavailable on server"
+	case s.saved.revoke:
+		cancelCode = saved
 	case s.revokeWanted:
-		revoke = state(s.saved.revoke, "NOT SAVED")
+		cancelCode = "NOT SAVED"
 	}
-	fmt.Fprintf(w, "Revoke code: %s\nSecret ID:   %s\n", revoke, s.res.ID)
-	a.printInboxResult(s.inboxAttempted, s.toEmail, s.emailTo != "")
+	fmt.Fprintf(w, "Cancel code: %s\nSecret ID:   %s\n", cancelCode, s.res.ID)
+	a.printInboxResult(s.inboxAttempted, s.toEmail, true)
 
 	var err error
 	if s.emailTo != "" {
-		outcome := a.emailShare(ctx, s.res, s.emailTo, s.token, s.kind, s.saveErr)
-		// With this kind, the output is only the line about the email.
+		// With this kind, the messages are only about the ID.
+		outcome := a.emailShare(ctx, s.res, s.emailTo, s.token, publicKeys, s.saveErr)
 		a.printEmailOutcome(s.emailTo, outcome, publicKeys)
 		err = outcome.err
-		if err != nil && (s.kind != randomPassword || s.saved.password) {
-			fmt.Fprintln(a.stderr(), "\nThe secret was created. Do not send it again. Give the recipient the ID above.")
+		if lost {
+			err = &Error{Code: ExitEmail, Message: "the secret was created, but the email was not sent: " + s.saveErr.Error(), Err: s.saveErr}
+		} else if err != nil {
+			fmt.Fprintln(a.stderr(), "\nThe secret was created. Give the recipient the ID above.")
 		}
 	} else if s.saveErr != nil {
 		err = &Error{Code: ExitFile, Message: "the secret was created and has the ID above, but not everything was saved: " + s.saveErr.Error(), Err: s.saveErr}
 	}
-	if s.kind == randomPassword && !s.saved.password {
+	if s.toEmail && s.emailTo == "" {
+		fmt.Fprintln(w, "Email:       not sent")
+	}
+	if lost {
 		return err
 	}
+	command := "secrex receive " + s.res.ID + hostArg(s.res.Origin)
 	switch {
 	case s.toCode:
 		fmt.Fprintln(a.stderr(), "\nThe waiting 'secrex receive --wait' of the recipient receives the secret by itself.")
 	case s.kind == randomPassword:
-		fmt.Fprintf(a.stderr(), "\nThe recipient runs this command and types the password when asked:\n\n  secrex receive %s%s\n", s.res.ID, hostArg(s.res.Origin))
+		fmt.Fprintf(a.stderr(), "\nThe recipient runs this command and types the password when asked:\n\n  %s\n\n"+
+			"The ID, the link, and the email do not contain the password. The recipient needs it\nseparately.\n", command)
 	default:
-		fmt.Fprintf(a.stderr(), "\nThe recipient runs this command on the computer with the private key:\n\n  secrex receive %s%s\n", s.res.ID, hostArg(s.res.Origin))
+		fmt.Fprintf(a.stderr(), "\nThe recipient runs this command on the computer with the private key:\n\n  %s\n", command)
 	}
 	return err
 }

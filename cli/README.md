@@ -401,14 +401,18 @@ Writes `secrex <version>` to stdout without any network request. A build that se
 ./secrex -it --host secrex.example.com
 ```
 
-`-it` asks for everything step by step and then runs one of the commands above in the same process. [Use the menu](../docs/CLI_GUIDE.md#use-the-menu) describes the items and has examples.
+`-it` asks for everything step by step and then runs the commands above in the same process. It has the same 4 groups as `./secrex --help`: Send, Receive, Account, and More. [Use the menu](../docs/CLI_GUIDE.md#use-the-menu) describes the choices and has examples.
 
 - **Arguments**: `-it` must be the first argument. Only `--host`, `-h`, and `--help` can follow. Other spellings, such as `-i`, `--it`, and `-it=true`, are unknown commands.
 - **Terminal**: stdin, stdout, and stderr must all be terminals. Otherwise the command exits with `2` and `error: secrex -it needs a terminal; see 'secrex --help'`, before it reads the environment or a file.
-- **Closed-source server only**: the inbox, `init`, sending with `--to`, `--email`, and `--email-to`, and listing, publishing, and deleting published keys. With another `--host`, these choices are shown but cannot be used.
-- **One action per run**: the exit code is that of the command. While choosing, Ctrl+C exits with `130`, and the end of the input with `2` and `input ended; nothing was done`. `q` exits with `0`.
-- **Confirmation**: everything that creates, sends, opens, publishes, deletes, ends, or revokes needs `y` at `[y/N]`. `status`, the inbox, and the list of keys do not.
-- **Output**: menus, questions, and templates go to stderr, the result of the command to stdout. Passwords, revoke codes, the typed text in a summary, and typed paths are not shown. A random password always goes to a new `0600` file.
+- **Mode**: found out locally before every main menu, without a request. `full` needs `secrex.scaletag.top` and a valid token in `SECREX_TOKEN` (if it belongs to this host) or else a saved one. Everything else is `basic`, and the line says why: another `--host`, no token, an invalid `SECREX_TOKEN` or `SECREX_TOKEN_HOST`, or a token file that is damaged or cannot be read. An invalid `SECREX_TOKEN` does not lead to the saved token.
+- **Basic mode** sends as a guest and uses no token. With another `--host`, no saved token is read at all.
+- **OIDC**: the menu ignores `SECREX_OIDC_RULE`.
+- **Token that can only send**: known after `init --send-only`, after `status`, or after the server answers `403` with `token_scope`. The inbox and the public keys then cannot be chosen until another token is used. This is kept only in memory.
+- **Goes on** after `status`, `key list`, `inbox`, `token set`, `token delete`, `init`, and every action that is not confirmed, also after an error of these commands. Their errors do not change the exit code of the menu.
+- **Ends** after `send`, `receive`, `receive --wait`, `keygen`, `key publish`, `key delete`, `revoke`, and `end`, with the exit code of that command.
+- **Stopping**: `q` exits with `0`. Ctrl+C in the menu, also while typing a token or setup code, exits with `130` and saves nothing. The end of the input exits with `2` and `input ended; nothing was done`.
+- **Output**: menus, questions, and templates go to stderr, the result of the command to stdout. Tokens, cancel codes, typed text, and typed paths are not shown. `send` shows a random password once, or not at all if it is saved to a file.
 - **Template**: after exit code `0` or `7`, `send` shows the same command with placeholders such as `EMAIL`, `CODE`, and `FILE`. After `7`, the secret exists, and nothing is repeated.
 
 ### Errors from version differences

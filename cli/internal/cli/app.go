@@ -38,6 +38,8 @@ type App struct {
 	menu bool
 	// typedPaths are the paths that the user typed in the menu. They are never shown.
 	typedPaths []string
+	// sendOnlySeen says that 'secrex status' found a token that can only send.
+	sendOnlySeen bool
 }
 
 // NewApp creates a CLI App backed by the given Transport (or CurlTransport if nil).
@@ -411,7 +413,7 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 	if err != nil {
 		return err
 	}
-	if oidc == nil {
+	if oidc == nil && !env.guest {
 		if token, err = a.resolveToken(origin, env.token, nothingCreated); err != nil {
 			return err
 		}
@@ -496,8 +498,8 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 	}
 
 	if typedInput != nil || a.menu {
-		// Find every problem that can be known now before the user types the text. The menu cannot show a password that
-		// was not saved.
+		// Find every problem that can be known now before the user types the text. The menu does not show a password that
+		// was to be saved in a file.
 		if _, err := crypto.NormalizeTitle(string(titleBytes)); err != nil {
 			return err
 		}
@@ -591,7 +593,7 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 	saved, saveErr := saveSendOutputs(res, *urlOut, *passwordOut, *revokeOut)
 	if a.menu {
 		return a.finishSend(ctx, createdSecret{
-			res: res, saved: saved, saveErr: saveErr, revokeWanted: *revokeOut != "", kind: kind, token: token, emailTo: emailTo,
+			res: res, saved: saved, saveErr: saveErr, passwordToFile: *passwordOut != "", revokeWanted: *revokeOut != "", kind: kind, token: token, emailTo: emailTo,
 			inboxAttempted: inboxAttempted, toEmail: fromServer.email != "", toCode: fromServer.code != "",
 		})
 	}
@@ -1202,51 +1204,53 @@ func (a *App) printRootHelp(w io.Writer) {
 Usage:
   secrex <command> [flags]
   secrex help [command]
+  secrex -it             Menu for people at a terminal, with the same groups
 
-For people at a terminal:
-  secrex -it             Choose send, receive, inbox, status, setup, keys,
-                         end, or revoke step by step; one action per run
-  secrex send            Type the text, then press Ctrl+D to send it
-  secrex receive --wait  Show a code and wait for a secret sent with it
+1 Send:
+  send     Send text, a file, or a folder
 
-One-line commands for scripts and CI (replace the words in capitals):
-  secrex send --to EMAIL --email --message-file FILE
-  secrex send --message-file FILE --url-out url.txt --password-out pw.txt
-  secrex receive SECREX_ID --out secret.txt
-  secrex inbox --json
+2 Receive:
+  receive  Open a secret by its ID or link, or wait with a short code
+  inbox    List the unread secrets for your account *
 
-Commands:
-  init     Set up this computer with a one-time setup code
-  send     Encrypt and create a new one-time secret
-  inbox    List secrets waiting for your account
-  receive  Open a secret by its ID, or wait for one with a code
+3 Account:
+  status   Check the server, your API token, and this computer's key
+  token    Save, check, or delete an API token *
+  init     Connect this computer with a setup code from the website *
+  key      List, publish, or delete the public keys of your account *
+  keygen   Create a key pair to receive without a password
 
-Manual / advanced:
-  status   Check the server, your credential, and this computer's key
-  token    Save, check, or delete an API token
-  key      Publish, list, or delete public keys of your account
-  keygen   Create a post-quantum key pair to receive without a password
-  end      End and destroy an active claimed reading session
-  revoke   Revoke an unopened secret with your private revoke code
+4 More:
+  revoke   Cancel an unread secret
+  end      Close a saved reading session
   version  Show the version of this CLI (also: secrex --version)
 
-Servers:
-  The default host is secrex.scaletag.top. For a self-hosted open-source
-  server, add --host HOST to each command. init, inbox, key, token,
-  send --to, --email, --email-to, keygen --publish, preset keys, and
-  --oidc-rule work only with secrex.scaletag.top.
+* Only with secrex.scaletag.top, the default host, which has accounts. The
+  same goes for send --to, --email, --email-to, and preset keys. For your own
+  open-source server, add --host HOST to each command.
 
-Keys, tokens, setup codes, and revoke codes are typed when asked, or read
+Menu modes:
+  Basic  Without an API token, or with --host HOST. Send with a new
+         password, a short code, or a public key. Open and wait for secrets
+  Full   With an API token for secrex.scaletag.top. Also send by email
+         address, browse the inbox, and manage public keys
+
+Examples (replace the words in capitals):
+  secrex send --to EMAIL --email --message-file FILE
+  secrex receive SECREX_ID
+  secrex receive --wait
+
+Keys, tokens, setup codes, and cancel codes are typed when asked, or read
 from files, stdin, or SECREX_TOKEN, SECREX_SETUP_TOKEN, SECREX_KEY, and
 SECREX_IDENTITY. They are never accepted as arguments.
 
 Exit codes:
   0    Success
-  2    Usage, argument, input format, URL/origin, or size limit error
-  3    Network, curl, TLS/certificate, redirect, or timeout error
-  4    Server refused: not found, expired, claimed, rejected, rate limit
-  5    Decryption or bundle integrity failure
-  6    Local file, permission, collision, or attachment path error
+  2    Wrong command, flag, input format, or host, or input too large
+  3    Network error, or the server did not answer in time
+  4    The server refused: not found, expired, already opened, or not allowed
+  5    Decryption failed, or the content is damaged
+  6    A local file cannot be read or written
   7    Secret created, but its email was not sent or not confirmed
   130  'receive --wait' or '-it' stopped with Ctrl+C
 
@@ -1309,7 +1313,8 @@ Other flags:
   --expires <ttl>         15m, 1h, 1d, or 7d (default 7d; 1d with --to)
   --url-out <file>        Save the share URL to a new 0600 file
   --password-out <file>   Save the random password to a new 0600 file
-  --revoke-out <file>     Save the revoke record to a new 0600 file
+  --revoke-out <file>     Save the cancel code to a new 0600 file, for
+                          'secrex revoke'
   --key-file <path|->     Read a preset key of your account
   --oidc-rule <sxg_...>   GitHub Actions OIDC instead of an API token
   --json                  Write a JSON summary to stdout
@@ -1345,8 +1350,9 @@ func (a *App) printReceiveHelp(w io.Writer) {
   secrex receive --url-file <path|-> [flags]
   secrex receive --wait [flags]
 
-Opens a one-time secret: claims it, decrypts it on this computer, and writes
-the content where you choose. Nothing is written if decryption fails.
+Opens a one-time secret: gets it from the server, decrypts it on this
+computer, and writes the content where you choose. Nothing is written if
+decryption fails.
 
 Examples (replace SECREX_ID with the 22-character ID you were given):
   # Show the text on the screen; asks for the password if one is needed
@@ -1373,7 +1379,8 @@ Input:
   --key-file <path|->      Read the password or preset key
   --password-file <path|-> Another name for --key-file; give only one
   --identity <path|->      Read the private key
-  --session-file <path|->  Reuse a reading session saved by --session-out
+  --session-file <path|->  Read again with a session saved by
+                           --session-out
   --host <host>            Expected HTTPS host (default:
                            secrex.scaletag.top; links must match it)
 
@@ -1382,8 +1389,9 @@ Output:
   --stdout                 Text to stdout (default with an ID or --wait)
   --title-out <file>       Title to a new 0600 file
   --attachments-dir <dir>  Unpack the attachment here (created if needed)
-  --session-out <file>     Keep the session for a later 'secrex end'
-  --end                    Destroy the session once everything is saved
+  --session-out <file>     Save the reading session. 'secrex end' closes it
+  --end                    Delete the secret from the server once
+                           everything is saved
                            Without a target of their own, the title and
                            attachment go to a new folder
                            secrex-YYYYMMDD-HHMMSS
@@ -1408,7 +1416,7 @@ Exit codes:
   4    Not found, expired, already opened, or the code expired
   5    Decryption failed
   6    Local file error, or something could not be saved; the rest was
-       saved and the secret was not destroyed
+       saved and the secret is still on the server
   130  --wait stopped with Ctrl+C
 `)
 }
@@ -1417,21 +1425,21 @@ func (a *App) printEndHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex end [flags]
 
-Ends and destroys a reading session that you kept with
-'secrex receive --session-out'.
+Closes a reading session that you saved with 'secrex receive --session-out'.
+The server then deletes the secret.
 
 Example:
   secrex end --session-file session.json
 
 Flags:
   --session-file <path|->  Session file, or a raw session token (required)
-  --url-file <path|->      Share URL (required with a raw session token)
+  --url-file <path|->      Share link (required with a raw session token)
   --host <host>            Expected HTTPS host (default:
                            secrex.scaletag.top)
   -h, --help               Show this help
 
 Exit codes:
-  0  Ended
+  0  Closed
   2  Wrong flags or input
   3  Network error
   4  The server refused the request
@@ -1443,20 +1451,20 @@ func (a *App) printRevokeHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex revoke [flags]
 
-Cancels a secret that you sent, as long as nobody has opened it. The revoke
-record comes from 'secrex send --revoke-out'.
+Cancels an unread secret that you sent. Nobody can open it afterwards. The
+file with the cancel code comes from 'secrex send --revoke-out'.
 
 Example:
-  secrex revoke --revoke-file revoke.json
+  secrex revoke --revoke-file cancel.json
 
 Flags:
-  --revoke-file <path|->  Revoke record, or a code '<id>.<secret>'
-                          (required)
+  --revoke-file <path|->  File with the cancel code, or a file with the
+                          'Revoke code' that 'secrex send' showed (required)
   --host <host>           HTTPS host (default: secrex.scaletag.top)
   -h, --help              Show this help
 
 Exit codes:
-  0  Revoked
+  0  Canceled
   2  Wrong flags or input
   3  Network error
   4  The server refused: opened, expired, or unknown

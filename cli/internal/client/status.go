@@ -23,6 +23,9 @@ func (c *Client) Status(ctx context.Context, origin, token string) (status proto
 		serverErr := parseServerError(resp)
 		// An older closed-source server refuses a short-lived token for every path that it does not know.
 		if serverErr.StatusCode == 404 || serverErr.StatusCode == 403 && serverErr.Code == "token_scope" {
+			if serverErr.StatusCode == 403 {
+				status.Scope = protocol.ScopeSendOnly // what token_scope says
+			}
 			return status, false, nil
 		}
 		return status, false, serverErr

@@ -58,25 +58,26 @@ secrex -it --host secrex.example.com
 
 ```text
 Secrex 1.2.3 - secrex.example.com
-One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.
+Mode: basic - accounts exist only on secrex.scaletag.top
 
-  1) Send a secret
-  2) Open a secret by ID or link
-  3) Wait for a secret with a code
-  4) Browse inbox  (secrex.scaletag.top only)
-  5) Status
-  6) Set up this computer (init)  (secrex.scaletag.top only)
-  7) Keys
-  8) End a kept reading session
-  9) Revoke a secret you sent
+  1) Send      Text, a file, or a folder
+  2) Receive   Open a secret, or wait for one
+  3) Account   Status, API token, and keys
+  4) More      Cancel a secret, or close a reading session
   q) Quit
 
 Choose [1]:
 ```
 
-例如用密码发送一段文字：连续两次选 `1`，输入文字，按 Enter 跳过附件，选 `4`（随机生成的新密码），再输入一个新文件的路径，用来保存密码。接着菜单会询问有效期、要不要保存撤销记录，然后显示摘要。输入 `y` 后才会发送，并显示 ID、收件人要运行的命令，以及可以写进脚本的命令模板。
+例如用密码发送一段文字：先选 `1`（Send，发送），再走 3 步：
 
-标有 `(secrex.scaletag.top only)` 的菜单项只能用于[闭源服务](#闭源服务-secrexscaletagtop)。详细说明见[使用菜单](docs/CLI_GUIDE.zh-CN.md#使用菜单)。
+1. **谁来打开（Who opens it?）**：选 `1`（With a new password，随机生成的新密码）。
+2. **发送什么（What do you send?）**：选 `1`，输入文字，再按两次 Ctrl+D。
+3. **核对并确认（Check and confirm）**：输入 `y` 发送。输入 `o` 可以改选项，例如有效期。
+
+发送后，菜单会显示 ID、密码（只显示一次）和收件人要运行的命令。
+
+如果有[闭源服务](#闭源服务-secrexscaletagtop)的 API token，菜单里还有更多功能。详细说明见[使用菜单](docs/CLI_GUIDE.zh-CN.md#使用菜单)。
 
 ## 示例：从 CI 发送证书
 

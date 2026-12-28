@@ -34,6 +34,8 @@ type secretEnv struct {
 	identity     envValue
 	oidcToken    string
 	oldPasswords bool
+	// guest makes send and status use no API token at all. Only the menu sets it, and its first screen says so.
+	guest bool
 }
 
 // envValue tells an empty variable, for example from a missing CI secret, from one that is not set.

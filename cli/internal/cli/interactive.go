@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,9 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
+	"github.com/ChrisXHLeung/secrex/cli/internal/tokenstore"
 	"github.com/ChrisXHLeung/secrex/cli/internal/ttyinput"
 )
 
@@ -27,10 +30,14 @@ var (
 	errBack    = errors.New("back to the screen before")
 	errSkip    = errors.New("this screen does not apply")
 	errStopped = errors.New("stopped with Ctrl+C")
+	// The next two lead back to the main menu.
+	errDeclined = errors.New("not confirmed")
+	errStay     = errors.New("shown")
 )
 
-// menu asks a user at a terminal for everything that a command needs, and then runs that command once within this
-// process. Until the user confirms, it writes no file and sends nothing, except for the lists that it shows.
+// menu asks a user at a terminal for everything that a command needs, and then runs that command within this process.
+// Until the user confirms, it writes no file and sends nothing, except for the lists that it shows. After an action that
+// only shows something or changes the saved token, the menu goes on. After every other action, it ends.
 type menu struct {
 	a      *App
 	ctx    context.Context
@@ -39,10 +46,22 @@ type menu struct {
 	env    secretEnv
 	origin string
 	closed bool // whether origin is the closed-source server, the only one with accounts
+	// ruleSet says that SECREX_OIDC_RULE was set. The menu does not use it.
+	ruleSet bool
 	// noEditor means that text cannot be typed in this terminal.
 	noEditor bool
-	// code is the exit code of the command.
+	// changed says that something was saved or deleted before the menu ended.
+	changed bool
+	// code is the exit code of the command that ends the menu.
 	code int
+
+	// refresh sets these from the environment and the saved token.
+	mode       string // the line below the title
+	full       bool   // whether there is an API token to use
+	envToken   bool   // whether SECREX_TOKEN belongs to origin, so that the saved token is not used
+	credential [sha256.Size]byte
+	// sendOnly is the credential that is known to only send, or zero.
+	sendOnly [sha256.Size]byte
 }
 
 // runInteractive checks everything before it reads the environment, a file, or the terminal.
@@ -69,34 +88,39 @@ func (a *App) runInteractive(ctx context.Context, args []string) int {
 	a.menu = true
 	m := &menu{
 		a: a, ctx: ctx, in: in, w: a.stderr(), env: takeSecretEnv(), origin: origin,
-		closed: origin == protocol.DefaultOrigin, noEditor: os.Getenv("TERM") == "dumb",
+		closed: origin == protocol.DefaultOrigin, ruleSet: os.Getenv(oidcRuleEnv) != "", noEditor: os.Getenv("TERM") == "dumb",
 	}
+	// The rule is for GitHub Actions. Without it, every command uses the credential that the menu shows.
+	_ = os.Unsetenv(oidcRuleEnv)
 	switch err := m.main(); {
 	case err == nil:
 		return m.code
 	case errors.Is(err, errStopped):
-		fmt.Fprintln(m.w, "Stopped. Nothing was done.")
+		fmt.Fprintf(m.w, "Stopped. %s.\n", strings.ToUpper(m.nothingDone()[:1])+m.nothingDone()[1:])
 		return ExitInterrupted
 	default:
 		return a.handleResult(err)
 	}
 }
 
+// nothingDone ends the message about an input that stopped.
+func (m *menu) nothingDone() string {
+	if m.changed {
+		return "nothing else was done"
+	}
+	return "nothing was done"
+}
+
 func (m *menu) main() error {
 	for {
-		fmt.Fprintf(m.w, "\nSecrex %s - %s\n", version, hostOf(m.origin))
-		fmt.Fprint(m.w, "One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.\n\n"+
-			"  1) Send a secret\n"+
-			"  2) Open a secret by ID or link\n"+
-			"  3) Wait for a secret with a code\n"+
-			"  4) Browse inbox"+m.onlyClosed()+
-			"  5) Status\n"+
-			"  6) Set up this computer (init)"+m.onlyClosed()+
-			"  7) Keys\n"+
-			"  8) End a kept reading session\n"+
-			"  9) Revoke a secret you sent\n"+
+		m.refresh()
+		fmt.Fprintf(m.w, "\nSecrex %s - %s\n%s\n\n", version, hostOf(m.origin), m.mode)
+		fmt.Fprint(m.w, "  1) Send      Text, a file, or a folder\n"+
+			"  2) Receive   Open a secret, or wait for one\n"+
+			"  3) Account   Status, API token, and keys\n"+
+			"  4) More      Cancel a secret, or close a reading session\n"+
 			"  q) Quit\n\n")
-		choice, err := m.choose("1", "123456789q", m.off("46"))
+		choice, err := m.choose("1", "1234q", "")
 		if errors.Is(err, errBack) {
 			continue // there is no screen before this one
 		}
@@ -106,35 +130,174 @@ func (m *menu) main() error {
 		if choice == "q" {
 			return nil
 		}
-		err = map[string]func() error{
-			"1": m.send, "2": m.receive, "3": m.wait, "4": m.inbox, "5": m.status, "6": m.init, "7": m.keys, "8": m.end, "9": m.revoke,
-		}[choice]()
-		if !errors.Is(err, errBack) {
+		err = map[string]func() error{"1": m.sendMenu, "2": m.receiveMenu, "3": m.accountMenu, "4": m.moreMenu}[choice]()
+		switch {
+		case errors.Is(err, errBack):
+			continue
+		case errors.Is(err, errDeclined):
+			fmt.Fprintf(m.w, "Nothing was done.\n")
+		case !errors.Is(err, errStay):
+			return err
+		}
+		if _, err := m.ask("\nPress Enter to continue. "); err != nil && !errors.Is(err, errBack) {
 			return err
 		}
 	}
 }
 
-// onlyClosed ends the line of a choice that needs the closed-source server.
-func (m *menu) onlyClosed() string {
-	if m.closed {
-		return "\n"
+// refresh finds out which API token the commands use. It only reads the environment and the saved token, and sends
+// nothing. A token that is set but cannot be used never leads to another one.
+func (m *menu) refresh() {
+	m.full, m.envToken, m.credential = false, false, [sha256.Size]byte{}
+	if !m.closed {
+		m.mode = "Mode: basic - accounts exist only on " + protocol.DefaultHost
+		return
 	}
-	return "  (" + protocol.DefaultHost + " only)\n"
+	token, reason := "", ""
+	if m.env.token != "" {
+		owner, err := envTokenOwner()
+		m.envToken = err == nil && owner == m.origin
+		switch value := strings.TrimSpace(m.env.token); {
+		case err != nil:
+			reason = tokenHostEnv + " is not a valid host name"
+		case m.envToken && !protocol.IsValidAPIToken(value):
+			reason = tokenEnv + " is not a valid API token and is not used"
+		case m.envToken:
+			token, m.mode = value, "Mode: full - API token from "+tokenEnv+" (checked when used)"
+		}
+	}
+	if token == "" && reason == "" {
+		saved, err := tokenstore.Load(m.origin)
+		switch {
+		case errors.Is(err, tokenstore.ErrCorrupt), errors.Is(err, filesafe.ErrInputTooLarge):
+			reason = "the saved API token file is damaged and is not used"
+		case err != nil:
+			reason = "the saved API token cannot be read"
+		case saved == "" && m.ruleSet:
+			reason = "no API token; this menu does not use " + oidcRuleEnv
+		case saved == "":
+			reason = "no API token on this computer (3 Account adds one)"
+		default:
+			token, m.mode = saved, "Mode: full - saved API token (checked when used)"
+		}
+	}
+	if token == "" {
+		m.mode = "Mode: basic - " + reason
+	} else {
+		m.full, m.credential = true, sha256.Sum256([]byte(token))
+	}
+	if m.sendOnly != m.credential {
+		m.sendOnly = [sha256.Size]byte{}
+	}
 }
 
-// off returns the choices that need the closed-source server if this is another one.
-func (m *menu) off(choices string) string {
-	if m.closed {
-		return ""
+// canOnlySend reports whether the API token is known to have no access to the inbox and the public keys.
+func (m *menu) canOnlySend() bool { return m.full && m.sendOnly == m.credential }
+
+// needsFullToken says why a choice cannot be used with a token that can only send.
+func (m *menu) needsFullToken() string {
+	if m.canOnlySend() {
+		return "this token can only send"
 	}
-	return choices
+	return ""
+}
+
+// observe learns from the result of a command whether the API token can only send.
+func (m *menu) observe(err error) {
+	var serverErr *client.ServerError
+	if m.full && (m.a.sendOnlySeen || errors.As(err, &serverErr) && serverErr.StatusCode == 403 && serverErr.Code == "token_scope") {
+		m.sendOnly = m.credential
+	}
+	m.a.sendOnlySeen = false
+}
+
+// menuItem is one choice in a list.
+type menuItem struct {
+	label string
+	off   string // why it cannot be chosen, or ""
+	run   func() error
+}
+
+// pick shows a list until a choice from it ends with something else than errBack.
+func (m *menu) pick(title string, items ...menuItem) error {
+	for {
+		fmt.Fprintf(m.w, "\n%s\n", title)
+		choices, off, standard := "", "", "b"
+		for i, item := range items {
+			number, note := strconv.Itoa(i+1), ""
+			choices += number
+			if item.off != "" {
+				off, note = off+number, "  ("+item.off+")"
+			} else if standard == "b" {
+				standard = number
+			}
+			fmt.Fprintf(m.w, "  %s) %s%s\n", number, item.label, note)
+		}
+		fmt.Fprintln(m.w, "  b) Back")
+		choice, err := m.choose(standard, choices, off)
+		if err != nil {
+			return err
+		}
+		if err := items[choice[0]-'1'].run(); !errors.Is(err, errBack) {
+			return err
+		}
+	}
+}
+
+func (m *menu) receiveMenu() error {
+	items := []menuItem{{"Open by ID or link", "", m.receive}, {"Wait with a short code", "", m.wait}}
+	if m.full {
+		items = append([]menuItem{{"Browse inbox", m.needsFullToken(), m.inbox}}, items...)
+	}
+	return m.pick("Receive", items...)
+}
+
+func (m *menu) accountMenu() error {
+	switch {
+	case !m.closed:
+		return m.pick("Account",
+			menuItem{"Create a local key pair", "", m.keygen},
+			menuItem{"Check status", "", m.status})
+	case !m.full:
+		return m.pick("Account",
+			menuItem{"Enter an API token", "", m.setToken},
+			menuItem{"Connect with a setup code", "", m.init},
+			menuItem{"Create a local key pair", "", m.keygen},
+			menuItem{"Check status", "", m.status})
+	}
+	return m.pick("Account",
+		menuItem{"Check status", "", m.status},
+		menuItem{"Manage public keys", "", m.keys},
+		menuItem{"API token", "", func() error {
+			return m.pick("API token",
+				menuItem{"Replace the saved token", "", m.setToken},
+				menuItem{"Delete the saved token", "", m.deleteToken})
+		}},
+		menuItem{"Re-connect with a setup code", "", m.init})
+}
+
+func (m *menu) moreMenu() error {
+	return m.pick("More",
+		menuItem{"Cancel an unread secret", "", m.revoke},
+		menuItem{"Close a saved reading session", "", m.end})
 }
 
 // run executes the command and keeps its exit code.
 func (m *menu) run(command func() error) {
 	fmt.Fprintln(m.w)
 	m.code = m.a.handleResult(command())
+}
+
+// stay runs a command after which the menu goes on. Its result does not become the exit code of the menu.
+func (m *menu) stay(command func() error) error {
+	fmt.Fprintln(m.w)
+	err := command()
+	m.observe(err)
+	if errors.Is(err, ttyinput.ErrCanceled) {
+		return errStopped
+	}
+	m.a.handleResult(err)
+	return errStay
 }
 
 // hostArgs returns the --host argument for a command of this package.
@@ -186,11 +349,11 @@ func (m *menu) answer(raw []byte, err error) (string, error) {
 	case errors.Is(err, ttyinput.ErrCanceled):
 		return "", errStopped
 	case errors.Is(err, ttyinput.ErrInputEnded):
-		return "", inputEndedError(err)
+		return "", m.inputEnded(err)
 	case errors.Is(err, ttyinput.ErrLineTooLong):
-		return "", &Error{Code: ExitUsage, Message: err.Error() + "; nothing was done", Err: err}
+		return "", &Error{Code: ExitUsage, Message: err.Error() + "; " + m.nothingDone(), Err: err}
 	case err != nil:
-		return "", &Error{Code: ExitFile, Message: "failed to read the input; nothing was done", Err: err}
+		return "", &Error{Code: ExitFile, Message: "failed to read the input; " + m.nothingDone(), Err: err}
 	}
 	answer := strings.TrimSpace(string(raw))
 	if strings.EqualFold(answer, "b") {
@@ -199,8 +362,8 @@ func (m *menu) answer(raw []byte, err error) (string, error) {
 	return answer, nil
 }
 
-func inputEndedError(err error) error {
-	return &Error{Code: ExitUsage, Message: "input ended; nothing was done", Err: err}
+func (m *menu) inputEnded(err error) error {
+	return &Error{Code: ExitUsage, Message: "input ended; " + m.nothingDone(), Err: err}
 }
 
 // choose asks for one of the characters in choices until one is typed. Those in off are shown, but cannot be used. Only
@@ -228,14 +391,14 @@ func (m *menu) choose(standard, choices, off string) (string, error) {
 	}
 }
 
-// confirm goes on only after y. Everything else leads to the screen before.
+// confirm goes on only after y. b leads to the screen before, and everything else to the main menu.
 func (m *menu) confirm(question string) error {
 	answer, err := m.ask(question + " [y/N]: ")
 	if err != nil {
 		return err
 	}
 	if answer = strings.ToLower(answer); answer != "y" && answer != "yes" {
-		return errBack
+		return errDeclined
 	}
 	return nil
 }
@@ -357,36 +520,78 @@ func (a *App) readHidden(f *os.File, prompt, value string) ([]byte, error) {
 }
 
 func (m *menu) status() error {
-	m.run(func() error { return m.a.runStatus(m.ctx, m.hostArgs(), m.env) })
-	return nil
+	env := m.env
+	env.guest = !m.closed
+	return m.stay(func() error { return m.a.runStatus(m.ctx, m.hostArgs(), env) })
+}
+
+// changeToken runs a command that saves or deletes the API token. The main menu then reads the token again.
+func (m *menu) changeToken(command func() error) error {
+	err := m.stay(func() error {
+		err := command()
+		m.changed = m.changed || err == nil
+		return err
+	})
+	if errors.Is(err, errStay) && m.envToken {
+		fmt.Fprintf(m.w, "Note: %s is set and is used before the saved token.\n", tokenEnv)
+	}
+	return err
+}
+
+func (m *menu) setToken() error {
+	return m.changeToken(func() error { return m.a.tokenSet(m.origin) })
+}
+
+func (m *menu) deleteToken() error {
+	if err := m.confirm("\nDelete the saved API token from this computer?"); err != nil {
+		return err
+	}
+	return m.changeToken(func() error { return m.a.tokenDelete(m.origin) })
 }
 
 func (m *menu) init() error {
-	var args []string
+	sendOnly := false
 	name := ""
 	return walk(func() error {
-		fmt.Fprintf(m.w, "\nSet up this computer (%s)\n"+
-			"  1) Token, key pair, and published public key\n"+
-			"  2) Token only (--send-only)\n"+
-			"  b) Back\n", hostOf(m.origin))
+		fmt.Fprint(m.w, "\nConnect this computer with a setup code from the website\n"+
+			"  1) Send and receive: API token, key pair, and published public key\n"+
+			"  2) Only send: API token (--send-only)\n"+
+			"  b) Back\n")
 		choice, err := m.choose("1", "12", "")
-		args = m.hostArgs()
-		if choice == "2" {
-			args = append(args, "--send-only")
-		}
+		sendOnly = choice == "2"
 		return err
 	}, func() (err error) {
 		name, err = m.keyName("Name of this computer (Enter: chosen by the server): ")
 		return err
 	}, func() error {
-		if err := m.confirm("Set up this computer now? You type the setup code next."); err != nil {
+		question := "Connect this computer now? You type the setup code next."
+		if m.env.setupCode.set {
+			question = "Connect this computer now, with the setup code from " + setupCodeEnv + "?"
+		}
+		if err := m.confirm(question); err != nil {
 			return err
+		}
+		args := m.hostArgs()
+		if sendOnly {
+			args = append(args, "--send-only")
 		}
 		if name != "" {
 			args = append(args, "--name="+name)
 		}
-		m.run(func() error { return m.a.runInit(m.ctx, args, m.env) })
-		return nil
+		return m.changeToken(func() error {
+			err := m.a.runInit(m.ctx, args, m.env)
+			// A setup code works only once, so the next one is typed.
+			m.env.setupCode = envValue{}
+			var cliErr *Error
+			if errors.As(err, &cliErr) && cliErr.Code != ExitUsage {
+				m.changed = true // the token or the private key may be saved
+			}
+			if err == nil && sendOnly && !m.envToken {
+				m.refresh()
+				m.sendOnly = m.credential
+			}
+			return err
+		})
 	})
 }
 
@@ -406,37 +611,19 @@ func (m *menu) keyName(prompt string) (string, error) {
 }
 
 func (m *menu) keys() error {
-	for {
-		fmt.Fprint(m.w, "\nKeys\n"+
-			"  1) Create a key pair (keygen)\n"+
-			"  2) List published keys"+m.onlyClosed()+
-			"  3) Publish this computer's public key"+m.onlyClosed()+
-			"  4) Delete a published key"+m.onlyClosed()+
-			"  b) Back\n")
-		choice, err := m.choose("1", "1234", m.off("234"))
-		if err != nil {
-			return err
-		}
-		err = map[string]func() error{"1": m.keygen, "2": m.listKeys, "3": m.publishKey, "4": m.deleteKey}[choice]()
-		if !errors.Is(err, errBack) {
-			return err
-		}
-	}
+	limited := m.needsFullToken()
+	return m.pick("Public keys",
+		menuItem{"List published keys", limited, m.listKeys},
+		menuItem{"Publish this computer's public key", limited, m.publishKey},
+		menuItem{"Create a key pair", "", m.keygen},
+		menuItem{"Delete a published key", limited, m.deleteKey})
 }
 
 func (m *menu) keygen() error {
 	publish := false
 	name := ""
 	return walk(func() error {
-		if !m.closed {
-			return errSkip
-		}
-		token, err := m.a.resolveToken(m.origin, m.env.token, "")
-		if err != nil {
-			return err
-		}
-		if token.value == "" {
-			fmt.Fprintln(m.w, "\nThe public key will not be published, because this computer has no API token.")
+		if !m.full || m.canOnlySend() {
 			return errSkip
 		}
 		answer, err := m.ask("\nAlso publish the public key for your account? [y/N]: ")
@@ -470,8 +657,7 @@ func (m *menu) keygen() error {
 }
 
 func (m *menu) listKeys() error {
-	m.run(func() error { return m.a.runKey(m.ctx, append([]string{"list"}, m.hostArgs()...), m.env) })
-	return nil
+	return m.stay(func() error { return m.a.runKey(m.ctx, append([]string{"list"}, m.hostArgs()...), m.env) })
 }
 
 func (m *menu) publishKey() error {
@@ -493,11 +679,11 @@ func (m *menu) publishKey() error {
 	})
 }
 
-// deleteKey lists the keys first. After that, going back ends the run, because the list was its action.
+// deleteKey lists the keys first.
 func (m *menu) deleteKey() error {
 	var keys []protocol.AccountKey
 	var failure error
-	m.run(func() error {
+	shown := m.stay(func() error {
 		token, err := m.a.accountToken(m.origin, m.env, "key delete", "; nothing was deleted")
 		if err == nil {
 			keys, err = m.a.client().ListAccountKeys(m.ctx, m.origin, token.value)
@@ -509,11 +695,11 @@ func (m *menu) deleteKey() error {
 		return err
 	})
 	if failure != nil {
-		return nil
+		return shown
 	}
 	if len(keys) == 0 {
 		fmt.Fprintf(m.w, "No public key is published for your account on %s.\n", hostOf(m.origin))
-		return nil
+		return errStay
 	}
 	const row = "%3s  %-20s  %-22s  %-16s  %s\n"
 	var chosen protocol.AccountKey
@@ -534,7 +720,7 @@ func (m *menu) deleteKey() error {
 	})
 	if errors.Is(err, errBack) {
 		fmt.Fprintln(m.w, "Nothing was deleted.")
-		return nil
+		return errStay
 	}
 	if err != nil {
 		return err
@@ -562,11 +748,11 @@ func (m *menu) number(prompt string, rows int) (int, error) {
 func (m *menu) end() error {
 	path := ""
 	return walk(func() (err error) {
-		fmt.Fprintln(m.w, "\nEnd a kept reading session")
+		fmt.Fprintln(m.w, "\nClose a saved reading session")
 		path, err = m.existing("Path of the session file from 'secrex receive --session-out': ", false, false)
 		return err
 	}, func() error {
-		if err := m.confirm("End and destroy this session on the server?"); err != nil {
+		if err := m.confirm("Close this session? The server deletes the secret."); err != nil {
 			return err
 		}
 		m.run(func() error { return m.a.runEnd(m.ctx, append(m.hostArgs(), "--session-file="+path)) })
@@ -580,11 +766,11 @@ func (m *menu) end() error {
 func (m *menu) revoke() error {
 	path := ""
 	return walk(func() (err error) {
-		fmt.Fprintln(m.w, "\nRevoke a secret you sent")
-		path, err = m.existing("Path of the revoke file from 'secrex send --revoke-out': ", false, false)
+		fmt.Fprintln(m.w, "\nCancel an unread secret")
+		path, err = m.existing("Path of the file with the cancel code: ", false, false)
 		return err
 	}, func() error {
-		if err := m.confirm("Revoke it? Nobody can open it afterwards."); err != nil {
+		if err := m.confirm("Cancel it? Nobody can open it afterwards."); err != nil {
 			return err
 		}
 		m.run(func() error { return m.a.runRevoke(m.ctx, append(m.hostArgs(), "--revoke-file="+path)) })
@@ -627,7 +813,7 @@ func (m *menu) askTarget() (secretTarget, error) {
 	for {
 		raw, err := m.a.readHidden(m.in, "Paste the ID or share link (input is hidden): ", "the ID or share link")
 		if err == nil && raw == nil {
-			return secretTarget{}, inputEndedError(nil)
+			return secretTarget{}, m.inputEnded(nil)
 		}
 		answer, err := m.answer(raw, err)
 		if err != nil {
@@ -719,23 +905,23 @@ func (m *menu) wait() error {
 	})
 }
 
-// inbox lists what is waiting. After that, going back from the list ends the run, because the list was its action.
+// inbox lists what is waiting and can open one of the secrets.
 func (m *menu) inbox() error {
 	var items []protocol.InboxItem
 	var failure error
 	var now time.Time
-	m.run(func() error {
+	shown := m.stay(func() error {
 		if failure = checkInboxToken(m.env); failure == nil {
 			items, now, failure = m.a.waitingItems(m.ctx, m.origin, m.env)
 		}
 		return failure
 	})
 	if failure != nil {
-		return nil
+		return shown
 	}
 	if len(items) == 0 {
 		m.a.printInbox(m.origin, "", nil, 0, now)
-		return nil
+		return errStay
 	}
 	const row = "%3s  %-22s  %-23s  %-7s  %-9s  %s\n"
 	var chosen protocol.InboxItem
@@ -766,7 +952,7 @@ func (m *menu) inbox() error {
 	})
 	if errors.Is(err, errBack) {
 		fmt.Fprintln(m.w, "Nothing was opened.")
-		return nil
+		return errStay
 	}
 	return err
 }
@@ -775,29 +961,50 @@ func (a *App) printInteractiveHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex -it [--host <host>]
 
-Opens a menu for people at a terminal: send, open, or wait for a secret, browse
-the inbox, check the status, set up this computer, manage keys, and end or
-revoke. Every run does one action and ends with the exit code of that action.
+Opens a menu for people at a terminal:
+  1 Send     Text, a file, or a folder
+  2 Receive  Open a secret, browse the inbox, or wait with a short code
+  3 Account  Status, API token, and keys
+  4 More     Cancel an unread secret, or close a saved reading session
+  q Quit
 
 Examples:
   # Menu for secrex.scaletag.top
   secrex -it
-  # Menu for a self-hosted open-source server (replace HOST)
+  # Menu for your own open-source server (replace HOST)
   secrex -it --host HOST
+
+Basic and full mode:
+  Basic  Without an API token, or with your own server. Send with a new
+         password, a short code, or a public key. Open and wait for secrets
+  Full   With an API token for secrex.scaletag.top. Also send by email
+         address, browse the inbox, and manage public keys
+
+  The first screen shows the mode and the reason, without asking the server.
+  In basic mode on secrex.scaletag.top, '3 Account' takes an API token or a
+  setup code. The menu then goes on in full mode.
+
+Sending in 3 steps:
+  1  Who opens it?
+  2  What do you send?
+  3  Check and confirm: y sends, o changes options, b goes back
+  The options are email, expiry, an attachment, and files for the cancel code
+  and the password. A new password is shown once after sending, or saved to
+  the file.
 
 In the menu:
   Number, then Enter   Choose. Enter alone takes the choice in [brackets]
   b                    Go back one screen
-  q                    Quit (in the main menu)
-  y                    Go on at [y/N]. Any other answer goes back one screen
+  y                    Go on at [y/N]. Any other answer does nothing
   Ctrl+C               Stop
 
-  Nothing is sent, opened, created, or deleted before you type y. After an
-  action, a template shows the same command as one line, with words in capitals
-  instead of what you typed.
-
-  Only secrex.scaletag.top has accounts. With another host, these choices are
-  not available: sending to an account, the inbox, init, and published keys.
+After an action:
+  The menu goes on after: status, the list of keys, the inbox if nothing is
+  opened, an API token saved or deleted, a setup code, and every action that
+  you do not confirm.
+  The menu ends with the exit code of the action after: send, open, wait,
+  creating, publishing, or deleting a key, canceling a secret, and closing a
+  session.
 
 Flags:
   --host <host>  HTTPS host (default: secrex.scaletag.top)

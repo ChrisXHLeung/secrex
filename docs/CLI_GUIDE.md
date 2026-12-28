@@ -53,17 +53,12 @@ secrex -it --host secrex.example.com
 
 ```text
 Secrex 1.2.3 - secrex.scaletag.top
-One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.
+Mode: full - saved API token (checked when used)
 
-  1) Send a secret
-  2) Open a secret by ID or link
-  3) Wait for a secret with a code
-  4) Browse inbox
-  5) Status
-  6) Set up this computer (init)
-  7) Keys
-  8) End a kept reading session
-  9) Revoke a secret you sent
+  1) Send      Text, a file, or a folder
+  2) Receive   Open a secret, or wait for one
+  3) Account   Status, API token, and keys
+  4) More      Cancel a secret, or close a reading session
   q) Quit
 
 Choose [1]:
@@ -71,52 +66,88 @@ Choose [1]:
 
 - Type a number and press Enter. Enter alone takes the choice in brackets.
 - `b` goes back one screen, and `q` in the main menu quits.
-- At `[y/N]`, `y` goes on. Every other answer goes back one screen.
+- At `[y/N]`, `y` goes on. Any other answer does nothing and leads to the main menu.
 - Ctrl+C stops with exit code `130`.
-- Every run does one action and ends with the [exit code](#exit-codes) of that action.
-- Nothing is sent, opened, created, or deleted before you type `y`. The status, the inbox, and the list of keys are shown without a question.
 
-| Item | Same as | Server |
+### Basic and full mode
+
+The second line shows the mode and the reason. The menu finds it out on this computer, without asking the server.
+
+| Mode | When | What the menu can do |
 | --- | --- | --- |
-| 1 Send a secret | `secrex send` | Both. An account by email address (`--to`) and emails: closed-source only |
-| 2 Open a secret by ID or link | `secrex receive <ID>` | Both |
-| 3 Wait for a secret with a code | `secrex receive --wait` | Both |
-| 4 Browse inbox | `secrex inbox`, then `secrex receive <ID>` for the one you choose | Closed-source only |
-| 5 Status | `secrex status` | Both |
-| 6 Set up this computer (init) | `secrex init` | Closed-source only |
-| 7 Keys: create a key pair | `secrex keygen` | Both |
-| 7 Keys: list, publish, delete | `secrex key` | Closed-source only |
-| 8 End a kept reading session | `secrex end` | Both |
-| 9 Revoke a secret you sent | `secrex revoke` | Both |
+| Basic | No API token that can be used, or your own server | Send with a new password, a short code, or a public key. Open secrets and wait for them. Create a key pair |
+| Full | `secrex.scaletag.top` with an [API token](#api-token), saved or in `SECREX_TOKEN` | Also send by email address, email the ID, browse the inbox, and manage public keys |
 
-**Send a file to an account, with an email.** Choose `1`, then `3`, and type the path of the file. Choose `1` and type the email address of the account. Choose `1` to email the ID, which needs an [API token](#api-token). Choose how long the secret can be opened, and press Enter to go on without a revoke record. The menu shows a summary:
+To go from basic to full mode, choose `3` (Account) and then:
+
+- `1` **Enter an API token**, which is hidden while you type, or
+- `2` **Connect with a setup code** from the website. This is the same as [`secrex init`](#set-up-a-computer).
+
+The menu then goes on in full mode. If `SECREX_TOKEN` is set, it is used before the saved token, and the menu says so. The menu does not use `SECREX_OIDC_RULE`.
+
+If the server says that a token can only send, the inbox and the public keys are marked `(this token can only send)` and cannot be chosen.
+
+### What is in the menu
+
+| Group | Basic | Full |
+| --- | --- | --- |
+| 1 Send | With a new password · Someone ready now (short code) · By public key / GitHub user | By email address (emails the ID) · Someone ready now (short code) · With a new password · By public key / GitHub user |
+| 2 Receive | Open by ID or link · Wait with a short code | Browse inbox · Open by ID or link · Wait with a short code |
+| 3 Account | Enter an API token · Connect with a setup code · Create a local key pair · Check status. With your own server: only the last two | Check status · Manage public keys · API token (replace or delete) · Re-connect with a setup code |
+| 4 More | Cancel an unread secret · Close a saved reading session | The same |
+
+### Send in 3 steps
+
+In this example, a file goes to someone with an account. Choose `1` (Send).
+
+1. **Who opens it?** Choose `1` and type the email address of the account.
+2. **What do you send?** Choose `2` and type the path of the file.
+3. **Check and confirm.** The menu shows what it will do:
 
 ```text
-Ready to send:
-  Server:         secrex.scaletag.top
-  Content:        a file
-  To:             account sam@example.com
-  Email:          yes, to sam@example.com
-  Expires:        1d
-  Revoke record:  not saved
-Send now? [y/N]:
+Step 3/3: Check and confirm
+  Host:         secrex.scaletag.top
+  To:           sam@example.com
+  Content:      a file
+  Email:        the ID to this address (at most 10 emails in 24 hours)
+  Expires:      1d
+
+  y) Send now   o) Options   b) Back   n/q) Cancel
+Choose [n]:
 ```
 
-After `y`, it shows the result, the command for the recipient, and a template of the same command:
+`y` sends. Enter alone, `n`, or `q` sends nothing. `o` opens the options:
+
+| Option | When it can be used |
+| --- | --- |
+| 1 Email the ID to the account | Full mode, by email address. On at first. Without it, the secret waits only in their inbox |
+| 2 Email the ID to another address | Full mode, not with a short code. Turns option 1 off, and the other way around |
+| 3 When it expires | Always: 15m, 1h, 1d, or 7d. By email address at most 1d |
+| 4 Attach a file or folder | Together with text |
+| 5 Save a cancel code to a file | Always. [Cancel an unread secret](#cancel-a-secret) uses this file |
+| 6 Save the password to a file | With a new password |
+
+After sending, the menu shows the result, the command for the recipient, and a template of the same command:
 
 ```text
 Template for the same send (replace the words in capitals):
   secrex send --to EMAIL --email --expires 1d --attach FILE
 ```
 
-**Open a secret.** Choose `2` and paste the ID or the link, which is not shown while you type. Choose the screen or a new file for the text, and type `y`. If the secret has a password, you are asked for it.
-
-What the menu shows:
-
-- A random password is saved only in the new file that you name.
-- The revoke code is saved if you name a file for the revoke record. Otherwise the menu says `not saved`.
-- Paths that you type are not repeated in messages and templates.
+- A new password is shown once. With option 6, it is saved to the file and not shown.
+- The cancel code is saved with option 5. Otherwise the menu says `not saved`.
 - If the email was not sent or not confirmed (exit code `7`), the secret exists, and nothing is sent again.
+
+### Open a secret from the menu
+
+Choose `2` (Receive) and `Open by ID or link`. Paste the ID or the link, which is not shown. Choose the screen or a new file for the text, and type `y`. If the secret has a password that is not in the link, the menu asks for it.
+
+### When the menu ends
+
+- **It goes on** after the status, the list of keys, the inbox if you open nothing, an API token that you save or delete, a setup code, and everything that you do not confirm. It says `Press Enter to continue.` and shows the main menu again.
+- **It ends** after sending, opening, or waiting for a secret, after creating, publishing, or deleting a key, and after canceling a secret or closing a session. The [exit code](#exit-codes) is that of the action.
+
+Paths that you type are not repeated in messages and templates.
 
 The menu needs a terminal for input and output. Otherwise it exits with `2`. In a terminal where text cannot be typed (`TERM=dumb`), the text comes from a file.
 

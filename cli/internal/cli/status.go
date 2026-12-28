@@ -85,7 +85,7 @@ func (a *App) runStatus(ctx context.Context, args []string, env secretEnv) error
 	}
 	if rule.id != "" {
 		report.CredentialSource = sourceEnvOIDC
-	} else {
+	} else if !env.guest {
 		if token, err = a.resolveToken(origin, env.token, ""); err != nil {
 			return err
 		}
@@ -132,6 +132,7 @@ func (a *App) checkCredential(ctx context.Context, origin string, rule oidcRule,
 	}
 
 	status, supported, err := a.client().Status(ctx, origin, token.value)
+	a.sendOnlySeen = a.sendOnlySeen || token.value != "" && err == nil && status.Scope == protocol.ScopeSendOnly
 	switch {
 	case token.value != "" && isRejectedToken(err):
 		report.CredentialValid = new(bool)
