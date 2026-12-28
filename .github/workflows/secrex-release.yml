@@ -269,7 +269,7 @@ jobs:
             (
               cd "${GITHUB_WORKSPACE}/cli"
               CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-                go build -trimpath -buildvcs=false -ldflags="-s -w" -o "${out_dir}/${bin_name}" ./cmd/secrex
+                go build -trimpath -buildvcs=false -ldflags="-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=${TAG}" -o "${out_dir}/${bin_name}" ./cmd/secrex
             )
             cp "${GITHUB_WORKSPACE}/LICENSE" "${out_dir}/LICENSE"
             cp "${GITHUB_WORKSPACE}/cli/README.md" "${out_dir}/README.md"
@@ -284,6 +284,13 @@ jobs:
           build_target linux amd64 "" tar.gz
           build_target darwin arm64 "" tar.gz
           build_target windows amd64 ".exe" zip
+
+          # The runner can run only the Linux build. All three builds get the same version flag.
+          version_output="$("${STAGE_DIR}/linux_amd64/secrex" --version)"
+          if [[ "$version_output" != "secrex ${TAG}" ]]; then
+            echo "::error::The Linux CLI reports '${version_output}', expected 'secrex ${TAG}'."
+            exit 1
+          fi
 
           (
             cd "$DIST_DIR"
