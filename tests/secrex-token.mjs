@@ -4391,7 +4391,7 @@ async function interactiveMenuRefused() {
     ['unknown flag', ['-it', '--secret-flag-9182'], 'secret-flag-9182',
       "error: invalid flags for -it (run 'secrex -it --help' for usage)\n"],
     ['invalid --host', ['-it', '--host', 'http://bad-host-9182.example'], 'bad-host-9182',
-      'error: invalid origin: host must be a valid HTTPS domain name\n'],
+      'error: invalid Secrex origin: host must be a valid HTTPS domain name\n'],
   ]) {
     const result = await run(corrupt, args);
     check(`-it ${name}`, { exit_code: 2, requests: [], stdout: '', stderr, marker_shown: false },
@@ -4552,7 +4552,7 @@ async function interactiveMenu() {
   }, {
     ...sent(result),
     not_saved: afterFail1.includes('Password:    NOT SAVED. Nobody can open this secret'),
-    path_hidden: afterFail1.includes('(the path you typed)') && !afterFail1.includes(pwFail1),
+    path_hidden: afterFail1.includes('failed to write password file') && !afterFail1.includes(pwFail1),
     password_shown: /[A-Za-z0-9_-]{32,}/.test(afterFail1),
     ...terminalAfter(result),
   }, result);
@@ -4579,7 +4579,7 @@ async function interactiveMenu() {
     ...sent(result),
     not_saved: afterFail2.includes('Password:    NOT SAVED. Nobody can open this secret'),
     email_not_sent: afterFail2.includes('Email:       not sent'),
-    path_hidden: afterFail2.includes('(the path you typed)') && !afterFail2.includes(pwFail2),
+    path_hidden: afterFail2.includes('failed to write password file') && !afterFail2.includes(pwFail2),
     password_shown: /[A-Za-z0-9_-]{32,}/.test(afterFail2),
     ...terminalAfter(result),
   }, result);
@@ -4656,16 +4656,15 @@ async function interactiveMenu() {
     ...terminalAfter(result),
   }, result);
 
-  const placeEncrypted = (pub, text) => {
-    const master = randomBytes(32);
-    const placed = place({ text, key: master });
-    placed.share.recipientEnvelope = sealAge(master, pub).toString('base64url');
-    return placed;
+  const sendInboxItem = async text => {
+    const res = await run(guestHome, ['send', '--message', `${text}\n`, '--expires', '15m', '--to-key', inboxKey.publicKey, '--json']);
+    if (res.exit_code !== 0) throw Error(`setup: inbox send exited with ${res.exit_code}: ${res.stderr}`);
+    return { id: createBody().id };
   };
   const firstText = 'inbox-first-secret-7391';
   const secondText = 'inbox-second-secret-7391';
-  const firstItem = placeEncrypted(inboxKey.publicKey, `${firstText}\n`);
-  const secondItem = placeEncrypted(inboxKey.publicKey, `${secondText}\n`);
+  const firstItem = await sendInboxItem(firstText);
+  const secondItem = await sendInboxItem(secondText);
   inboxItems = [
     { ...waitingItem('alice@example.com'), id: firstItem.id },
     { ...waitingItem('bob@example.com'), id: secondItem.id },
@@ -4691,17 +4690,17 @@ async function interactiveMenu() {
     { text: 'Where should the text go?', send: '1\r' },
     { text: `Open ${secondItem.id} now?`, send: 'y\r' },
   ], {}, { cwd: menuDir });
-  const claimedUrls = requests.filter(({ action }) => action === 'claim').map(({ url }) => url);
+  const touchedUrls = requests.filter(({ action }) => action === 'unlock' || action === 'claim').map(({ url }) => url);
   check('inbox browse: open chosen ID only', {
     exit_code: 0,
     requests: [['inbox', defaultHost, 'token A', 200], ['unlock', defaultHost, 'none', 200], ['claim', defaultHost, 'none', 200]],
-    claimed_urls: [`/api/secrex/${secondItem.id}/claim`],
+    touched_urls: [`/api/secrex/${secondItem.id}/unlock`, `/api/secrex/${secondItem.id}/claim`],
     opened_second: true, first_not_shown: true, token_shown: false, ...terminalClean,
   }, {
     ...sent(result),
-    claimed_urls: claimedUrls,
+    touched_urls: touchedUrls,
     opened_second: result.screen.includes(secondText),
-    first_not_shown: !result.screen.includes(firstText) && !firstItem.share.session,
+    first_not_shown: !result.screen.includes(firstText),
     token_shown: result.screen.includes(tokenA),
     ...terminalAfter(result),
   }, result);
