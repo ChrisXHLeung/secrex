@@ -31,7 +31,7 @@ secrex/
 │   ├── cmd/secrex/main.go
 │   └── internal/
 │       ├── archive/              # 打包附件，安全地解压 tar.gz
-│       ├── cli/                  # 子命令（send、receive、end、revoke、keygen、key、token、help）和退出码
+│       ├── cli/                  # 子命令（send、receive、end、revoke、keygen、key、token、status、version、help）和退出码
 │       ├── client/               # Secrex v1 API 客户端
 │       ├── crypto/               # Argon2id 密钥派生、AES-256-GCM、预设 key 校验值、v2 和 v3 打包格式、内存擦除
 │       ├── filesafe/             # 0600 原子写入，防范符号链接和路径穿越

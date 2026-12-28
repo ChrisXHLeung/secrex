@@ -4,7 +4,7 @@
 
 This page has the details that the [README](../README.md) leaves out. Run the commands in the terminal where you installed Secrex: Git Bash or WSL on Windows, or your terminal on macOS and Linux.
 
-[Install](#install) · [Send](#send) · [Send files](#send-files) · [Send with a code](#send-with-a-code) · [Public keys](#public-keys) · [Send by email](#send-by-email) · [Open a secret](#open-a-secret) · [Cancel a secret](#cancel-a-secret) · [Set up a computer](#set-up-a-computer) · [Inbox](#inbox) · [API token](#api-token) · [Exit codes](#exit-codes)
+[Install](#install) · [Send](#send) · [Send files](#send-files) · [Send with a code](#send-with-a-code) · [Public keys](#public-keys) · [Send by email](#send-by-email) · [Open a secret](#open-a-secret) · [Cancel a secret](#cancel-a-secret) · [Set up a computer](#set-up-a-computer) · [Change computers](#change-computers-or-replace-a-key-pair) · [Check this computer](#check-this-computer) · [Inbox](#inbox) · [API token](#api-token) · [Exit codes](#exit-codes)
 
 The same CLI works with two servers: the **open-source server** in this repository, which you [run yourself](SELF_HOSTING.md), and the **closed-source server** at `secrex.scaletag.top`, which is the default. Accounts, API tokens, preset keys, published public keys, the inbox, `secrex init`, GitHub Actions OIDC, the website, and email sending exist only on the closed-source server. Everything else works with both. To use your own server, add `--host` with its name to every command.
 
@@ -322,7 +322,7 @@ Deleted from server.
 - The places for the content are tested before the code is created.
 - The code and all messages go to stderr. Only the text goes to stdout.
 - If the connection breaks while waiting, Secrex says so and goes on trying until the code expires.
-- Ctrl+C cancels the code and ends the command with exit code `3`. A second Ctrl+C ends it at once; the code then expires by itself. If the code expires without a secret, the exit code is `4`.
+- Ctrl+C cancels the code and ends the command with exit code `130`. A second Ctrl+C ends it at once; the code then expires by itself. If the code expires without a secret, the exit code is `4`.
 - The private key is never saved. If the content does not arrive, or a part of it cannot be saved, it cannot be received again. The sender then sends it again with a new code.
 - `--wait` cannot be combined with an ID or link, `--url-file`, `--key-file`, `--password-file`, `--identity`, `--session-file`, `--session-out`, `SECREX_KEY`, or `SECREX_IDENTITY`. The exit code is then `2`, and no code is created.
 
@@ -783,7 +783,7 @@ This API token can send, but it cannot list the inbox or manage public keys.
 - The setup code is never accepted as an argument. If the environment variable `SECREX_SETUP_TOKEN` is set, it is read from there. Otherwise Secrex asks for it, or reads one line from stdin if stdin is not a terminal. An empty or malformed code ends with exit code `2`, and nothing is sent.
 - If the file with the private key exists, its key is used, the file is not changed, and the line says `reused`. If the file has no or several post-quantum private keys, or cannot be read, the exit code is `6`, and nothing is sent.
 - `Pubkey:   existing` means that the key was already published for your account.
-- A token that was saved for this server before is replaced. The first line of the result then says `Replaced local token: sxt_****1111 (still active on server until revoked)`.
+- A token that was saved for this server before is replaced. The first line of the result then says `Replaced local token: sxt_****1111 (still active on server until revoked at https://secrex.scaletag.top/tokens)`.
 - `Setup code expired, already used, or invalid. Nothing was saved.` ends with exit code `4`.
 - If the answer of the server does not arrive, the exit code is `3`, or `4` if the server reported an error of its own. It is then not known whether the setup code was used. No token is saved, and Secrex does not repeat the request. A new private key stays saved.
 
@@ -796,6 +796,45 @@ error: the API token and the private key are saved, but the public key was not p
 ```
 
 `secrex key publish` publishes the public key that belongs to the saved private key.
+
+### Change computers or replace a key pair
+
+An account can have several public keys at the same time, and a secret sent with `--to` is encrypted for all of them. So the old and the new computer can both receive until the old key is deleted.
+
+1. On the new computer, run `secrex init` with a new setup code. If a token is already saved there, `secrex keygen --publish` also works. If the account already has 5 public keys, first delete one that is not in use: `secrex key list` shows the IDs, and `secrex key delete <ID>` deletes one.
+2. Send a secret to your own account with `secrex send --to`, and open it on the new computer with `secrex receive <ID>`. `secrex status` shows whether the public key of the computer is published.
+3. Delete the old public key with `secrex key delete <ID>`, and revoke the old token at <https://secrex.scaletag.top/tokens>.
+
+To replace the key pair on the same computer, first move `identity.txt` to another place, then run `secrex keygen --publish`. Unread secrets that were sent before open with the old file: `secrex receive <ID> --identity <old file>`.
+
+An unread secret that was encrypted only for a lost private key cannot be opened. The sender has to send it again.
+
+## Check this computer
+
+`secrex version` and `secrex --version` show the version of the CLI without contacting a server. The install command [updates it](#update-and-uninstall).
+
+`secrex status` shows the credential that `secrex send` would use, asks the server whether it accepts it, and compares the private key of this computer with the public keys of the account. It sends no secret, and never shows a token or a private key.
+
+```sh
+secrex status
+```
+
+```text
+Host:        secrex.scaletag.top
+CLI version: secrex-0123456789ab
+Server:      supports this check
+Credential:  saved API token, accepted by the server
+Scope:       full
+Private key: /home/sam/.config/secrex/identity.txt
+Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+Public key:  published for your account as sxp_0123456789abcdef
+```
+
+- `Scope` is `full`, `can only send`, or `guest` without a token. Public keys are compared only with `full`; otherwise the last line says `not checked`.
+- With `SECREX_OIDC_RULE` in a GitHub Actions job, the command signs in with the rule. Outside such a job, it says which variables are missing, and the exit code is `0`.
+- The open-source server and older servers do not have this check. The command says so and ends with exit code `0`.
+- If the server refuses the token or the rule, the result is still shown, and the exit code is `4`.
+- `--json` writes the result for scripts, see the [CLI reference](../cli/README.md#11-status--check-the-credential-and-the-key). `--host` selects another server.
 
 ## Inbox
 
@@ -872,10 +911,11 @@ To check or remove the token on this computer:
 
 ```sh
 secrex token status   # is a token saved?
+secrex status         # does the server accept it?
 secrex token delete   # delete it and send as a guest again
 ```
 
-- The token is sent only to the host it was saved for, and only by `secrex send`, `secrex inbox`, `secrex key`, and `secrex keygen --publish`.
+- The token is sent only to the host it was saved for, and only by `secrex send`, `secrex inbox`, `secrex key`, `secrex keygen --publish`, and `secrex status`.
 - In CI, use the environment variable `SECREX_TOKEN` or GitHub Actions OIDC instead. See [Use Secrex in CI](CI.md).
 - The token is stored unencrypted [in your user folder](SECURITY_MODEL.md#your-api-token). If it may have leaked, press **Revoke** next to it on the **API tokens** page. `secrex token delete` alone does not stop it from working. Revoking a token does not delete public keys that were published with it; `secrex key list` shows them, and `secrex key delete` deletes one. The public keys page of the website does both too, without a token. See [Your API token](SECURITY_MODEL.md#your-api-token).
 - Secrex never needs your account password in the terminal. Do not enter it there.
@@ -909,7 +949,7 @@ The change works in terminals you open afterwards, not in the one that is alread
 
 ## Update and uninstall
 
-To update, run the install command again:
+`secrex version` shows the installed version. To update, run the install command again:
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
@@ -947,10 +987,11 @@ When a command ends, it gives scripts a number that says what happened.
 | --- | --- |
 | `0` | Success |
 | `2` | Wrong option, input format, link, or server name, or content that is too large |
-| `3` | Network or `curl` problem, or `secrex receive --wait` was stopped with Ctrl+C |
+| `3` | Network or `curl` problem |
 | `4` | The server refused the request, for example because the secret is unavailable, the API token or preset key was rejected, a code or setup code was used or has expired, `secrex init` could not publish the public key, or there are too many requests |
 | `5` | The content could not be decrypted, no private key matches the secret, or the passphrase of the private key is wrong |
 | `6` | A file could not be read or written, or part of the received content could not be saved |
 | `7` | With `--email-to` or `--email`: the secret was created, but the email was not sent or could not be confirmed, or a later step on this computer failed |
+| `130` | `secrex receive --wait` was stopped with Ctrl+C |
 
 Scripting examples are in the [CLI reference](../cli/README.md).

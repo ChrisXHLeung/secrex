@@ -31,17 +31,20 @@ func explainRefusedAttachment(err error) error {
 		return err
 	}
 	hint := ""
+	skew := client.NoSkew
 	switch {
 	case serverErr.StatusCode == 400 && serverErr.Code != "invalid_key_check":
 		hint = " This server may be an older version that does not support this kind of attachment. If so, it must be updated first."
+		skew = client.ServerOutdated
 	case serverErr.StatusCode == 413:
 		hint = " The server, or a proxy in front of it, does not accept an attachment of this size. It may be an older version or have a lower limit. Its operator must update it or raise the limit, or you can send a smaller attachment."
+		skew = client.ServerOutdated
 	case serverErr.StatusCode == 503:
 		hint = " The server has no space for the attachment now. Try again later, or send a smaller one."
 	default:
 		return err
 	}
-	return &Error{Code: ExitServer, Message: err.Error() + hint + " No secret was created.", Err: err}
+	return &Error{Code: ExitServer, Message: err.Error() + hint + " No secret was created.", Err: err, Skew: skew}
 }
 
 // explainUnopened adds what the recipient can do if the server refused to open a secret because of its
@@ -56,7 +59,7 @@ func explainUnopened(err error) error {
 	case 410:
 		hint = " The secret was not opened, and trying again will not help. Ask the sender to send it again."
 	case 426:
-		hint = " The secret was not opened. Install the latest version of Secrex and run the same command again."
+		hint = " The secret was not opened. Update this CLI and run the same command again."
 	default:
 		return err
 	}

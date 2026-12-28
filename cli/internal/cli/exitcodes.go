@@ -26,6 +26,8 @@ const (
 	ExitFile = 6
 	// ExitEmail indicates the secret was created, but its email was not sent or could not be confirmed.
 	ExitEmail = 7
+	// ExitInterrupted indicates that 'secrex receive --wait' was stopped with Ctrl+C or another termination signal.
+	ExitInterrupted = 130
 )
 
 // Error pairs a safe user-facing message with a deterministic CLI exit code.
@@ -33,7 +35,12 @@ type Error struct {
 	Code    int
 	Message string
 	Err     error
+	// Skew says whether a version difference may be the reason.
+	Skew client.Skew
 }
+
+// VersionSkew is for client.SkewOf.
+func (e *Error) VersionSkew() client.Skew { return e.Skew }
 
 func (e *Error) Error() string {
 	if e.Message != "" {

@@ -141,6 +141,7 @@
 | `works only in a GitHub Actions job` | 在 job 里加上 `permissions: id-token: write`。来自 fork 的 pull request 的 job 通常得不到这个权限。 |
 | `cannot be used together`，并且提到 `SECREX_TOKEN` | OIDC 规则和 token 只能用一个。 |
 | `the server did not accept this job for the OIDC rule` | 把网站 **GitHub Actions** 页面上的规则和 job 对照一下：规则编号、仓库，以及分支、tag 或 environment。如果规则限制了 environment，job 里也要有 `environment:`。 |
+| `the server did not accept the identity token of this job` | 检查 job 里有没有 `permissions: id-token: write`，再重新运行 job 取得新的 token。token 是为提示里的地址签发的，它必须是服务器的地址。 |
 | `too many failed GitHub Actions sign-ins` | 改正规则或 job，过一会儿再运行。 |
 
 ## 用邮件发送
@@ -186,6 +187,9 @@
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
+| `the server needs an update, not this CLI` | 服务器版本较旧，或是没有这个功能的开源 Server。重新安装 CLI 不会改变这一点。 |
+| `This CLI (version ...) needs an update` | 运行下一行的安装命令，再重新运行原来的命令。 |
+| `secrex status` 里出现 `is invalid or has been revoked` | 在网站上生成新的 token 或接入码，再运行 `secrex token set` 或 `secrex init`。 |
 | `network transport error` | 检查网络后重试。如果是在打开密信时出现的，密信可能已经被用掉。可以再试一次；如果提示密信不可用，请发件人重新发送。 |
 | `required curl binary was not found in PATH` | 安装 `curl`。 |
 | `Secrex is busy. Try again shortly.` | 稍等片刻，再重新运行命令。 |

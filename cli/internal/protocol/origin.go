@@ -34,6 +34,8 @@ const (
 	InitPath = "/api/secrex/init"
 	// InboxPath lists the unread secrets for the account of an API token (closed-source server only).
 	InboxPath = "/api/secrex/inbox"
+	// StatusPath tells which credential a request has (closed-source server only).
+	StatusPath = "/api/secrex/status"
 )
 
 var (
@@ -189,7 +191,7 @@ const (
 // It is the complete list of requests to a Secrex server.
 func CheckEndpoint(method, path string) (use TokenUse, ok bool) {
 	switch method + " " + path {
-	case "POST " + CreatePath, "GET " + PresetKeySaltPath, "POST " + LookupPath:
+	case "POST " + CreatePath, "GET " + PresetKeySaltPath, "POST " + LookupPath, "GET " + StatusPath:
 		return SendToken, true
 	case "POST " + OIDCPath, "POST " + WaitPath, "POST " + SubmitKeyPath, "POST " + InitPath:
 		return NoToken, true

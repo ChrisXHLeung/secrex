@@ -228,8 +228,8 @@ For scripts, `--url-file` can be used instead of the argument. Then at least one
 - **While waiting**: network errors, `429`, and `5xx` are tried again until the code has expired, at intervals of up to 30 seconds or as long as `Retry-After` says. The first failure is noted on stderr.
 - **After the arrival**: getting the key and claiming are tried up to 4 times after network errors, `429`, and `5xx`. The private key and the session are not saved, so a failure after that is final. No session file is created.
 - **`/end`**: called after the content was written, also if a part could not be written. If the request fails, a note on stderr says so and when the server deletes the secret by itself. The exit code does not change.
-- **Interrupt**: SIGINT, SIGTERM, and SIGHUP cancel the code on the server, with a limit of 4 seconds, and end the command with `3`. Another signal ends it at once. Every other failure also cancels the code.
-- **Exit codes**: `0` received and saved, `3` interrupted or the server could not be reached until the code expired, `4` the code expired or was cancelled, the secret was revoked, or the server does not support codes, `5` not decrypted, `6` not everything was saved.
+- **Interrupt**: SIGINT, SIGTERM, and SIGHUP cancel the code on the server, with a limit of 4 seconds, and end the command with `130`. Another signal ends it at once. Every other failure also cancels the code.
+- **Exit codes**: `0` received and saved, `3` the server could not be reached until the code expired, `4` the code expired or was cancelled, the secret was revoked, or the server does not support codes, `5` not decrypted, `6` not everything was saved, `130` interrupted before the secret was received.
 
 ### 3. `end` — Destroy an active claimed reading session
 
@@ -309,12 +309,12 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 
 - **Getting a token**: [register](https://secrex.scaletag.top/help#setup) on the closed-source server. [`init`](#8-init--set-up-a-computer-with-a-setup-code) gets one with a setup code.
 - **Guest by default**: without a token, `send` creates secrets as a guest.
-- **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send`, `inbox`, `key`, or `keygen --publish` targets exactly that host. `receive`, `end`, `revoke`, and `key publish` and `keygen --publish` with `--to` never send a token.
-- **`SECREX_TOKEN`**: `send`, `inbox`, `key`, and `keygen --publish` use this environment variable before a saved token. Empty means not set; whitespace around the token is ignored. It belongs to `secrex.scaletag.top`, or to the host in `SECREX_TOKEN_HOST` (same format as `--host`). For any other target it is not used, a note on stderr says so, and the saved token applies, or for `send` guest. `SECREX_TOKEN_HOST` alone has no effect. The variable is removed from the environment of child processes. `token status` does not report it.
+- **Bound to one host**: one token is stored per host (`--host`, default `secrex.scaletag.top`) and is sent only when `send`, `inbox`, `key`, `keygen --publish`, or `status` targets exactly that host. `receive`, `end`, `revoke`, and `key publish` and `keygen --publish` with `--to` never send a token.
+- **`SECREX_TOKEN`**: `send`, `inbox`, `key`, `keygen --publish`, and `status` use this environment variable before a saved token. Empty means not set; whitespace around the token is ignored. It belongs to `secrex.scaletag.top`, or to the host in `SECREX_TOKEN_HOST` (same format as `--host`). For any other target it is not used, a note on stderr says so, and the saved token applies, or for `send` guest. `SECREX_TOKEN_HOST` alone has no effect. The variable is removed from the environment of child processes. `token status` does not report it.
 - **No fallback**: a rejected token (HTTP `401`) exits with `4`, a malformed `SECREX_TOKEN` or `SECREX_TOKEN_HOST` with `2`, and an unreadable or corrupted token file with `6`. None of them is retried with another token or as a guest.
 - **Input**: `token set` reads the token only from the hidden prompt or stdin. If echo cannot be turned off, the prompt is refused. The CLI never asks for an account password.
 - **Storage**: `secrex/tokens/` in the user configuration directory (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows), directory `0700`, files `0600`, written atomically, symlinks rejected. On Windows, access is controlled by the permissions of your user profile.
-- **`status` and `delete` are local**: neither contacts the server, and `delete` does not revoke the token there.
+- **`token status` and `token delete` are local**: neither contacts the server, and `token delete` does not revoke the token there. [`secrex status`](#11-status--check-the-credential-and-the-key) asks the server.
 
 ### 8. `init` — Set up a computer with a setup code
 
@@ -327,7 +327,7 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 - **Setup code**: from `SECREX_SETUP_TOKEN`, which is removed from the environment of child processes, or else from a hidden prompt, or, if stdin is not a terminal, from the first line of stdin that is not blank. Whitespace around it is ignored. A variable that is set but empty is an error, not a reason to ask. No argument accepts the code.
 - **Order**: options, setup code, token directory, private key, request. Everything before the request exits with `2` or `6` without using the code.
 - **Private key**: the default file of `keygen`. It is created (`0600`) if it does not exist, and never changed if it does. No or several post-quantum private keys in it exit with `6`. If the server refuses the request, a file that this command created is removed again. `--send-only` does without a private key and does not read the file.
-- **Token**: saved as with `token set`, replacing a previous one. The first line of the output then shows the masked old token.
+- **Token**: saved as with `token set`, replacing a previous one. The first line of the output then shows the masked old token and the page where it can be revoked: `Replaced local token: sxt_****1111 (still active on server until revoked at https://secrex.scaletag.top/tokens)`.
 - **`--name <name>`**: as for `key publish`.
 - **Output**: `Server:` and messages go to stderr, and the result goes to stdout. Neither shows the setup code, or more than the last 4 characters of a token.
 - **Exit codes**: `0` everything done; `2` options or setup code; `3` no usable answer, so it is not known whether the code was used, or the server could not be reached; `4` the server refused the code or the request, does not support `init`, or reported an error, or the token is saved but the account already has 5 other public keys; `6` a local file. The request is never repeated.
@@ -353,6 +353,54 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 ./secrex receive --help
 ```
 
+### 11. `status` — Check the credential and the key
+
+```sh
+./secrex status
+./secrex status --json --host secrex.example.com
+```
+
+- Sends `GET /api/secrex/status`, and with a token that has full access and a usable default private key also `GET /api/secrex/account-keys`. Changes nothing on this computer. The output never has a token, a private key, or the value of an environment variable.
+- **Credential**: chosen as for `send`: `SECREX_OIDC_RULE`, then `SECREX_TOKEN` if it belongs to the host, then the saved token, then guest. A rule is exchanged for a short-lived token first. If `ACTIONS_ID_TOKEN_REQUEST_URL` or `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is missing, only the support of the server is checked, without a credential.
+- **Key**: the default file of `keygen`. Its public key is compared by its SHA-256 fingerprint.
+- **Open-source server**, or an older closed-source one: `server` is `unsupported`, and the exit code is `0`.
+
+`--json` writes one object:
+
+| Field | Values |
+| --- | --- |
+| `host` | Host name without `https://` |
+| `cliVersion` | Version of this CLI, `dev` if it is not a release |
+| `server` | `supported`, `unsupported` |
+| `credentialSource` | `env_token`, `env_oidc`, `stored_token`, `guest` |
+| `credentialValid` | `true`, `false`, or `null` if it was not checked |
+| `scope` | `full`, `send_only`, `oidc`, `guest`, or `null` if it is not known |
+| `localKey` | `{"exists", "path", "fingerprint", "error"}`. `fingerprint` is `null` without a usable key. `error` is present only if the file cannot be used |
+| `cloudKeyMatch` | `matched`, `not_published`, `skipped` (no full access, or no usable key), `unsupported` |
+| `cloudKeyId` | ID of the published key, present only with `matched` |
+| `oidcEnvReady` | `true` or `false`, present only with `env_oidc` |
+
+**Exit codes**: `0` the check was completed, whatever it found; `2` arguments or environment variables; `3` the server could not be reached, reported an error of its own (`5xx`), or sent an invalid answer; `4` the server refused the credential or the request; `6` the saved token could not be read. If the credential is refused, stdout still has the result, with `credentialValid` `false`. In all other failures, stdout is empty.
+
+### 12. `version`
+
+```sh
+./secrex version
+./secrex --version
+```
+
+Writes `secrex <version>` to stdout without any network request. A build that sets no version shows `dev`. Releases set it with `-ldflags "-X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=<tag>"`.
+
+### Errors from version differences
+
+If an older server or an older CLI can be the reason for an error, two lines follow the `error:` line on stderr. The first says which side needs an update and shows the version of this CLI. The second has the command that updates the CLI:
+
+```text
+error: server error (HTTP 404): this server does not support waiting for a secret with a code
+If the server is an older version, the server needs an update, not this CLI (version secrex-0123456789ab).
+Command that updates the CLI: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
+```
+
 ## Exit Codes
 
 | Exit Code | Constant | Meaning |
@@ -364,6 +412,7 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 | `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, bundle integrity error, no matching private key, or wrong passphrase. |
 | `6` | `ExitFile` | Local file I/O error, unreadable or corrupted API token file, permission error, existing output file, symlink rejection, or received content that could not be saved completely. |
 | `7` | `ExitEmail` | The secret was created, but its email was not sent or could not be confirmed, or a later local step failed (`--email-to` and `--email` only). The output still contains the details. |
+| `130` | `ExitInterrupted` | `receive --wait` was stopped with Ctrl+C or another termination signal before the secret was received. |
 
 ## Security & Protocol Guarantees
 

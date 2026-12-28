@@ -148,6 +148,7 @@ func explainRefusedRecipients(err error, attachment bool) error {
 		Code: ExitServer,
 		Message: err.Error() + " This server may be an older version that does not support " + toKeyFlag + " and " + toGitHubFlag +
 			". If so, it must be updated first. No secret was created.",
-		Err: err,
+		Err:  err,
+		Skew: client.ServerOutdated,
 	}
 }

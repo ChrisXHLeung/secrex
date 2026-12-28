@@ -18,6 +18,7 @@ func accountKeyError(resp transport.Response) error {
 	err := parseServerError(resp)
 	if err.StatusCode == 404 {
 		err.Message = "this server does not support public keys of accounts"
+		err.Skew = ServerWithoutAccounts
 	}
 	return err
 }
@@ -28,6 +29,7 @@ func lookupError(resp transport.Response) error {
 	switch {
 	case err.StatusCode == 403 && err.Code == "token_scope":
 		err.Message = "this server does not accept this token for getting public keys; it may be an older version that must be updated first"
+		err.Skew = ServerWithoutAccounts
 	case err.StatusCode == 403:
 		err.Message = "the server, or a proxy in front of it, refused the request"
 	case err.StatusCode == 404:

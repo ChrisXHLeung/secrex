@@ -16,32 +16,54 @@ const (
 	oidcRequestTokenEnv = "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
 )
 
-// resolveOIDC returns what is needed to sign in with GitHub Actions OIDC, or nil if no rule was given. A rule
-// that cannot be used is an error and never falls back to a token or to guest.
-func resolveOIDC(origin, rule string, flagGiven bool, env secretEnv) (*client.OIDCInput, error) {
+// oidcRule is a GitHub Actions rule. id is empty if none was given.
+type oidcRule struct {
+	id     string
+	source string // the flag or variable that it comes from
+}
+
+// findOIDCRule returns the rule from the flag, or else from the environment. A rule that cannot be used is an error and
+// never falls back to a token or to guest. consequence ends the message.
+func findOIDCRule(rule string, flagGiven bool, env secretEnv, consequence string) (oidcRule, error) {
 	source := oidcRuleFlag
 	if !flagGiven {
 		var set bool
 		if rule, set = os.LookupEnv(oidcRuleEnv); !set {
-			return nil, nil
+			return oidcRule{}, nil
 		}
 		source = oidcRuleEnv
 	}
 	if env.token != "" {
-		return nil, &Error{Code: ExitUsage, Message: fmt.Sprintf("%s and %s cannot be used together; keep only one of them%s", source, tokenEnv, nothingCreated)}
+		return oidcRule{}, &Error{Code: ExitUsage, Message: fmt.Sprintf("%s and %s cannot be used together; keep only one of them%s", source, tokenEnv, consequence)}
 	}
 	if !protocol.IsValidOIDCRule(rule) {
-		return nil, &Error{Code: ExitUsage, Message: fmt.Sprintf("invalid rule ID in %s (expected sxg_ followed by hexadecimal digits)%s", source, nothingCreated)}
+		return oidcRule{}, &Error{Code: ExitUsage, Message: fmt.Sprintf("invalid rule ID in %s (expected sxg_ followed by hexadecimal digits)%s", source, consequence)}
 	}
+	return oidcRule{id: rule, source: source}, nil
+}
+
+// input returns what is needed to sign in with the rule, and whether GitHub Actions provides it here.
+func (r oidcRule) input(origin string, env secretEnv) (in client.OIDCInput, ready bool) {
 	requestURL := os.Getenv(oidcRequestURLEnv)
-	if requestURL == "" || env.oidcToken == "" {
+	in = client.OIDCInput{Origin: origin, RuleID: r.id, RequestURL: requestURL, RequestToken: env.oidcToken}
+	return in, requestURL != "" && env.oidcToken != ""
+}
+
+// resolveOIDC returns what is needed to sign in with GitHub Actions OIDC, or nil if no rule was given.
+func resolveOIDC(origin, rule string, flagGiven bool, env secretEnv) (*client.OIDCInput, error) {
+	found, err := findOIDCRule(rule, flagGiven, env, nothingCreated)
+	if err != nil || found.id == "" {
+		return nil, err
+	}
+	in, ready := found.input(origin, env)
+	if !ready {
 		return nil, &Error{
 			Code: ExitUsage,
 			Message: fmt.Sprintf("%s works only in a GitHub Actions job that may request an identity token, but %s or %s is not set; add 'permissions: id-token: write' to the job%s",
-				source, oidcRequestURLEnv, oidcRequestTokenEnv, nothingCreated),
+				found.source, oidcRequestURLEnv, oidcRequestTokenEnv, nothingCreated),
 		}
 	}
-	return &client.OIDCInput{Origin: origin, RuleID: rule, RequestURL: requestURL, RequestToken: env.oidcToken}, nil
+	return &in, nil
 }
 
 // signInWithOIDC returns a short-lived token, which is kept only in memory.

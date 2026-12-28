@@ -4,7 +4,7 @@
 
 这一页介绍 [README](../README.zh-CN.md) 里没有展开的细节。命令都在安装了 Secrex 的终端里运行：Windows 用 Git Bash 或 WSL，macOS 和 Linux 用终端。
 
-[安装](#安装) · [发送](#发送) · [发送文件](#发送文件) · [用短码发送](#用短码发送) · [公钥](#公钥) · [发邮件给收件人](#发邮件给收件人) · [打开密信](#打开密信) · [撤回密信](#撤回密信) · [设置一台电脑](#设置一台电脑) · [收件箱](#收件箱) · [API token](#api-token) · [退出码](#退出码)
+[安装](#安装) · [发送](#发送) · [发送文件](#发送文件) · [用短码发送](#用短码发送) · [公钥](#公钥) · [发邮件给收件人](#发邮件给收件人) · [打开密信](#打开密信) · [撤回密信](#撤回密信) · [设置一台电脑](#设置一台电脑) · [换电脑](#换电脑或更换密钥对) · [检查这台电脑](#检查这台电脑) · [收件箱](#收件箱) · [API token](#api-token) · [退出码](#退出码)
 
 同一个 CLI 可以连接两种 Server：本仓库里的**开源 Server**，由你[自己部署](SELF_HOSTING.zh-CN.md)；以及 `secrex.scaletag.top` 上的**闭源 Server**，这是默认的。账户、API token、预设 key、账户的公钥、收件箱、`secrex init`、GitHub Actions OIDC、网站和邮件发送只有闭源 Server 才有，其余功能两种都能用。要用自己部署的 Server，每条命令都要加上 `--host` 和它的域名。
 
@@ -322,7 +322,7 @@ Deleted from server.
 - 生成短码之前，会先检查存放内容的位置能不能写入。
 - 短码和所有提示都输出到 stderr，stdout 里只有文字。
 - 等待时如果网络断了，Secrex 会提示，并继续重试，直到短码过期。
-- 按 Ctrl+C 会取消短码，命令以退出码 `3` 结束。再按一次则立即结束，短码到期后自动失效。如果到期也没有收到密信，退出码是 `4`。
+- 按 Ctrl+C 会取消短码，命令以退出码 `130` 结束。再按一次则立即结束，短码到期后自动失效。如果到期也没有收到密信，退出码是 `4`。
 - 私钥从不保存。如果内容没有收到，或有一部分没能保存，就不能再次接收，需要发件人用新的短码重新发送。
 - `--wait` 不能和 ID 或链接、`--url-file`、`--key-file`、`--password-file`、`--identity`、`--session-file`、`--session-out`、`SECREX_KEY` 或 `SECREX_IDENTITY` 一起用，否则退出码是 `2`，不会生成短码。
 
@@ -783,7 +783,7 @@ Next:
 - 接入码不能写成参数。如果设置了环境变量 `SECREX_SETUP_TOKEN`，就从那里读取。否则 Secrex 会询问；stdin 不是终端时，则从 stdin 读取一行。接入码为空或格式不对时，退出码是 `2`，不会发出请求。
 - 如果私钥文件已经存在，就用里面的私钥，不改动文件，这一行显示 `reused`。如果文件里没有后量子私钥、有好几个，或者无法读取，退出码是 `6`，不会发出请求。
 - `Pubkey:   existing` 表示这个公钥之前已经发布到你的账户。
-- 之前为这个服务器保存的 token 会被替换，结果的第一行会显示 `Replaced local token: sxt_****1111 (still active on server until revoked)`。
+- 之前为这个服务器保存的 token 会被替换，结果的第一行会显示 `Replaced local token: sxt_****1111 (still active on server until revoked at https://secrex.scaletag.top/tokens)`。
 - 出现 `Setup code expired, already used, or invalid. Nothing was saved.` 时，退出码是 `4`。
 - 如果没有收到服务器的回答，退出码是 `3`；如果服务器自己出错，退出码是 `4`。这时不知道接入码有没有用掉。token 没有保存，Secrex 也不会重新发送请求。新生成的私钥会留着。
 
@@ -796,6 +796,45 @@ error: the API token and the private key are saved, but the public key was not p
 ```
 
 `secrex key publish` 发布已保存的私钥所对应的公钥。
+
+### 换电脑或更换密钥对
+
+一个账户可以同时有几个公钥，用 `--to` 发送的密信会用所有这些公钥加密。所以在删除旧公钥之前，新旧两台电脑都能接收。
+
+1. 在新电脑上用新的接入码运行 `secrex init`。如果那里已经保存了 token，也可以运行 `secrex keygen --publish`。如果账户已经有 5 个公钥，先删除一个不在使用的：`secrex key list` 显示 ID，`secrex key delete <ID>` 删除对应的公钥。
+2. 用 `secrex send --to` 给自己的账户发一封密信，在新电脑上用 `secrex receive <ID>` 打开。`secrex status` 会显示这台电脑的公钥有没有发布。
+3. 用 `secrex key delete <ID>` 删除旧公钥，再到 <https://secrex.scaletag.top/tokens> 吊销旧 token。
+
+要在同一台电脑上更换密钥对，先把 `identity.txt` 移到别处，再运行 `secrex keygen --publish`。之前发来的未读密信用旧文件打开：`secrex receive <ID> --identity <旧文件>`。
+
+如果未读密信只用了一个已经丢失私钥的公钥加密，就无法打开，需要发件人重新发送。
+
+## 检查这台电脑
+
+`secrex version` 和 `secrex --version` 显示 CLI 的版本，不连接服务器。安装命令可以[更新它](#更新和卸载)。
+
+`secrex status` 显示 `secrex send` 会使用的凭据，询问服务器是否接受，并把这台电脑的私钥和账户的公钥进行对比。它不发送密信，也不会显示 token 或私钥。
+
+```sh
+secrex status
+```
+
+```text
+Host:        secrex.scaletag.top
+CLI version: secrex-0123456789ab
+Server:      supports this check
+Credential:  saved API token, accepted by the server
+Scope:       full
+Private key: /home/sam/.config/secrex/identity.txt
+Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+Public key:  published for your account as sxp_0123456789abcdef
+```
+
+- `Scope` 是 `full`（全部权限）、`can only send`（只能发送），没有 token 时是 `guest`（访客）。只有 `full` 才会对比公钥，否则最后一行显示 `not checked`。
+- 在 GitHub Actions job 里设置了 `SECREX_OIDC_RULE` 时，命令会用这条规则登录。不在这样的 job 里时，它会说明缺少哪些变量，退出码是 `0`。
+- 开源 Server 和较旧的服务器没有这项检查。命令会说明这一点，退出码是 `0`。
+- 如果服务器不接受 token 或规则，结果仍会显示，退出码是 `4`。
+- `--json` 输出供脚本使用的结果，见 [CLI 参考（英文）](../cli/README.md#11-status--check-the-credential-and-the-key)。`--host` 指定其他服务器。
 
 ## 收件箱
 
@@ -872,10 +911,11 @@ To open it, run:
 
 ```sh
 secrex token status   # 有没有保存 token
+secrex status         # 服务器是否接受它
 secrex token delete   # 删除 token，恢复访客发送
 ```
 
-- token 只会发往保存时对应的服务器，而且只有 `secrex send`、`secrex inbox`、`secrex key` 和 `secrex keygen --publish` 会使用它。
+- token 只会发往保存时对应的服务器，而且只有 `secrex send`、`secrex inbox`、`secrex key`、`secrex keygen --publish` 和 `secrex status` 会使用它。
 - 在 CI 里请改用环境变量 `SECREX_TOKEN` 或 GitHub Actions OIDC，见[在 CI 里使用 Secrex](CI.zh-CN.md)。
 - token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。吊销 token 不会删除用它发布的公钥，`secrex key list` 可以查看，`secrex key delete` 可以删除。在网站的公钥页面也可以查看和删除，不需要 token。见[你的 API token](SECURITY_MODEL.zh-CN.md#你的-api-token)。
 - 在终端里使用 Secrex 不需要你的账户密码，请不要在终端里输入。
@@ -909,7 +949,7 @@ rm token.txt
 
 ## 更新和卸载
 
-更新时，重新运行安装命令：
+`secrex version` 显示已安装的版本。更新时，重新运行安装命令：
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
@@ -947,10 +987,11 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 | --- | --- |
 | `0` | 成功 |
 | `2` | 选项、输入格式、链接或服务器名有误，或内容太大 |
-| `3` | 网络或 `curl` 出错，或用 Ctrl+C 停止了 `secrex receive --wait` |
+| `3` | 网络或 `curl` 出错 |
 | `4` | 服务器拒绝了请求，例如密信不可用、API token 或预设 key 不被接受，短码或接入码已经用过或过期，`secrex init` 没能发布公钥，或请求太多 |
 | `5` | 内容无法解密，没有对得上密信的私钥，或私钥的口令错误 |
 | `6` | 文件无法读取或写入，或收到的内容没能全部保存 |
 | `7` | 使用 `--email-to` 或 `--email` 时：密信已创建，但邮件没有发出或无法确认，或本机的后续步骤失败 |
+| `130` | 用 Ctrl+C 停止了 `secrex receive --wait` |
 
 脚本示例见 [CLI 参考（英文）](../cli/README.md)。

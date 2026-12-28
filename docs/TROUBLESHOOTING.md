@@ -141,6 +141,7 @@ Only the closed-source server (`secrex.scaletag.top`) has these. In all of these
 | `works only in a GitHub Actions job` | Add `permissions: id-token: write` to the job. Jobs for pull requests from forks usually cannot get it. |
 | `cannot be used together` with `SECREX_TOKEN` | Use either the OIDC rule or the token. |
 | `the server did not accept this job for the OIDC rule` | Compare the rule on the **GitHub Actions** page of the website with the job: rule ID, repository, and branch, tag, or environment. If the rule has an environment, the job needs `environment:` too. |
+| `the server did not accept the identity token of this job` | Check that the job has `permissions: id-token: write`, and run it again to get a new token. The token is made for the address in the message, which must be the address of the server. |
 | `too many failed GitHub Actions sign-ins` | Correct the rule or the job, wait a while, and run it again. |
 
 ## Sending by email
@@ -186,6 +187,9 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In the fir
 
 | What you see | What to do |
 | --- | --- |
+| `the server needs an update, not this CLI` | The server is an older version, or an open-source server without this feature. Installing the CLI again does not change that. |
+| `This CLI (version ...) needs an update` | Run the install command in the next line, then run the same command again. |
+| `is invalid or has been revoked` in `secrex status` | Create a new token or setup code on the website, then run `secrex token set` or `secrex init`. |
 | `network transport error` | Check your internet connection and try again. If this happened while you were opening a secret, it may already be used up. Try once more; if Secrex then says that it is unavailable, ask the sender for a new one. |
 | `required curl binary was not found in PATH` | Install `curl`. |
 | `Secrex is busy. Try again shortly.` | Wait a moment and run the command again. |

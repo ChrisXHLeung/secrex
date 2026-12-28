@@ -31,7 +31,7 @@ secrex/
 │   ├── cmd/secrex/main.go
 │   └── internal/
 │       ├── archive/              # Packs and safely unpacks the tar.gz of an attachment
-│       ├── cli/                  # Subcommands (send, receive, end, revoke, keygen, key, token, help) & exit codes
+│       ├── cli/                  # Subcommands (send, receive, end, revoke, keygen, key, token, status, version, help) & exit codes
 │       ├── client/               # Secrex v1 API client
 │       ├── crypto/               # Argon2id key derivation, AES-256-GCM, preset key checks, v2 and v3 bundle framing & wipe
 │       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses

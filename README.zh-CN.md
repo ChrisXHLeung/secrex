@@ -19,7 +19,7 @@
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
-Windows（x64）在 Git Bash 或 WSL 里运行，Linux（x64）和 Apple 芯片的 Mac 在终端里运行。如果最后一行提示 `Open a new terminal`，请重新打开终端。[安装的更多说明](docs/CLI_GUIDE.zh-CN.md#安装)
+Windows（x64）在 Git Bash 或 WSL 里运行，Linux（x64）和 Apple 芯片的 Mac 在终端里运行。如果最后一行提示 `Open a new terminal`，请重新打开终端。`secrex version` 显示已安装的版本。[安装的更多说明](docs/CLI_GUIDE.zh-CN.md#安装)
 
 ## 用短码发送
 
@@ -210,6 +210,7 @@ CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后
 `secrex.scaletag.top` 运行的是另一套 Server，代码不在本仓库。它用同样的方式处理加密内容，上面的命令去掉 `--host` 就能用于它。同一个 CLI 也支持它的额外功能，这些功能开源 Server 都没有：
 
 - **账户和 API token**，用 [`secrex init`](docs/CLI_GUIDE.zh-CN.md#设置一台电脑) 或 `secrex token set` 保存在电脑上。网站会列出发送过的密信，以及每封有没有被读过。
+- **[`secrex status`](docs/CLI_GUIDE.zh-CN.md#检查这台电脑)**，检查电脑上的 token 和公钥。
 - **[账户的公钥](docs/CLI_GUIDE.zh-CN.md#账户的公钥)**，只要知道账户的邮箱就能发送。
 - **[没有账户的人投递的公钥](docs/CLI_GUIDE.zh-CN.md#没有账户时投递公钥)**，由账户主人在网站上确认。
 - **[收件箱](docs/CLI_GUIDE.zh-CN.md#收件箱)**，列出发给账户的未读密信。

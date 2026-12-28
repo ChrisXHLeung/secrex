@@ -276,7 +276,7 @@ func retryHint(err error) string {
 func (a *App) reportInit(origin, oldToken string, answer protocol.InitResponse, key localKey) error {
 	w := a.stdout()
 	if oldToken != "" && oldToken != answer.Token {
-		fmt.Fprintf(w, "Replaced local token: %s (still active on server until revoked)\n", protocol.MaskAPIToken(oldToken))
+		fmt.Fprintf(w, "Replaced local token: %s (still active on server until revoked at %s/tokens)\n", protocol.MaskAPIToken(oldToken), origin)
 	}
 	machine, err := protocol.ParseAccountKeyName(answer.MachineName)
 	if err != nil {

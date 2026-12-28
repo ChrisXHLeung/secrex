@@ -151,7 +151,8 @@ func (s *serverKeys) explainRefused(err error, attachment, inbox bool) error {
 			Code: ExitServer,
 			Message: err.Error() + " This server may be an older version that does not support " + toFlag +
 				" with an API token or OIDC. If so, it must be updated first. No secret was created.",
-			Err: err,
+			Err:  err,
+			Skew: client.ServerWithoutAccounts,
 		}
 	case attachment:
 		return explainRefusedAttachment(err)

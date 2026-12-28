@@ -115,6 +115,19 @@ type OIDCResponse struct {
 	Token string `json:"token"`
 }
 
+// Reasons in OIDCErrorResponse.
+const (
+	// OIDCTokenInvalid means that the identity token itself cannot be used, whatever the rule is.
+	OIDCTokenInvalid = "token_invalid"
+	// OIDCRuleMismatch means that the rule and the job do not belong together. It does not say why, or whether the rule exists.
+	OIDCRuleMismatch = "rule_mismatch"
+)
+
+// OIDCErrorResponse is the JSON response body for HTTP 401 from POST /api/auth/github-oidc. Older servers send no reason.
+type OIDCErrorResponse struct {
+	Reason string `json:"reason"`
+}
+
 // ErrorResponse is the JSON error envelope returned by the server APIs.
 type ErrorResponse struct {
 	Error string `json:"error"`

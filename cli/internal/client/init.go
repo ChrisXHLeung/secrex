@@ -78,6 +78,7 @@ func initError(resp transport.Response) *ServerError {
 		result.Message = "the server, or a proxy in front of it, refused the request"
 	case resp.StatusCode == 404:
 		result.Message = "this server does not support 'secrex init'"
+		result.Skew = ServerWithoutAccounts
 	case resp.StatusCode == 409 && body.Error == protocol.TokenLimit:
 		result.Code = protocol.TokenLimit
 		result.Message = "your account already has as many active API tokens as it can have; revoke one on the website"

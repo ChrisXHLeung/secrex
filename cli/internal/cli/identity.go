@@ -191,6 +191,7 @@ func (a *App) openWithIdentity(ctx context.Context, input *client.ReceiveInput, 
 				Code: ExitServer,
 				Message: source.name() + " cannot be used, because there is no unread secret for a public key with this ID; it may need a password instead, " +
 					"was opened or cancelled, or has expired, or the server does not support public keys",
+				Skew: client.ServerOutdated,
 			}
 		}
 	}

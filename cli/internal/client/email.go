@@ -70,6 +70,9 @@ func classifyEmailResponse(resp transport.Response, in EmailInput) (EmailStatus,
 	fail := func(status EmailStatus, message string) (EmailStatus, error) {
 		return status, &ServerError{StatusCode: resp.StatusCode, Message: message, Code: code}
 	}
+	unsupported := func(message string) (EmailStatus, error) {
+		return EmailFailed, &ServerError{StatusCode: resp.StatusCode, Message: message, Code: code, Skew: ServerWithoutAccounts}
+	}
 
 	switch {
 	case resp.StatusCode == 200:
@@ -88,11 +91,11 @@ func classifyEmailResponse(resp transport.Response, in EmailInput) (EmailStatus,
 	case resp.StatusCode == 401:
 		return fail(EmailFailed, in.TokenName+" is invalid or has been revoked")
 	case resp.StatusCode == 404 && code == endpointNotFound:
-		return fail(EmailFailed, "this server does not support sending email")
+		return unsupported("this server does not support sending email")
 	case resp.StatusCode == 404 && code == "not_found":
 		return fail(EmailFailed, "the secret is no longer available to your account")
 	case resp.StatusCode == 404:
-		return fail(EmailFailed, "this server does not support sending email, or the secret is no longer available to your account")
+		return unsupported("this server does not support sending email, or the secret is no longer available to your account")
 	case resp.StatusCode == 429:
 		return fail(EmailFailed, "the email limit has been reached; try again later")
 	default:

@@ -26,6 +26,7 @@ func (c *Client) Inbox(ctx context.Context, origin, apiToken string) ([]protocol
 		switch serverErr.StatusCode {
 		case 404:
 			serverErr.Message = "this server does not support 'secrex inbox'"
+			serverErr.Skew = ServerWithoutAccounts
 		case 429:
 			serverErr.Message = "too many requests"
 		}

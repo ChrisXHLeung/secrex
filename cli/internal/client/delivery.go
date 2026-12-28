@@ -43,6 +43,7 @@ func submitError(resp transport.Response) *ServerError {
 		result.Message = "the server, or a proxy in front of it, refused the request"
 	case resp.StatusCode == 404, resp.StatusCode == 405:
 		result.Message = "this server does not support delivering public keys with --to and --from"
+		result.Skew = ServerWithoutAccounts
 	case resp.StatusCode == 429:
 		result.Message = "too many requests"
 	case resp.StatusCode >= 500:

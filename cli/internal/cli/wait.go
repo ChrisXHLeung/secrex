@@ -52,7 +52,7 @@ func pollInterval() time.Duration {
 }
 
 // errInterrupted reports a termination signal while waiting.
-var errInterrupted = &Error{Code: ExitNetwork, Message: "interrupted; no secret was opened"}
+var errInterrupted = &Error{Code: ExitInterrupted, Message: "interrupted; no secret was opened"}
 
 // checkWaitFlags finds flags and variables that make no sense for a secret that does not exist yet.
 func checkWaitFlags(fs *flag.FlagSet, positional []string, env secretEnv) error {
@@ -252,12 +252,12 @@ func (a *App) receiveArrived(ctx context.Context, wait client.Wait, key *recipie
 	if err == nil {
 		return res, nil
 	}
-	reason := err.Error()
+	reason, code := err.Error(), ClassifyError(err)
 	if ctx.Err() != nil {
-		reason = "interrupted"
+		reason, code = "interrupted", ExitInterrupted
 	}
 	return client.ReceiveResult{ID: id, Session: session}, &Error{
-		Code:    ClassifyError(err),
+		Code:    code,
 		Message: "the secret could not be received: " + reason + ". Nothing was saved. " + keyIsGone + askForMore,
 		Err:     err,
 	}

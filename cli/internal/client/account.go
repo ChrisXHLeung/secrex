@@ -37,7 +37,7 @@ func (c *Client) PresetKeyCheck(ctx context.Context, origin, apiToken string, ke
 	switch resp.StatusCode {
 	case 200:
 	case 404:
-		return "", &ServerError{StatusCode: 404, Message: "this server does not support preset keys"}
+		return "", &ServerError{StatusCode: 404, Message: "this server does not support preset keys", Skew: ServerWithoutAccounts}
 	default:
 		return "", parseServerError(resp)
 	}
@@ -85,10 +85,9 @@ func (c *Client) ExchangeOIDC(ctx context.Context, in OIDCInput) (string, error)
 	switch resp.StatusCode {
 	case 200:
 	case 401:
-		return "", &ServerError{StatusCode: 401, Message: "the server did not accept this job for the OIDC rule; " +
-			"check the rule ID, and that the repository and the branch, tag, or environment of the job match the rule"}
+		return "", oidcRejection(resp.Body, origin)
 	case 404:
-		return "", &ServerError{StatusCode: 404, Message: "this server does not support GitHub Actions OIDC"}
+		return "", &ServerError{StatusCode: 404, Message: "this server does not support GitHub Actions OIDC", Skew: ServerWithoutAccounts}
 	case 503:
 		return "", &ServerError{StatusCode: 503, Message: "the server cannot check GitHub Actions identities right now; try again later"}
 	default:
@@ -99,6 +98,33 @@ func (c *Client) ExchangeOIDC(ctx context.Context, in OIDCInput) (string, error)
 		return "", &transport.Error{Message: "invalid sign-in response from server"}
 	}
 	return answer.Token, nil
+}
+
+// oidcRejected is the code of an error for a job that the server did not accept.
+const oidcRejected = "oidc_rejected"
+
+// IsOIDCRejected reports whether the Secrex server refused the identity token of a job. An answer of GitHub does not count.
+func IsOIDCRejected(err error) bool {
+	var serverErr *ServerError
+	return errors.As(err, &serverErr) && serverErr.StatusCode == 401 && serverErr.Code == oidcRejected
+}
+
+// oidcRejection describes HTTP 401 for a sign-in by its reason, which older servers do not send. No text comes from the
+// server.
+func oidcRejection(body []byte, audience string) *ServerError {
+	var answer protocol.OIDCErrorResponse
+	_ = json.Unmarshal(body, &answer)
+	message := "the server did not accept this job for the OIDC rule; " +
+		"check the rule ID, and that the repository and the branch, tag, or environment of the job match the rule"
+	switch answer.Reason {
+	case protocol.OIDCTokenInvalid:
+		message = "the server did not accept the identity token of this job; check that the job has 'permissions: id-token: write', " +
+			"that the token has not expired, and that its audience is " + audience
+	case protocol.OIDCRuleMismatch:
+		message = "the server did not accept this job for the OIDC rule; check that the rule ID in SECREX_OIDC_RULE or --oidc-rule belongs to " +
+			"the repository, the ref (branch or tag), and the environment of this job"
+	}
+	return &ServerError{StatusCode: 401, Message: message, Code: oidcRejected}
 }
 
 func (c *Client) requestIdentity(ctx context.Context, in OIDCInput, audience string) (string, error) {

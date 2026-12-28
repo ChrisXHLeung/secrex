@@ -50,6 +50,8 @@ type sendToken struct {
 	value string
 	name  string // what messages call the token
 	fix   string // what to do if the server rejects it
+	// fromEnv tells the token in SECREX_TOKEN from the saved one.
+	fromEnv bool
 }
 
 // resolveToken returns the token for origin: the one in SECREX_TOKEN if it belongs to that host, and the
@@ -71,9 +73,10 @@ func (a *App) resolveToken(origin, envToken, consequence string) (sendToken, err
 				return sendToken{}, &Error{Code: ExitUsage, Message: "invalid API token format in " + tokenEnv + " (expected sxt_ followed by 43 characters)" + consequence}
 			}
 			return sendToken{
-				value: value,
-				name:  "the API token in " + tokenEnv,
-				fix:   fmt.Sprintf("set %s to a valid token, or unset it to use the saved token or, without one, to send as a guest", tokenEnv),
+				value:   value,
+				name:    "the API token in " + tokenEnv,
+				fix:     fmt.Sprintf("set %s to a valid token, or unset it to use the saved token or, without one, to send as a guest", tokenEnv),
+				fromEnv: true,
 			}, nil
 		}
 		fmt.Fprintf(a.stderr(), "note: %s was not used, because it belongs to %s and not to %s. If it is a token for %s, set %s to that host.\n",
@@ -243,7 +246,8 @@ below are only about saved tokens.
 Commands:
   set     Save a token, replacing any previous one. Type it at the hidden prompt or pass it
           through stdin. It is never accepted as an argument.
-  status  Show whether a token is saved on this computer. Does not contact the server.
+  status  Show whether a token is saved on this computer. Does not contact the server. 'secrex status' also
+          asks the server whether it accepts the token.
   delete  Delete the token from this computer. This does not revoke it on the server.
 
 Flags:

@@ -24,7 +24,12 @@ type ServerError struct {
 	Code string
 	// RetryAfter is how long the server asks to wait, or 0 if that is not known.
 	RetryAfter time.Duration
+	// Skew says whether a version difference may be the reason.
+	Skew Skew
 }
+
+// VersionSkew is for SkewOf.
+func (e *ServerError) VersionSkew() Skew { return e.Skew }
 
 func (e *ServerError) Error() string {
 	if e.Message != "" {
@@ -227,6 +232,9 @@ func parseServerError(resp transport.Response) *ServerError {
 		StatusCode: resp.StatusCode,
 		Message:    defaultStatusMessage(resp.StatusCode),
 		RetryAfter: resp.RetryAfter,
+	}
+	if resp.StatusCode == 426 {
+		result.Skew = CLIOutdated
 	}
 	var errResp protocol.ErrorResponse
 	if json.Unmarshal(resp.Body, &errResp) != nil {

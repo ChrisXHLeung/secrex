@@ -26,6 +26,7 @@ func waitError(resp transport.Response) error {
 	err := parseServerError(resp)
 	if err.StatusCode == 404 && err.Message != codeUnavailable {
 		err.Message = "this server does not support waiting for a secret with a code"
+		err.Skew = ServerOutdated
 	}
 	return err
 }

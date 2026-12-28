@@ -120,6 +120,10 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.handleResult(a.runKey(ctx, rest, env))
 	case "token":
 		return a.handleResult(a.runToken(rest))
+	case "status":
+		return a.handleResult(a.runStatus(ctx, rest, env))
+	case "version", "--version":
+		return a.handleResult(a.runVersion(rest))
 	default:
 		fmt.Fprintf(a.stderr(), "error: unknown command (run 'secrex --help' for usage)\n")
 		return ExitUsage
@@ -131,7 +135,7 @@ func (a *App) handleResult(err error) int {
 		return ExitOK
 	}
 	code := ClassifyError(err)
-	fmt.Fprintf(a.stderr(), "error: %s\n", err.Error())
+	fmt.Fprintf(a.stderr(), "error: %s\n%s", err.Error(), skewHint(err))
 	return code
 }
 
@@ -172,8 +176,14 @@ func (a *App) runHelp(args []string) int {
 	case "token":
 		a.printTokenHelp(a.stdout())
 		return ExitOK
+	case "status":
+		a.printStatusHelp(a.stdout())
+		return ExitOK
+	case "version":
+		a.printVersionHelp(a.stdout())
+		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, token, key, keygen, end, or revoke)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, keygen, end, revoke, or version)\n")
 		return ExitUsage
 	}
 }
@@ -204,6 +214,8 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 			return &Error{Code: ExitUsage, Message: "keygen does not accept positional arguments; the text for --message is typed when asked, or read from stdin"}
 		case "inbox":
 			return &Error{Code: ExitUsage, Message: "inbox does not accept positional arguments; use --from <text> to filter by sender"}
+		case "status", "version":
+			return &Error{Code: ExitUsage, Message: subcmd + " does not accept positional arguments"}
 		}
 		return &Error{
 			Code:    ExitUsage,
@@ -1162,6 +1174,7 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("  secrex send --to-code ABCD-EFGH-2345        Send to the recipient who waits with this code\n")
 	b.WriteString("\n")
 	b.WriteString("Manual / advanced:\n")
+	b.WriteString("  status   Check the server, your credential, and the public key of this computer\n")
 	b.WriteString("  token    Save, check, or delete an API token (closed-source server only)\n")
 	b.WriteString("  key      Publish, list, or delete public keys of your account (closed-source server only)\n")
 	b.WriteString("  keygen   Create a post-quantum key pair to receive secrets without a password\n")
@@ -1169,6 +1182,7 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("           with --to <their email> --from <your email>\n")
 	b.WriteString("  end      End and destroy an active claimed reading session\n")
 	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
+	b.WriteString("  version  Show the version of this CLI (also: secrex --version)\n")
 	b.WriteString("\n")
 	b.WriteString("Run 'secrex help <command>' or 'secrex <command> --help' for all options of a command.\n")
 	b.WriteString("\n")
@@ -1184,7 +1198,7 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString("    key, and a private key. Child processes do not get them.\n")
 	b.WriteString("  - With 'send --to-code' and 'send --to', the public key comes from the Secrex server. The CLI cannot check whose key it is.\n")
 	b.WriteString("  - Only the text to send can be an argument (send --message), besides public keys, codes, and email addresses. Arguments stay in the shell history, and other processes may see them.\n")
-	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', 'inbox', 'key', and 'keygen --publish', and only to the host it belongs to.\n")
+	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', 'inbox', 'key', 'keygen --publish', and 'status', and only to the host it belongs to.\n")
 	b.WriteString("    'key publish' and 'keygen --publish' with --to and --from never use one.\n")
 	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
 	b.WriteString("Exit codes:\n")
@@ -1195,6 +1209,7 @@ func (a *App) printRootHelp(w io.Writer) {
 	b.WriteString(fmt.Sprintf("  %d  Cryptographic authentication/decryption or bundle integrity failure\n", ExitCrypto))
 	b.WriteString(fmt.Sprintf("  %d  Local file I/O, permission, output collision, or attachment path-safety error\n", ExitFile))
 	b.WriteString(fmt.Sprintf("  %d  Secret created, but its email was not sent or could not be confirmed\n", ExitEmail))
+	b.WriteString(fmt.Sprintf("  %d  'receive --wait' stopped with Ctrl+C\n", ExitInterrupted))
 	_, _ = w.Write(b.Bytes())
 }
 
@@ -1215,8 +1230,8 @@ secrex.scaletag.top, not with the open-source server. Everything else works with
 --attach can be given once, with a file or a folder, which is sent with everything in it. Limits: 5 MiB
 after compression, 50 MiB before, and 1,000 files and folders. Symbolic links and special files in a
 folder are left out, and you are told how many. File permissions and times are not kept. Names that
-Windows cannot store, or that differ only in upper and lower case, are refused. The recipient and a
-self-hosted server need a version of Secrex that supports this.
+Windows cannot store, or that differ only in upper and lower case, are refused. An older CLI of the
+recipient or an older self-hosted server needs an update for this.
 
 If an API token is saved for the host (see 'secrex token --help'), it is sent with the
 request. Otherwise the secret is sent as a guest. A rejected token is an error; the
@@ -1245,7 +1260,7 @@ to do so gets it. Both flags can be given more than once.
                 ssh-rsa keys.
 SSH keys of other types are left out, and you are told how many. Keys that start with age1pq1 cannot be
 used together with any other type. Neither flag can be used with --key-file, SECREX_KEY, or
---password-out. The server needs a version that supports public keys.
+--password-out. An older server needs an update for this.
 
 With --to-code and --to, the Secrex server provides the public key, always a post-quantum one (age1pq1...).
 The command encrypts for the key that it receives and cannot check whose key it is.
@@ -1373,10 +1388,10 @@ minutes, or 1 hour with --expires 1h.
   - The private key is never saved. If the content does not arrive or cannot be saved, it cannot be
     received again, and the sender must send it again.
   - Network errors do not end the wait before the code expires.
-  - Ctrl+C cancels the code and ends the command with exit code 3. A second Ctrl+C ends it at once.
+  - Ctrl+C cancels the code and ends the command with exit code 130. A second Ctrl+C ends it at once.
   - The exit code is 4 if the code expires without a secret.
 --wait cannot be used together with an ID or share link, --url-file, --key-file, --password-file, --identity,
---session-file, --session-out, SECREX_KEY, or SECREX_IDENTITY. The server needs a version that supports it.
+--session-file, --session-out, SECREX_KEY, or SECREX_IDENTITY. An older server needs an update for this.
 
 Flags:
   --wait                   Show a code and wait for a secret (see above)
