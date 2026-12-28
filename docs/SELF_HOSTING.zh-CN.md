@@ -95,7 +95,7 @@ secrex revoke --host secrex.example.com --revoke-file revoke.txt
 
 自己部署的服务器没有用户账户，能访问你服务器的人都可以在上面创建内容。如果只想自己人用，请用防火墙或 VPN 限制访问。
 
-`secrex token`、`secrex key`、`secrex keygen --publish`、`--to` 和 `--email-to` 只对 `secrex.scaletag.top` 的闭源 Server 有用，CLI 的其余功能都可以配合你的服务器使用。
+`secrex token`、`secrex key`、`secrex keygen --publish`、`--to`、`--email` 和 `--email-to` 只对 `secrex.scaletag.top` 的闭源 Server 有用，CLI 的其余功能都可以配合你的服务器使用。
 
 ## 备份
 

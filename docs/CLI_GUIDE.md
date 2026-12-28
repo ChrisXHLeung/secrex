@@ -220,10 +220,10 @@ The job installs Secrex and then runs this step:
       - name: Send the certificate
         env:
           SECREX_OIDC_RULE: sxg_0123456789abcdef
-        run: secrex send --to ops@partner.com --attach ./certs
+        run: secrex send --to ops@partner.com --email --attach ./certs
 ```
 
-Neither `SECREX_TOKEN` nor `SECREX_KEY` can be set in this step. The log of the job shows the ID and the revoke code; `--json > secrex.json` writes them to a file instead. If the account `ops@partner.com` has a published public key, its `secrex inbox` lists the secret with the repository, such as `owner/repo`, under `FROM`.
+Neither `SECREX_TOKEN` nor `SECREX_KEY` can be set in this step. The log of the job shows the ID and the revoke code; `--json > secrex.json` writes them to a file instead. If the account `ops@partner.com` has a published public key, its `secrex inbox` lists the secret with the repository, such as `owner/repo`, under `FROM`. `--email` also sends the ID to `ops@partner.com`. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours.
 
 ## Send files
 
@@ -475,10 +475,10 @@ Only the public key is sent. `--name laptop` gives it a name, and `--out` works 
 
 After you sign in, you can also see, add, and delete these public keys on the public keys page of the website, without a token.
 
-The sender runs:
+With a saved [API token](#api-token) or `--oidc-rule`, the sender runs:
 
 ```sh
-secrex send --to sam@example.com
+secrex send --to sam@example.com --email
 ```
 
 ```text
@@ -488,14 +488,16 @@ Public keys: provided by the server (age1pq1)
 Revoke code: EXAMPLE-REVOKE-CODE-NOT-REAL
 Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 Inbox:    Queued if recipient has an active account with a published key.
+Email:       sent to sam@example.com
 ```
 
 - With an API token or `--oidc-rule`, Secrex also sends the token when it gets the public keys. If your account has [confirmed a public key](#deliver-a-public-key-without-an-account) for this address, the secret is encrypted only for that key. The output does not say so.
 - If the server rejects the token, nothing is sent, and the exit code is `4`. Secrex does not go on as a guest.
-- With an API token or `--oidc-rule`, the server can list the secret in the [inbox](#inbox) of the recipient. The output does not say whether it did. Without them, the last line is `Inbox:    Not queued (anonymous send). Share this ID with the recipient.`
-- No email is sent unless you add `--email`, which sends the ID to the same address. This needs an API token or `--oidc-rule`.
+- With an API token or `--oidc-rule`, the server can list the secret in the [inbox](#inbox) of the recipient. The output does not say whether it did.
+- `--email` sends the ID to the same address and needs an API token or `--oidc-rule`. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours. The last line is then `Email:    not sent (add --email to email the ID)`.
+- Without an API token and `--oidc-rule`, the sender leaves out `--email`. The secret is not listed in the inbox, and the last lines are `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` and `Email:    not sent (no API token or --oidc-rule)`.
 - The output does not show how many public keys the server returned. It is the same whether or not the address has an account.
-- The sender needs no account and no token. With a saved token, the secret is listed under **Sent secrets** as usual.
+- Without `--email`, the sender needs no account and no token. With a saved token, the secret is listed under **Sent secrets** as usual.
 - Without a confirmed key, the secret is encrypted for all published keys of the account. Each of them can open it, but it opens only once.
 - The recipient opens it with `secrex receive` and the ID, as [above](#open-with-a-private-key). `--email-to` can be added instead of `--email` to email the ID to another address.
 - `--expires` can be `15m`, `1h`, or `1d`. The default is `1d`.
@@ -527,10 +529,10 @@ It has no effect unless it is confirmed there within 24 hours. The server does n
 Within 24 hours, Sam signs in on the website and opens **Public keys**, then **Contact keys**. The entry shows Kim's address, the message, and the fingerprint. Sam presses **Confirm**. After that, Sam sends with a saved [API token](#api-token) of this account:
 
 ```sh
-secrex send --to kim@partner.com
+secrex send --to kim@partner.com --email
 ```
 
-Sam types the text and gives Kim the ID from the output, or adds `--email` to have Secrex email it. Kim opens the secret with `secrex receive` and the ID, as [above](#open-with-a-private-key).
+Sam types the text, and Secrex emails Kim the ID. Kim has no account and so no inbox. Without `--email`, no email is sent, nothing counts toward the limit of 10 emails in 24 hours, and Sam gives Kim the ID from the output. Kim opens the secret with `secrex receive` and the ID, as [above](#open-with-a-private-key).
 
 | Option | What it does |
 | --- | --- |
@@ -750,7 +752,7 @@ Pubkey:   published
   Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
 Next:
-  secrex send --to <email>
+  secrex send --to <email> --email
   secrex inbox
   secrex receive <ID>
 ```
@@ -769,10 +771,12 @@ Token:    sxt_****0000 (saved, 0600)
 Pubkey:   skipped
 
 Next:
-  secrex send --to <email>
+  secrex send --to <email> --email
 ```
 
 This API token can send, but it cannot list the inbox or manage public keys.
+
+In both cases, `--email` in the first command after `Next:` emails the ID to the recipient. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours.
 
 | Option | What it does |
 | --- | --- |

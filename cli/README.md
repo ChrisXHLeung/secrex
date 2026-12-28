@@ -136,7 +136,7 @@ Without a key, `send` creates a random password of 256 bits. It is shown once, i
 #### Send to the public keys of an account (`--to`)
 
 ```sh
-./secrex send --message-file ./example-note.txt --to name@example.com
+./secrex send --message-file ./example-note.txt --to name@example.com --email
 ```
 
 - Closed-source server only. The CLI sends `{"email": "..."}` to `POST /api/secrex/public-keys/lookup` and encrypts for all keys in the answer (1 to 5), each of which must be a valid `age1pq1...` key. With an API token or `--oidc-rule`, this request carries the token, so the server knows which account asks. A guest sends no credentials. The CLI cannot check whose keys they are.
@@ -145,11 +145,11 @@ Without a key, `send` creates a random password of 256 bits. It is shown once, i
 - With `--oidc-rule`, the CLI reads the content first, then exchanges the short-lived token once, and uses it for the lookup, for creating the secret, and for the email.
 - The address follows the rules of `--email-to`. It is converted to lower case, and the same form goes into every request. It is never part of a URL.
 - With an API token or `--oidc-rule`, the address is also sent when the secret is created (`recipientEmail`), so that the server can list the secret in the inbox of the account. The answer does not say whether it did. A guest does not send the address again.
-- **Output**: `Public keys: provided by the server (age1pq1)`, and after the ID either `Inbox:    Queued if recipient has an active account with a published key.` or, for a guest, `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` `--json` has neither `password` nor `publicKeys`, but `inboxAttempted` (`true` or `false`). The output does not depend on whether the address has an account.
+- **Output**: `Public keys: provided by the server (age1pq1)`, and after the ID either `Inbox:    Queued if recipient has an active account with a published key.` or, for a guest, `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` The next line is about the email: `Email:       sent to name@example.com` with `--email`; `Email:    not sent (add --email to email the ID)` without `--email` and `--email-to`; `Email:    not sent (no API token or --oidc-rule)` for a guest. `--json` has neither `password` nor `publicKeys`, but `inboxAttempted` (`true` or `false`). The output does not depend on whether the address has an account.
 - `--expires` can be `15m`, `1h`, or `1d` (default). `7d` exits with `2` before any network request.
 - If there is no confirmed key, and the account does not exist or has published no key, `secrex.scaletag.top` still returns a valid public key, but nobody has its private key. The secret is created as usual with exit code `0` and without a notice, and nobody can open it. An empty list of keys, or a server without this feature, exits with `4`, and nothing is created.
-- An API token is not needed. If there is one, it is used for the lookup, to create the secret, and for `--email` and `--email-to`. `--oidc-rule` and `--attach` can be added too.
-- **`--email`** emails the ID to the same address, as `--email-to` does for any address. It exits with `2` without `--to`, together with `--email-to`, or without an API token or `--oidc-rule`. Without `--email` and `--email-to`, no email is sent.
+- Without `--email` and `--email-to`, an API token is not needed. If there is one, it is used for the lookup, to create the secret, and for `--email` and `--email-to`. `--oidc-rule` and `--attach` can be added too.
+- **`--email`** emails the ID to the same address, as `--email-to` does for any address. It exits with `2` without `--to`, together with `--email-to`, or without an API token or `--oidc-rule`. Without `--email` and `--email-to`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours.
 - **Exits with `2`** if given more than once, or together with `--to-code`, `--to-key`, `--to-github`, `--key-file`, `SECREX_KEY`, or `--password-out`. For the first three, the message is `Choose one recipient mode: --to, --to-key, --to-github, or --to-code.`
 
 #### GitHub Actions OIDC (`--oidc-rule`, `SECREX_OIDC_RULE`)

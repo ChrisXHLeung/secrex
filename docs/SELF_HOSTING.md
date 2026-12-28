@@ -95,7 +95,7 @@ Tell your recipients to use `--host` too. The command that `secrex send` shows f
 
 Anyone who can reach your server can create secrets on it. There are no user accounts. To keep it private, restrict access with a firewall or VPN.
 
-`secrex token`, `secrex key`, `secrex keygen --publish`, `--to`, and `--email-to` are useful only with the closed-source server at `secrex.scaletag.top`. Every other CLI feature works with yours.
+`secrex token`, `secrex key`, `secrex keygen --publish`, `--to`, `--email`, and `--email-to` are useful only with the closed-source server at `secrex.scaletag.top`. Every other CLI feature works with yours.
 
 ## Back up
 

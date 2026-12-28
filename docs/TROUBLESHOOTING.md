@@ -157,6 +157,7 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In the fir
 | `the email was not sent` | Give the link and password to the recipient yourself, in two different ways. |
 | `the email limit has been reached` | The email was not sent. An account can send 10 emails in 24 hours. Give the link and password to the recipient yourself. |
 | `could not be confirmed whether the email was sent` | The email may already be on its way. Ask the recipient before sending again. |
+| The secret was sent, but the recipient got no email, for example with `Email:    not sent (...)` | An email is sent only with `--email` (together with `--to`) or `--email-to`, and with an API token or `--oidc-rule`; `secrex status` shows whether the server accepts them. An account can send 10 emails in 24 hours, and failed and unconfirmed ones count too. The recipient can also open the secret with `secrex receive` and the ID. |
 
 ## Reading
 

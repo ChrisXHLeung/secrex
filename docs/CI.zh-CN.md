@@ -200,11 +200,11 @@ secrex send --attach certificates --email-to sam@example.com --json > "$RUNNER_T
 `--to` 用这个邮箱对应账户已发布的公钥加密；如果你的账户为这个邮箱[确认过](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)公钥，就只用那一个。没有密码。按上面的方法设置 `SECREX_OIDC_RULE` 或 `SECREX_TOKEN` 后：
 
 ```sh
-secrex send --attach certificates --to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
+secrex send --attach certificates --to sam@example.com --email --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-- 不会发邮件。服务器可以把密信列入收件人的[收件箱](CLI_GUIDE.zh-CN.md#收件箱)，那里会显示发送它的仓库或账户。文件里的 `inboxAttempted` 是 `true`。不管这个邮箱有没有账户，输出都一样。
-- 加上 `--email` 还会把 ID 发到这个邮箱。每个账户 24 小时内最多发 10 封邮件，不加 `--email` 的发送不计入。
+- `--email` 会把 ID 发到这个邮箱，文件里的 `email` 是发送结果。每个账户 24 小时内最多发 10 封邮件。不加 `--email` 仅投站内收件箱、不发邮件，也不计入这个配额。
+- 服务器可以把密信列入收件人的[收件箱](CLI_GUIDE.zh-CN.md#收件箱)，那里会显示发送它的仓库或账户。文件里的 `inboxAttempted` 是 `true`。不管这个邮箱有没有账户，输出都一样。
 - 密信最多保留 1 天，默认也是 1 天。
 - 不能同时设置 `SECREX_KEY`，否则退出码是 `2`。
 

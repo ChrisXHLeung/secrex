@@ -157,6 +157,7 @@
 | `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email limit has been reached` | 邮件没有发出。每个账户 24 小时内最多发 10 封。请自己把链接和密码告诉收件人。 |
 | `could not be confirmed whether the email was sent` | 邮件可能已经发出。先问收件人有没有收到，再决定要不要重发。 |
+| 密信发送成功，但收件人没有收到邮件，例如显示 `Email:    not sent (...)` | 命令里有 `--email`（和 `--to` 一起用）或 `--email-to`，并且使用 API token 或 `--oidc-rule`，才会发邮件；`secrex status` 会显示服务器是否接受它们。每个账户 24 小时内最多发 10 封，发送失败和无法确认的也计入。收件人也可以用 `secrex receive` 和 ID 打开密信。 |
 
 ## 读取
 

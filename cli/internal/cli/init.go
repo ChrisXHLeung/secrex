@@ -285,7 +285,7 @@ func (a *App) reportInit(origin, oldToken string, answer protocol.InitResponse, 
 	fmt.Fprintf(w, "Machine:  %s\nToken:    %s (saved, 0600)\n", machine, protocol.MaskAPIToken(answer.Token))
 	host := hostArg(origin)
 	if key.publicKey == "" {
-		fmt.Fprintf(w, "Pubkey:   skipped\n\nNext:\n  secrex send --to <email>%s\n", host)
+		fmt.Fprintf(w, "Pubkey:   skipped\n\nNext:\n  secrex send --to <email> --email%s\n", host)
 		return nil
 	}
 
@@ -315,7 +315,7 @@ func (a *App) reportInit(origin, oldToken string, answer protocol.InitResponse, 
 		}
 	}
 	fmt.Fprintf(w, "Pubkey:   %s\n  ID:          %s\n  Fingerprint: %s\n", status, answer.KeyID, fingerprint)
-	fmt.Fprintf(w, "\nNext:\n  secrex send --to <email>%s\n  secrex inbox%s\n  secrex receive <ID>%s\n", host, host, host)
+	fmt.Fprintf(w, "\nNext:\n  secrex send --to <email> --email%s\n  secrex inbox%s\n  secrex receive <ID>%s\n", host, host, host)
 	return nil
 }
 

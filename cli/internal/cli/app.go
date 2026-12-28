@@ -667,8 +667,12 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	switch {
 	case inboxAttempted:
 		fmt.Fprintf(a.stdout(), "Inbox:    Queued if recipient has an active account with a published key.\n")
+		if emailTo == "" {
+			fmt.Fprintf(a.stdout(), "Email:    not sent (add --email to email the ID)\n")
+		}
 	case fromServer.email != "":
 		fmt.Fprintf(a.stdout(), "Inbox:    Not queued (anonymous send). Share this ID with the recipient.\n")
+		fmt.Fprintf(a.stdout(), "Email:    not sent (no API token or --oidc-rule)\n")
 	}
 	if fromServer.code != "" {
 		a.printCodeHandover(res)
@@ -1274,9 +1278,10 @@ The command encrypts for the key that it receives and cannot check whose key it 
                 Needs no API token. With one, or with --oidc-rule, the token is also sent to get the public keys. If
                 your account has confirmed a public key for this address, the server returns only that one (see
                 'secrex key --help'). The server can then also list the secret in 'secrex inbox' of the recipient.
-                The output is the same whether or not the address has an account. No email is sent without --email.
+                The output is the same whether or not the address has an account. Without --email or --email-to, no
+                email is sent, and the output says so.
 Neither can be given more than once, or together with the other, --to-key, --to-github, --key-file,
-SECREX_KEY, or --password-out. --to-code cannot be used together with --email-to.
+SECREX_KEY, or --password-out. --to-code cannot be used together with --email or --email-to.
 
 Otherwise the secret is encrypted with an extraction key, which the recipient must enter. By default it is a
 random password, new for every secret and shown only to you. Give it to the recipient by phone or
@@ -1302,8 +1307,8 @@ Recipient mode (choose one):
   Without any of them, the secret is encrypted with a random password, or with a preset key
 
 Notification (optional):
-  --email                 Email the ID to the address given with --to (closed-source server only,
-                          requires an API token or --oidc-rule)
+  --email                 Email the ID to the address given with --to. --to alone sends no email
+                          (closed-source server only, requires an API token or --oidc-rule)
   --email-to <address>    Email the ID to this address, for every mode but --to-code (closed-source server
                           only, requires an API token or --oidc-rule)
 

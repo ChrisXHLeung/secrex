@@ -200,11 +200,11 @@ This works in every CI system. [Create an API token](https://secrex.scaletag.top
 `--to` encrypts for the published public keys of the account with this email address, or only for the one that your account has [confirmed](CLI_GUIDE.md#deliver-a-public-key-without-an-account) for it. There is no password. With `SECREX_OIDC_RULE` or `SECREX_TOKEN` set as above:
 
 ```sh
-secrex send --attach certificates --to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
+secrex send --attach certificates --to sam@example.com --email --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-- No email is sent. The server can list the secret in the [inbox](CLI_GUIDE.md#inbox) of the recipient, which shows the repository or account that sent it. `inboxAttempted` in the file is `true`. The output is the same whether or not the address has an account.
-- `--email` also emails the ID to this address. An account can send 10 emails in 24 hours. Sending without `--email` does not count.
+- `--email` emails the ID to this address, and `email` in the file shows the result. An account can send 10 emails in 24 hours. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward this limit.
+- The server can list the secret in the [inbox](CLI_GUIDE.md#inbox) of the recipient, which shows the repository or account that sent it. `inboxAttempted` in the file is `true`. The output is the same whether or not the address has an account.
 - The secret expires after 1 day at most, which is also the default.
 - `SECREX_KEY` cannot be set at the same time. The exit code is then `2`.
 

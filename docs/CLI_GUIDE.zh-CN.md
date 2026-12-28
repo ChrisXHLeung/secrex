@@ -220,10 +220,10 @@ job 先安装 Secrex，再运行这一步：
       - name: Send the certificate
         env:
           SECREX_OIDC_RULE: sxg_0123456789abcdef
-        run: secrex send --to ops@partner.com --attach ./certs
+        run: secrex send --to ops@partner.com --email --attach ./certs
 ```
 
-这一步不能设置 `SECREX_TOKEN`，也不能设置 `SECREX_KEY`。job 的日志里会显示 ID 和撤回码；加上 `--json > secrex.json`，则改为写进文件。如果 `ops@partner.com` 的账户发布了公钥，对方运行 `secrex inbox` 时会看到这封密信，`FROM` 一栏是仓库，例如 `owner/repo`。
+这一步不能设置 `SECREX_TOKEN`，也不能设置 `SECREX_KEY`。job 的日志里会显示 ID 和撤回码；加上 `--json > secrex.json`，则改为写进文件。如果 `ops@partner.com` 的账户发布了公钥，对方运行 `secrex inbox` 时会看到这封密信，`FROM` 一栏是仓库，例如 `owner/repo`。`--email` 还会把 ID 发到 `ops@partner.com`。不加 `--email` 仅投站内收件箱、不发邮件，也不计入 24 小时 10 封的配额。
 
 ## 发送文件
 
@@ -475,10 +475,10 @@ Created at:  2030-01-01T09:00:00Z
 
 登录网站后，也可以在网站的公钥页面查看、添加和删除这些公钥，不需要 token。
 
-发件人运行：
+发件人保存了 [API token](#api-token) 或使用 `--oidc-rule` 时，运行：
 
 ```sh
-secrex send --to sam@example.com
+secrex send --to sam@example.com --email
 ```
 
 ```text
@@ -488,14 +488,16 @@ Public keys: provided by the server (age1pq1)
 Revoke code: EXAMPLE-REVOKE-CODE-NOT-REAL
 Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 Inbox:    Queued if recipient has an active account with a published key.
+Email:       sent to sam@example.com
 ```
 
 - 使用 API token 或 `--oidc-rule` 时，Secrex 查询公钥也会带上 token。如果你的账户为这个邮箱[确认过公钥](#没有账户时投递公钥)，密信只用那一个公钥加密。输出不会说明这一点。
 - 如果服务器不接受 token，什么都不会发出，退出码是 `4`。Secrex 不会改以访客身份继续。
-- 使用 API token 或 `--oidc-rule` 时，服务器可以把密信列入收件人的[收件箱](#收件箱)。输出不会说明有没有列入。两者都没有时，最后一行是 `Inbox:    Not queued (anonymous send). Share this ID with the recipient.`
-- 不加 `--email` 就不会发邮件。加上后，ID 会发到同一个邮箱，这需要 API token 或 `--oidc-rule`。
+- 使用 API token 或 `--oidc-rule` 时，服务器可以把密信列入收件人的[收件箱](#收件箱)。输出不会说明有没有列入。
+- `--email` 把 ID 发到同一个邮箱，需要 API token 或 `--oidc-rule`。不加 `--email` 仅投站内收件箱、不发邮件，也不计入 24 小时 10 封的配额，最后一行是 `Email:    not sent (add --email to email the ID)`。
+- API token 和 `--oidc-rule` 都没有时，不加 `--email`。密信不会列入收件箱，最后两行是 `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` 和 `Email:    not sent (no API token or --oidc-rule)`。
 - 输出不会显示服务器返回了几个公钥。不管这个邮箱有没有账户，输出都一样。
-- 发件人不需要账户，也不需要 token。如果保存了 token，密信照常出现在**发送记录**里。
+- 不加 `--email` 时，发件人不需要账户，也不需要 token。如果保存了 token，密信照常出现在**发送记录**里。
 - 没有确认过的公钥时，密信用这个账户的全部已发布公钥加密。其中任何一个对应的私钥都能打开，但仍然只能打开一次。
 - 收件人用 `secrex receive` 和 ID 打开，方法见[上文](#用私钥打开)。要把 ID 发到另一个邮箱，用 `--email-to` 代替 `--email`。
 - `--expires` 可以是 `15m`、`1h` 或 `1d`，默认是 `1d`。
@@ -527,10 +529,10 @@ It has no effect unless it is confirmed there within 24 hours. The server does n
 Sam 在 24 小时内登录网站，打开**公钥**页面里的**对方公钥**。那一条会显示 Kim 的邮箱、留言和指纹。Sam 点**确认**。之后，Sam 用保存的这个账户的 [API token](#api-token) 发送：
 
 ```sh
-secrex send --to kim@partner.com
+secrex send --to kim@partner.com --email
 ```
 
-Sam 输入文字，再把输出里的 ID 告诉 Kim，或者加上 `--email`，由 Secrex 用邮件发送 ID。Kim 用 `secrex receive` 和 ID 打开，方法见[上文](#用私钥打开)。
+Sam 输入文字，Secrex 会用邮件把 ID 发给 Kim。Kim 没有账户，也就没有收件箱。不加 `--email` 时不发邮件，也不计入 24 小时 10 封的配额，由 Sam 把输出里的 ID 告诉 Kim。Kim 用 `secrex receive` 和 ID 打开，方法见[上文](#用私钥打开)。
 
 | 选项 | 作用 |
 | --- | --- |
@@ -750,7 +752,7 @@ Pubkey:   published
   Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
 Next:
-  secrex send --to <email>
+  secrex send --to <email> --email
   secrex inbox
   secrex receive <ID>
 ```
@@ -769,10 +771,12 @@ Token:    sxt_****0000 (saved, 0600)
 Pubkey:   skipped
 
 Next:
-  secrex send --to <email>
+  secrex send --to <email> --email
 ```
 
 这个 API token 能发送，但不能查看收件箱，也不能管理公钥。
+
+两种情况下，`Next:` 后面第一条命令里的 `--email` 都会把 ID 发到收件人的邮箱。不加 `--email` 仅投站内收件箱、不发邮件，也不计入 24 小时 10 封的配额。
 
 | 选项 | 作用 |
 | --- | --- |
