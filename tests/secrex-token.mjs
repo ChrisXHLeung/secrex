@@ -3871,7 +3871,7 @@ async function initDone() {
   const home = makeHome('init');
   const path = identityOf(home);
   const publishedLines = state => [`Pubkey:   ${state}`, `  ID:          ${published[0]?.id}`, `  Fingerprint: ${published[0]?.fingerprint}`,
-    '', 'Next:', `  secrex send --to <email> --host ${A}`, `  secrex inbox --host ${A}`, `  secrex receive <ID> --host ${A}`, ''];
+    '', 'Next:', `  secrex send --to <email> --email --host ${A}`, `  secrex inbox --host ${A}`, `  secrex receive <ID> --host ${A}`, ''];
   const code = newSetupCode();
   let result = await init(home, ['--name', 'Laptop'], { input: `\r\n  ${code} \r\n`, ...recording(home) });
   const [token = ''] = issued.slice(-1);
@@ -3924,7 +3924,7 @@ async function initDone() {
     const [added = ''] = issued.slice(-1);
     check(`skipped: --send-only with ${name}`, {
       exit_code: 0, requests: initSent(201), body: true, stderr: serverLine, token_saved: true, private_key: content,
-      stdout: [...machineLines('Unnamed', added), 'Pubkey:   skipped', '', 'Next:', `  secrex send --to <email> --host ${A}`, ''],
+      stdout: [...machineLines('Unnamed', added), 'Pubkey:   skipped', '', 'Next:', `  secrex send --to <email> --email --host ${A}`, ''],
     }, {
       ...sent(result), body: isDeepStrictEqual(initBody(), { setupCode, sendOnly: true }), stderr: result.stderr, token_saved: savedAs(own, added),
       private_key: existsSync(identityOf(own)) ? read(identityOf(own), 'utf8') : null, stdout: result.stdout.split('\n'),
@@ -4213,7 +4213,8 @@ async function accountEmail() {
   result = await sendIt(guestHome, '--to', typed);
   check('guest, text output', {
     exit_code: 0, requests: [['lookup', A, 'none', 200], ['create', A, 'none', 201]], address_in_create: false, stderr: '',
-    stdout: [...accountLines, 'Inbox:    Not queued (anonymous send). Share this ID with the recipient.', ''],
+    stdout: [...accountLines, 'Inbox:    Not queued (anonymous send). Share this ID with the recipient.',
+      'Email:    not sent (no API token or --oidc-rule)', ''],
   }, { ...sent(result), address_in_create: 'recipientEmail' in createBody(), stderr: result.stderr, stdout: lines(result.stdout) }, result);
 
   // The number of keys must not show whether the address has an account.
@@ -4225,11 +4226,16 @@ async function accountEmail() {
       outputs.push({ ...sent(result), encrypted_for: encryptedFor(createBody()).length, stdout: normalize(result.stdout), stderr: result.stderr });
     }
     const [one, two] = outputs;
+    const isJson = name === '--json';
     check(`the same output for one and for two keys, ${name}`, {
       exit_codes: [0, 0], requests: lookedUp(['create', A, 'token A', 201]), encrypted_for: [1, 2], same_stdout: true, stderr: ['', ''],
+      ...(isJson
+        ? { fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['revokeCode', '<id>.<secret>'], ['inboxAttempted', true]] }
+        : { stdout: [...accountLines, queued, 'Email:    not sent (add --email to email the ID)', ''] }),
     }, {
       exit_codes: [one.exit_code, two.exit_code], requests: two.requests, encrypted_for: [one.encrypted_for, two.encrypted_for],
       same_stdout: one.stdout !== '' && one.stdout === two.stdout, stderr: [one.stderr, two.stderr],
+      ...(isJson ? { fields: one.exit_code === 0 ? Object.entries(JSON.parse(one.stdout)) : [] } : { stdout: one.stdout.split('\n') }),
     }, result);
   }
 
