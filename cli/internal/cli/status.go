@@ -298,39 +298,43 @@ func (a *App) printStatusHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex status [--json] [--host <host>]
 
-Shows the version of this CLI, the credential that 'secrex send' would use for the host, whether the server
-accepts it and what it can do, and whether the public key of this computer is published for your account.
-Sends no secret and changes nothing on this computer. Tokens and private keys are never shown.
+Shows the version of this CLI, the credential that 'secrex send' would use,
+whether the server accepts it, and whether this computer's public key is
+published. Sends no secret and changes nothing on this computer.
 
-The credential is chosen like for 'secrex send': the rule in SECREX_OIDC_RULE, then SECREX_TOKEN if it belongs
-to the host, then the saved API token. Without any of them, secrets are sent as a guest. With a rule, the
-command signs in with GitHub Actions OIDC. Outside a job that may do so, it only says what is missing.
+Examples:
+  secrex status
+  # Self-hosted open-source server (replace HOST): shows what is known
+  # without the server, which does not have this check
+  secrex status --host HOST
 
-The private key is the one in secrex/identity.txt in your configuration directory. Its public key is compared
-by its SHA-256 fingerprint, for which the token must have full access.
+The credential is the rule in SECREX_OIDC_RULE, then SECREX_TOKEN if it
+belongs to the host, then the saved API token. Without any of them, secrets
+are sent as a guest. The key is the one in secrex/identity.txt in your
+configuration folder.
 
-The open-source server does not have this check. The command then shows what it knows without the server.
-'secrex token status' shows only the saved token and never contacts the server.
-
---json writes an object with these fields to stdout:
+Fields with --json:
   host, cliVersion
   server            "supported" or "unsupported"
   credentialSource  "env_token", "env_oidc", "stored_token", or "guest"
   credentialValid   true, false, or null if it was not checked
-  scope             "full", "send_only", "oidc", "guest", or null if it is not known
-  localKey          {"exists", "path", "fingerprint", "error"}, with fingerprint null if there is none, and
-                    error only if the file cannot be used
+  scope             "full", "send_only", "oidc", "guest", or null
+  localKey          {"exists", "path", "fingerprint", "error"}, with error
+                    only if the file cannot be used
   cloudKeyMatch     "matched", "not_published", "skipped", or "unsupported"
-  cloudKeyId        ID of the published key, only if cloudKeyMatch is "matched"
-  oidcEnvReady      true or false, only if credentialSource is "env_oidc"
-
-Exit codes: 0 if the check was completed, whatever it found; 2 for wrong arguments or environment variables; 3 if the
-server cannot be reached or has a problem; 4 if the server refuses the credential, which is also shown on stdout;
-6 if the saved token cannot be read.
+  cloudKeyId        Only if cloudKeyMatch is "matched"
+  oidcEnvReady      Only if credentialSource is "env_oidc"
 
 Flags:
   --json         Write JSON to stdout
-  --host <host>  Secrex HTTPS host (default: secrex.scaletag.top)
+  --host <host>  HTTPS host (default: secrex.scaletag.top)
   -h, --help     Show this help
+
+Exit codes:
+  0  The check was completed, whatever it found
+  2  Wrong arguments or environment variables
+  3  The server cannot be reached or has a problem
+  4  The server refused the credential, which is also shown on stdout
+  6  The saved token cannot be read
 `)
 }

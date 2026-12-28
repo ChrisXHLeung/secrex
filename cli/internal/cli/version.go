@@ -52,12 +52,18 @@ func (a *App) printVersionHelp(w io.Writer) {
   secrex version
   secrex --version
 
-Shows the version of this CLI. A build that is not a release shows "dev". Does not contact the server.
+Shows the version of this CLI ("dev" for a build that is not a release).
+Does not contact the server.
 
 This command installs the latest version:
   `+updateCommand+`
 
 Flags:
   -h, --help  Show this help
+
+Exit codes:
+  0  Shown
+  2  Wrong arguments
+  6  The output cannot be written
 `)
 }

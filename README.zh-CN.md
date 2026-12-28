@@ -48,6 +48,36 @@ secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
 
 发件人输入文字，几秒后文字就会出现在收件人的终端里。不需要转告密码，也不需要转告 ID。短码的有效期是 15 分钟，加上 `--expires 1h` 则是 1 小时。要发送文件或文件夹，加上 `--attach certificates`。详细说明见[用短码发送](docs/CLI_GUIDE.zh-CN.md#用短码发送)。
 
+## 用菜单操作
+
+在终端里，`secrex -it` 会一步一步询问需要的内容：
+
+```sh
+secrex -it --host secrex.example.com
+```
+
+```text
+Secrex 1.2.3 - secrex.example.com
+One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.
+
+  1) Send a secret
+  2) Open a secret by ID or link
+  3) Wait for a secret with a code
+  4) Browse inbox  (secrex.scaletag.top only)
+  5) Status
+  6) Set up this computer (init)  (secrex.scaletag.top only)
+  7) Keys
+  8) End a kept reading session
+  9) Revoke a secret you sent
+  q) Quit
+
+Choose [1]:
+```
+
+例如用密码发送一段文字：连续两次选 `1`，输入文字，按 Enter 跳过附件，选 `4`（随机生成的新密码），再输入一个新文件的路径，用来保存密码。接着菜单会询问有效期、要不要保存撤销记录，然后显示摘要。输入 `y` 后才会发送，并显示 ID、收件人要运行的命令，以及可以写进脚本的命令模板。
+
+标有 `(secrex.scaletag.top only)` 的菜单项只能用于[闭源服务](#闭源服务-secrexscaletagtop)。详细说明见[使用菜单](docs/CLI_GUIDE.zh-CN.md#使用菜单)。
+
 ## 示例：从 CI 发送证书
 
 CI 的 job 已经用 Let's Encrypt 生成证书，放在 `certificates` 文件夹里。它发送这个文件夹：

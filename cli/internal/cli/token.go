@@ -225,33 +225,33 @@ func (a *App) tokenDelete(origin string) error {
 }
 
 func (a *App) printTokenHelp(w io.Writer) {
-	fmt.Fprintf(w, `Usage:
+	fmt.Fprint(w, `Usage:
   secrex token set [--host <host>]
   secrex token status [--host <host>]
   secrex token delete [--host <host>]
 
-'secrex init' saves a token too, and also sets up a key pair, with a one-time setup code from the website.
+Saves, shows, or deletes the API token for a host (secrex.scaletag.top only).
+'secrex send', 'inbox', 'key', 'keygen --publish', and 'status' use it. No
+other command does.
 
-Manages the optional API token that 'secrex send', 'secrex inbox', 'secrex key', and 'secrex keygen --publish'
-use to identify you. One token can be saved per host, and it is sent only to that host. Without a token,
-secrets are sent as a guest. receive, end, and revoke never use a token.
-
-API tokens work only with the closed-source server secrex.scaletag.top, not with the
-open-source server.
-
-For CI, these commands can take the token from the environment variable SECREX_TOKEN instead,
-and 'secrex send' can do without one with --oidc-rule (see 'secrex send --help'). The commands
-below are only about saved tokens.
+Examples:
+  secrex token set
+  secrex token status
 
 Commands:
-  set     Save a token, replacing any previous one. Type it at the hidden prompt or pass it
-          through stdin. It is never accepted as an argument.
-  status  Show whether a token is saved on this computer. Does not contact the server. 'secrex status' also
-          asks the server whether it accepts the token.
-  delete  Delete the token from this computer. This does not revoke it on the server.
+  set     Save a token in place of a saved one. It is typed at a hidden
+          prompt, or read from stdin
+  status  Show whether a token is saved on this computer. Does not contact
+          the server; 'secrex status' does
+  delete  Delete the token from this computer. It stays valid on the server
 
 Flags:
-  --host <host>  Secrex HTTPS host (default: secrex.scaletag.top)
+  --host <host>  HTTPS host (default: secrex.scaletag.top)
   -h, --help     Show this help
+
+Exit codes:
+  0  Done
+  2  Wrong flags or input
+  6  Local file error
 `)
 }

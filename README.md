@@ -48,6 +48,36 @@ secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
 
 The sender types the text, and it appears in the recipient's terminal a few seconds later. There is no password and no ID to pass on. The code works for 15 minutes, or for 1 hour with `--expires 1h`. To send a file or folder, add `--attach certificates`. Details: [Send with a code](docs/CLI_GUIDE.md#send-with-a-code)
 
+## Use a menu
+
+At a terminal, `secrex -it` asks for everything step by step:
+
+```sh
+secrex -it --host secrex.example.com
+```
+
+```text
+Secrex 1.2.3 - secrex.example.com
+One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.
+
+  1) Send a secret
+  2) Open a secret by ID or link
+  3) Wait for a secret with a code
+  4) Browse inbox  (secrex.scaletag.top only)
+  5) Status
+  6) Set up this computer (init)  (secrex.scaletag.top only)
+  7) Keys
+  8) End a kept reading session
+  9) Revoke a secret you sent
+  q) Quit
+
+Choose [1]:
+```
+
+For example, to send a text with a password: choose `1` twice, type the text, press Enter to send no file, choose `4` (a new random password), and give the path of a new file for the password. The menu then asks when the secret expires and whether to save a revoke record, and shows a summary. After `y`, it sends the secret and shows the ID, the command for the recipient, and a template of the same command for scripts.
+
+The items marked `(secrex.scaletag.top only)` work only with the [closed-source service](#the-closed-source-service-secrexscaletagtop). More: [Use the menu](docs/CLI_GUIDE.md#use-the-menu).
+
 ## Example: send a certificate from CI
 
 A CI job has made a certificate with Let's Encrypt in the folder `certificates`. It sends the folder:

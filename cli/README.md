@@ -351,7 +351,10 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 ./secrex --help
 ./secrex help send
 ./secrex receive --help
+./secrex help -it
 ```
+
+Every help page goes to stdout with exit code `0`, has lines of at most 80 columns, and lists the exit codes of the command. `secrex` without arguments writes the root help to stderr and exits with `2`.
 
 ### 11. `status` — Check the credential and the key
 
@@ -391,6 +394,23 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 
 Writes `secrex <version>` to stdout without any network request. A build that sets no version shows `dev`. Releases set it with `-ldflags "-X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=<tag>"`.
 
+### 13. `-it` — Menu for people at a terminal
+
+```sh
+./secrex -it
+./secrex -it --host secrex.example.com
+```
+
+`-it` asks for everything step by step and then runs one of the commands above in the same process. [Use the menu](../docs/CLI_GUIDE.md#use-the-menu) describes the items and has examples.
+
+- **Arguments**: `-it` must be the first argument. Only `--host`, `-h`, and `--help` can follow. Other spellings, such as `-i`, `--it`, and `-it=true`, are unknown commands.
+- **Terminal**: stdin, stdout, and stderr must all be terminals. Otherwise the command exits with `2` and `error: secrex -it needs a terminal; see 'secrex --help'`, before it reads the environment or a file.
+- **Closed-source server only**: the inbox, `init`, sending with `--to`, `--email`, and `--email-to`, and listing, publishing, and deleting published keys. With another `--host`, these choices are shown but cannot be used.
+- **One action per run**: the exit code is that of the command. While choosing, Ctrl+C exits with `130`, and the end of the input with `2` and `input ended; nothing was done`. `q` exits with `0`.
+- **Confirmation**: everything that creates, sends, opens, publishes, deletes, ends, or revokes needs `y` at `[y/N]`. `status`, the inbox, and the list of keys do not.
+- **Output**: menus, questions, and templates go to stderr, the result of the command to stdout. Passwords, revoke codes, the typed text in a summary, and typed paths are not shown. A random password always goes to a new `0600` file.
+- **Template**: after exit code `0` or `7`, `send` shows the same command with placeholders such as `EMAIL`, `CODE`, and `FILE`. After `7`, the secret exists, and nothing is repeated.
+
 ### Errors from version differences
 
 If an older server or an older CLI can be the reason for an error, two lines follow the `error:` line on stderr. The first says which side needs an update and shows the version of this CLI. The second has the command that updates the CLI:
@@ -412,7 +432,7 @@ Command that updates the CLI: curl -fsSL https://secrex.scaletag.top/cli/install
 | `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, bundle integrity error, no matching private key, or wrong passphrase. |
 | `6` | `ExitFile` | Local file I/O error, unreadable or corrupted API token file, permission error, existing output file, symlink rejection, or received content that could not be saved completely. |
 | `7` | `ExitEmail` | The secret was created, but its email was not sent or could not be confirmed, or a later local step failed (`--email-to` and `--email` only). The output still contains the details. |
-| `130` | `ExitInterrupted` | `receive --wait` was stopped with Ctrl+C or another termination signal before the secret was received. |
+| `130` | `ExitInterrupted` | `receive --wait` was stopped with Ctrl+C or another termination signal before the secret was received, or the menu of `-it` was stopped with Ctrl+C. |
 
 ## Security & Protocol Guarantees
 

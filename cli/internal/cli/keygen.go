@@ -185,42 +185,53 @@ func (a *App) printKeygenHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex keygen [--out <file> | --stdout]
   secrex keygen --publish [--name <name>] [--host <host>] [--out <file>]
-  secrex keygen --publish --to <email> --from <your email> [--message] [--host <host>] [--out <file>]
+  secrex keygen --publish --to <email> --from <your email> [--message]
+                [--host <host>] [--out <file>]
 
-Creates a key pair to receive secrets without a password. The sender uses the public key with
-'secrex send --to-key', and 'secrex receive' opens the secret with the private key.
+Creates a post-quantum key pair. Senders use the public key with
+'secrex send --to-key'; 'secrex receive' finds the private key by itself.
 
-The keys are post-quantum hybrid keys (ML-KEM-768 with X25519) in the age format. The public key starts
-with age1pq1 and the private key with AGE-SECRET-KEY-PQ-1.
-
-By default, the private key is saved in secrex/identity.txt in your configuration directory
-($XDG_CONFIG_HOME or ~/.config on Linux, ~/Library/Application Support on macOS, %AppData% on Windows),
-where 'secrex receive' finds it by itself. An existing file is never overwritten.
+Examples:
+  secrex keygen
+  secrex keygen --publish --name laptop
 
 Output:
-  With a file    stdout has only the public key, on one line. stderr has the path of the file.
-  With --stdout  stdout has the content of a private key file: the lines "# created: ..." and
-                 "# public key: ...", then the private key. stderr has "Public key: " and the public key.
+  The private key is saved in secrex/identity.txt in your configuration
+  folder: $XDG_CONFIG_HOME or ~/.config on Linux, ~/Library/Application
+  Support on macOS, %AppData% on Windows. An existing file is never
+  overwritten. stdout has only the public key, which starts with age1pq1.
+  With --stdout, stdout has the content of a private key file instead.
 
-With --publish, the public key is also published for your account, so that 'secrex send --to <email>' finds
-it. The private key is not sent. This works only with the closed-source server secrex.scaletag.top and needs
-an API token (see 'secrex key --help'). Without a token, no key is created. If the key cannot be published,
-the key pair stays saved, and 'secrex key publish' publishes it later.
+Publish for your account (secrex.scaletag.top only):
+  With --publish, 'secrex send --to' finds the public key. This needs an
+  API token (see 'secrex key --help'). If the key cannot be published, the
+  key pair stays saved, and 'secrex key publish' publishes it later.
 
-Publish for someone else:
-`+deliveryHelp+`  - If the public key cannot be submitted, the key pair stays saved, and the error shows the command that
-    submits it later. stdout has only the public key, as always.
+Publish for someone else (secrex.scaletag.top only):
+`+deliveryHelp+`  - If the public key cannot be submitted, the key pair stays saved, and the
+    error shows the command that submits it later.
 
 Flags:
-  --out <file>  Save the private key in this new 0600 file. A missing folder is created
-  --stdout      Write the private key to stdout and save nothing
-  --publish     Also publish the public key for your account (closed-source server only)
-  --name <name> Name of the published key, 1 to 64 characters (only with --publish, not with --to)
-  --to <email>  Deliver the public key to the account with this email address (only with --publish, needs --from)
-  --from <email>
-                Your own email address (only with --to)
-  --message     Ask for a message to the owner of the account, or read it from stdin (only with --to)
-  --host <host> Secrex HTTPS host (only with --publish, default: secrex.scaletag.top)
-  -h, --help    Show this help
+  --out <file>    Save the private key in this new 0600 file. A missing
+                  folder is created
+  --stdout        Write the private key to stdout and save nothing
+  --publish       Also publish the public key
+  --name <name>   Name of the published key, 1 to 64 characters (only with
+                  --publish, not with --to)
+  --to <email>    Deliver the public key to this account (only with
+                  --publish, needs --from)
+  --from <email>  Your own email address (only with --to)
+  --message       Ask for a message to the account owner (only with --to)
+  --host <host>   HTTPS host (only with --publish, default:
+                  secrex.scaletag.top)
+  -h, --help      Show this help
+
+Exit codes:
+  0  Created (and published, if asked)
+  2  Wrong flags or input
+  3  Network error
+  4  The server refused the public key; the key pair stays saved
+  5  Key error
+  6  Local file error
 `)
 }

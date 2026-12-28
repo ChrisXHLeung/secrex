@@ -26,17 +26,17 @@ const (
 	messagePrompt = "Message (one line, at most 140 characters, or only Enter for none): "
 
 	// deliveryHelp explains --to, --from, and --message in the help of keygen and key.
-	deliveryHelp = `Without an account, --to and --from deliver the public key to someone who has one. The other person must confirm
-it on the website within 24 hours. From then on, 'secrex send --to <your email>' with the API token or an OIDC
-rule of that account encrypts for this public key. Nobody else gets it, and it is not added to the public keys that
-the account has published. An account keeps at most 5 confirmed keys. Confirming another key for the same --from
-address replaces the earlier one.
-  - No API token is needed, read, or sent. SECREX_TOKEN is not used.
-  - The server does not check the --from address. The owner of the account sees it as you typed it, in lower case.
+	deliveryHelp = `  --to and --from deliver the public key to someone who has an account. They
+  confirm it on the website within 24 hours. From then on,
+  'secrex send --to <your email>' from that account encrypts for this key.
+  Nobody else gets it. An account keeps at most 5 confirmed keys. Another
+  key for the same --from address replaces the earlier one.
+  - No API token is needed, read, or sent.
+  - The server does not check the --from address. The owner of the account
+    sees it as you typed it, in lower case.
   - The answer is the same whether or not the --to address has an account.
-  - --message asks for a message of one line. If stdin is not a terminal, it is read from there until the end, up to
-    1 KiB of UTF-8 text. The message can have 140 characters. It is not encrypted: the server can read it. Line breaks
-    and tabs become spaces, and control characters are removed. The text cannot be an argument.
+  - --message asks for one line of at most 140 characters, or reads it from
+    stdin. It is not encrypted: the server can read it.
 `
 )
 

@@ -135,6 +135,7 @@ type savedItem struct {
 type receiveSaver struct {
 	stderr    io.Writer
 	terminal  bool // stderr is a terminal
+	hidePaths func(string) string
 	autoDir   string
 	announced bool
 	items     []savedItem
@@ -151,6 +152,7 @@ func (s *receiveSaver) record(item savedItem, show bool) {
 
 // shown makes a path or message safe for a terminal. Elsewhere it stays exact, so that scripts can use it.
 func (s *receiveSaver) shown(text string) string {
+	text = s.hidePaths(text)
 	if !s.terminal {
 		return text
 	}
@@ -225,7 +227,7 @@ func (s *receiveSaver) finishAutoFolder() {
 // saved files. If any part fails, it still saves the rest, lists what was and was not saved, and
 // returns an error, so that the caller does not destroy the secret.
 func (a *App) saveReceived(ctx context.Context, res client.ReceiveResult, t receiveTargets) (int, error) {
-	s := &receiveSaver{stderr: a.stderr(), terminal: isTerminalWriter(a.stderr())}
+	s := &receiveSaver{stderr: a.stderr(), terminal: isTerminalWriter(a.stderr()), hidePaths: a.hidePaths}
 
 	// The attachment comes first, because its name must not be changed, while text and title can be renamed.
 	savedFiles := 0
@@ -394,7 +396,7 @@ func (s *receiveSaver) unpack(ctx context.Context, data []byte, t receiveTargets
 // keepUnreadSession handles a secret that the server opened, but whose content did not arrive or could not
 // be decrypted. It saves the reading session, so that the secret can be received again.
 func (a *App) keepUnreadSession(res client.ReceiveResult, t receiveTargets, cause error) error {
-	s := &receiveSaver{stderr: a.stderr(), terminal: isTerminalWriter(a.stderr())}
+	s := &receiveSaver{stderr: a.stderr(), terminal: isTerminalWriter(a.stderr()), hidePaths: a.hidePaths}
 	msg := cause.Error() + ". Nothing was saved. "
 	until := "For at most 5 minutes"
 	if res.ExpiresAt > 0 {

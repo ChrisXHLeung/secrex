@@ -4,11 +4,11 @@
 
 这一页介绍 [README](../README.zh-CN.md) 里没有展开的细节。命令都在安装了 Secrex 的终端里运行：Windows 用 Git Bash 或 WSL，macOS 和 Linux 用终端。
 
-[安装](#安装) · [发送](#发送) · [发送文件](#发送文件) · [用短码发送](#用短码发送) · [公钥](#公钥) · [发邮件给收件人](#发邮件给收件人) · [打开密信](#打开密信) · [撤回密信](#撤回密信) · [设置一台电脑](#设置一台电脑) · [换电脑](#换电脑或更换密钥对) · [检查这台电脑](#检查这台电脑) · [收件箱](#收件箱) · [API token](#api-token) · [退出码](#退出码)
+[安装](#安装) · [使用菜单](#使用菜单) · [发送](#发送) · [发送文件](#发送文件) · [用短码发送](#用短码发送) · [公钥](#公钥) · [发邮件给收件人](#发邮件给收件人) · [打开密信](#打开密信) · [撤回密信](#撤回密信) · [设置一台电脑](#设置一台电脑) · [换电脑](#换电脑或更换密钥对) · [检查这台电脑](#检查这台电脑) · [收件箱](#收件箱) · [API token](#api-token) · [退出码](#退出码)
 
 同一个 CLI 可以连接两种 Server：本仓库里的**开源 Server**，由你[自己部署](SELF_HOSTING.zh-CN.md)；以及 `secrex.scaletag.top` 上的**闭源 Server**，这是默认的。账户、API token、预设 key、账户的公钥、收件箱、`secrex init`、GitHub Actions OIDC、网站和邮件发送只有闭源 Server 才有，其余功能两种都能用。要用自己部署的 Server，每条命令都要加上 `--host` 和它的域名。
 
-想看简短的选项列表，可以运行 `secrex <命令> --help`。`secrex --help` 列出全部命令。
+想看简短的选项列表，可以运行 `secrex <命令> --help`。`secrex --help` 列出全部命令。想一步一步选择，可以运行 [`secrex -it`](#使用菜单)。
 
 ## 安装
 
@@ -41,6 +41,84 @@ Secrex is ready. Run: secrex --help
 - `Open a new terminal, then run: secrex --help`：先关闭终端，再重新打开。在 macOS、WSL 和很多 Linux 系统上第一次安装时，通常是这种情况。终端的设置已经由安装程序改好，不用你动手。
 
 另见[安装程序做了什么](#安装程序做了什么)和[更新和卸载](#更新和卸载)。
+
+## 使用菜单
+
+`secrex -it` 在终端里打开菜单。使用自己的 Server 时加上 `--host`：
+
+```sh
+secrex -it
+secrex -it --host secrex.example.com
+```
+
+```text
+Secrex 1.2.3 - secrex.scaletag.top
+One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.
+
+  1) Send a secret
+  2) Open a secret by ID or link
+  3) Wait for a secret with a code
+  4) Browse inbox
+  5) Status
+  6) Set up this computer (init)
+  7) Keys
+  8) End a kept reading session
+  9) Revoke a secret you sent
+  q) Quit
+
+Choose [1]:
+```
+
+- 输入数字再按 Enter。直接按 Enter 会选方括号里的那一项。
+- `b` 返回上一屏，在主菜单里输入 `q` 退出。
+- 看到 `[y/N]` 时，输入 `y` 继续，其他回答都会返回上一屏。
+- Ctrl+C 停止，退出码是 `130`。
+- 每次运行只做一件事，结束时的[退出码](#退出码)就是这件事的退出码。
+- 输入 `y` 之前，不会发送、打开、创建或删除任何内容。状态、收件箱和公钥列表直接显示，不需要确认。
+
+| 菜单项 | 相当于 | 适用的 Server |
+| --- | --- | --- |
+| 1 Send a secret（发送密信） | `secrex send` | 两种都能用。按邮箱发给账户（`--to`）和发邮件只能用闭源 Server |
+| 2 Open a secret by ID or link（用 ID 或链接打开） | `secrex receive <ID>` | 两种都能用 |
+| 3 Wait for a secret with a code（用短码等待） | `secrex receive --wait` | 两种都能用 |
+| 4 Browse inbox（查看收件箱） | `secrex inbox`，选中一封后再运行 `secrex receive <ID>` | 仅闭源 |
+| 5 Status（状态） | `secrex status` | 两种都能用 |
+| 6 Set up this computer (init)（设置这台电脑） | `secrex init` | 仅闭源 |
+| 7 Keys：生成密钥对 | `secrex keygen` | 两种都能用 |
+| 7 Keys：列出、发布、删除公钥 | `secrex key` | 仅闭源 |
+| 8 End a kept reading session（结束保留的读取会话） | `secrex end` | 两种都能用 |
+| 9 Revoke a secret you sent（撤回密信） | `secrex revoke` | 两种都能用 |
+
+**把文件发给一个账户，并发邮件通知。** 选 `1`，再选 `3`，输入文件路径。选 `1`，输入对方账户的邮箱。选 `1` 用邮件发送 ID，这需要 [API token](#api-token)。然后选有效期，再按 Enter 跳过撤销记录。菜单会显示摘要：
+
+```text
+Ready to send:
+  Server:         secrex.scaletag.top
+  Content:        a file
+  To:             account sam@example.com
+  Email:          yes, to sam@example.com
+  Expires:        1d
+  Revoke record:  not saved
+Send now? [y/N]:
+```
+
+输入 `y` 后，会显示发送结果、收件人要运行的命令，以及同一条命令的模板：
+
+```text
+Template for the same send (replace the words in capitals):
+  secrex send --to EMAIL --email --expires 1d --attach FILE
+```
+
+**打开密信。** 选 `2`，粘贴 ID 或链接，输入时屏幕上不会显示。选择把文字显示在屏幕上还是存进新文件，再输入 `y`。如果密信有密码，会接着询问密码。
+
+菜单会显示什么：
+
+- 随机密码只保存在你指定的新文件里。
+- 指定了撤销记录的文件时，撤销码保存在这个文件里，否则显示 `not saved`。
+- 你输入的路径不会出现在提示和模板里。
+- 如果邮件没有发出或无法确认（退出码 `7`），密信已经创建，不会再次发送。
+
+菜单的输入和输出都必须是终端，否则以退出码 `2` 结束。如果终端不支持输入文字（`TERM=dumb`），文字从文件读取。
 
 ## 发送
 
@@ -996,6 +1074,6 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 | `5` | 内容无法解密，没有对得上密信的私钥，或私钥的口令错误 |
 | `6` | 文件无法读取或写入，或收到的内容没能全部保存 |
 | `7` | 使用 `--email-to` 或 `--email` 时：密信已创建，但邮件没有发出或无法确认，或本机的后续步骤失败 |
-| `130` | 用 Ctrl+C 停止了 `secrex receive --wait` |
+| `130` | 用 Ctrl+C 停止了 `secrex receive --wait` 或 `secrex -it` 的菜单 |
 
 脚本示例见 [CLI 参考（英文）](../cli/README.md)。

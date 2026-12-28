@@ -41,8 +41,8 @@ func (a *App) runInbox(ctx context.Context, args []string, env secretEnv) error 
 		}
 		return err
 	}
-	if _, set := os.LookupEnv(oidcRuleEnv); set || protocol.HasShortTokenPrefix(strings.TrimSpace(env.token)) {
-		return &Error{Code: ExitUsage, Message: inboxNeedsToken}
+	if err := checkInboxToken(env); err != nil {
+		return err
 	}
 	filter := strings.TrimSpace(*from)
 	if flagGiven(fs, "from") && filter == "" {
@@ -52,23 +52,12 @@ func (a *App) runInbox(ctx context.Context, args []string, env secretEnv) error 
 	if err != nil {
 		return &Error{Code: ExitUsage, Message: err.Error(), Err: err}
 	}
-	token, err := a.accountToken(origin, env, "inbox", "")
+	items, now, err := a.waitingItems(ctx, origin, env)
 	if err != nil {
 		return err
 	}
-	items, err := a.client().Inbox(ctx, origin, token.value)
-	if err != nil {
-		return accountKeyFailure(err, token, origin, retryHint(err), "")
-	}
-
-	now := time.Now()
-	waiting := 0
 	shown := make([]protocol.InboxItem, 0, len(items))
 	for _, item := range items {
-		if item.ExpiresAt <= now.UnixMilli() {
-			continue
-		}
-		waiting++
 		if filter == "" || matchesSender(item.From, filter) {
 			shown = append(shown, item)
 		}
@@ -76,8 +65,36 @@ func (a *App) runInbox(ctx context.Context, args []string, env secretEnv) error 
 	if *jsonOut {
 		return a.printInboxJSON(shown)
 	}
-	a.printInbox(origin, filter, shown, waiting, now)
+	a.printInbox(origin, filter, shown, len(items), now)
 	return nil
+}
+
+// checkInboxToken refuses the credentials of GitHub Actions, which cannot read the inbox.
+func checkInboxToken(env secretEnv) error {
+	if _, set := os.LookupEnv(oidcRuleEnv); set || protocol.HasShortTokenPrefix(strings.TrimSpace(env.token)) {
+		return &Error{Code: ExitUsage, Message: inboxNeedsToken}
+	}
+	return nil
+}
+
+// waitingItems returns the secrets in the inbox that have not expired at the returned time.
+func (a *App) waitingItems(ctx context.Context, origin string, env secretEnv) ([]protocol.InboxItem, time.Time, error) {
+	token, err := a.accountToken(origin, env, "inbox", "")
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	items, err := a.client().Inbox(ctx, origin, token.value)
+	if err != nil {
+		return nil, time.Time{}, accountKeyFailure(err, token, origin, retryHint(err), "")
+	}
+	now := time.Now()
+	waiting := make([]protocol.InboxItem, 0, len(items))
+	for _, item := range items {
+		if item.ExpiresAt > now.UnixMilli() {
+			waiting = append(waiting, item)
+		}
+	}
+	return waiting, now, nil
 }
 
 // matchesSender reports whether filter is in from, ignoring case, at the start or directly after "@", ".", or "/". A filter
@@ -141,21 +158,27 @@ func (a *App) printInbox(origin, filter string, items []protocol.InboxItem, wait
 	}
 	fmt.Fprintf(w, inboxRow, "ID", "FROM", "EXPIRES", "SIZE", "FILES")
 	for _, item := range items {
-		files := "no"
-		if item.HasAttachment {
-			files = "yes"
-		}
-		from := cleanText(item.From)
-		if from == "" {
-			from = "-"
-		}
-		fmt.Fprintf(w, inboxRow, item.ID, shorten(from, inboxFromChars), remainingTime(item.ExpiresAt, now), sizeText(item.SizeBytes), files)
+		fmt.Fprintf(w, inboxRow, item.ID, shorten(senderText(item), inboxFromChars), remainingTime(item.ExpiresAt, now), sizeText(item.SizeBytes), filesText(item))
 	}
 	id, one := "<ID>", "one"
 	if len(items) == 1 {
 		id, one = items[0].ID, "it"
 	}
 	fmt.Fprintf(w, "\nTo open %s, run:\n\n  secrex receive %s%s\n", one, id, host)
+}
+
+func senderText(item protocol.InboxItem) string {
+	if from := cleanText(item.From); from != "" {
+		return from
+	}
+	return "-"
+}
+
+func filesText(item protocol.InboxItem) string {
+	if item.HasAttachment {
+		return "yes"
+	}
+	return "no"
 }
 
 // shorten cuts text that has more than limit characters.
@@ -209,31 +232,37 @@ func (a *App) printInboxHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex inbox [--from <text>] [--json] [--host <host>]
 
-Lists the unread secrets that senders with an account or a GitHub Actions rule sent to your account with
-'secrex send --to <email>'. Nothing is opened or deleted. This works only with the closed-source server
-secrex.scaletag.top, not with the open-source server.
+Lists unread secrets sent to your account with 'secrex send --to' and an API
+token or OIDC rule. Nothing is opened or deleted. Needs an API token from
+'secrex init', 'secrex token set', or SECREX_TOKEN (secrex.scaletag.top
+only).
 
-Secrets that were sent without an account, with --to-key, or with --to-code are not listed. 'secrex receive <ID>'
-opens every secret, listed or not.
-
-It needs an API token: one saved with 'secrex init' or 'secrex token set', or the environment variable
-SECREX_TOKEN. The short-lived tokens of GitHub Actions OIDC do not work.
+Examples:
+  secrex inbox
+  secrex inbox --from example.com
+  secrex inbox --json
 
 Columns:
   ID       For 'secrex receive <ID>'
-  FROM     The account or repository of the sender, cut off if it is long
-  EXPIRES  Remaining time in minutes, hours, or days. "!" marks less than 2 hours
+  FROM     Account or repository of the sender, cut off if it is long
+  EXPIRES  Remaining time. "!" marks less than 2 hours
   SIZE     Size of the encrypted content
   FILES    Whether a file or folder is attached
 
 Flags:
-  --from <text>  Show only senders that have this text at the start, or directly after "@", ".", or "/". Upper
-                 and lower case do not matter. example.com matches sam@example.com and sam@eu.example.com,
-                 but not sam@notexample.com. @example.com matches only sam@example.com. owner/ matches every
-                 repository of this owner
-  --json         Write {"items": [{"id", "from", "sentAt", "expiresAt", "sizeBytes", "hasAttachment"}]} to
-                 stdout, with times in milliseconds since 1970
-  --host <host>  Secrex HTTPS host (default: secrex.scaletag.top)
+  --from <text>  Only senders that start with this text, or have it after
+                 "@", ".", or "/". Upper and lower case do not matter
+  --json         Write {"items": [...]} to stdout. Each item has id, from,
+                 sentAt, expiresAt, sizeBytes, and hasAttachment, with
+                 times in milliseconds since 1970
+  --host <host>  HTTPS host (default: secrex.scaletag.top)
   -h, --help     Show this help
+
+Exit codes:
+  0  Listed, also if nothing is waiting
+  2  Wrong flags, or no API token that can be used
+  3  Network error
+  4  The server refused the request
+  6  Local file error
 `)
 }

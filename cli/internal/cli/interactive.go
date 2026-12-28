@@ -1,0 +1,816 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
+	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
+	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
+	"github.com/ChrisXHLeung/secrex/cli/internal/ttyinput"
+)
+
+// interactiveCommand opens the menu. No other spelling does.
+const interactiveCommand = "-it"
+
+// How a screen of the menu ends without a result.
+var (
+	errBack    = errors.New("back to the screen before")
+	errSkip    = errors.New("this screen does not apply")
+	errStopped = errors.New("stopped with Ctrl+C")
+)
+
+// menu asks a user at a terminal for everything that a command needs, and then runs that command once within this
+// process. Until the user confirms, it writes no file and sends nothing, except for the lists that it shows.
+type menu struct {
+	a      *App
+	ctx    context.Context
+	in     *os.File
+	w      io.Writer
+	env    secretEnv
+	origin string
+	closed bool // whether origin is the closed-source server, the only one with accounts
+	// noEditor means that text cannot be typed in this terminal.
+	noEditor bool
+	// code is the exit code of the command.
+	code int
+}
+
+// runInteractive checks everything before it reads the environment, a file, or the terminal.
+func (a *App) runInteractive(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet(interactiveCommand, flag.ContinueOnError)
+	hostFlag := fs.String("host", protocol.DefaultHost, "")
+	if err := parseFlags(fs, args, interactiveCommand); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			a.printInteractiveHelp(a.stdout())
+			return ExitOK
+		}
+		return a.handleResult(err)
+	}
+	origin, err := protocol.ValidateHost(*hostFlag)
+	if err != nil {
+		return a.handleResult(&Error{Code: ExitUsage, Message: err.Error(), Err: err})
+	}
+	in := a.interactiveInput()
+	if in == nil || !a.interactiveOutput() {
+		fmt.Fprintf(a.stderr(), "error: secrex -it needs a terminal; see 'secrex --help'\n")
+		return ExitUsage
+	}
+
+	a.menu = true
+	m := &menu{
+		a: a, ctx: ctx, in: in, w: a.stderr(), env: takeSecretEnv(), origin: origin,
+		closed: origin == protocol.DefaultOrigin, noEditor: os.Getenv("TERM") == "dumb",
+	}
+	switch err := m.main(); {
+	case err == nil:
+		return m.code
+	case errors.Is(err, errStopped):
+		fmt.Fprintln(m.w, "Stopped. Nothing was done.")
+		return ExitInterrupted
+	default:
+		return a.handleResult(err)
+	}
+}
+
+func (m *menu) main() error {
+	for {
+		fmt.Fprintf(m.w, "\nSecrex %s - %s\n", version, hostOf(m.origin))
+		fmt.Fprint(m.w, "One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.\n\n"+
+			"  1) Send a secret\n"+
+			"  2) Open a secret by ID or link\n"+
+			"  3) Wait for a secret with a code\n"+
+			"  4) Browse inbox"+m.onlyClosed()+
+			"  5) Status\n"+
+			"  6) Set up this computer (init)"+m.onlyClosed()+
+			"  7) Keys\n"+
+			"  8) End a kept reading session\n"+
+			"  9) Revoke a secret you sent\n"+
+			"  q) Quit\n\n")
+		choice, err := m.choose("1", "123456789q", m.off("46"))
+		if errors.Is(err, errBack) {
+			continue // there is no screen before this one
+		}
+		if err != nil {
+			return err
+		}
+		if choice == "q" {
+			return nil
+		}
+		err = map[string]func() error{
+			"1": m.send, "2": m.receive, "3": m.wait, "4": m.inbox, "5": m.status, "6": m.init, "7": m.keys, "8": m.end, "9": m.revoke,
+		}[choice]()
+		if !errors.Is(err, errBack) {
+			return err
+		}
+	}
+}
+
+// onlyClosed ends the line of a choice that needs the closed-source server.
+func (m *menu) onlyClosed() string {
+	if m.closed {
+		return "\n"
+	}
+	return "  (" + protocol.DefaultHost + " only)\n"
+}
+
+// off returns the choices that need the closed-source server if this is another one.
+func (m *menu) off(choices string) string {
+	if m.closed {
+		return ""
+	}
+	return choices
+}
+
+// run executes the command and keeps its exit code.
+func (m *menu) run(command func() error) {
+	fmt.Fprintln(m.w)
+	m.code = m.a.handleResult(command())
+}
+
+// hostArgs returns the --host argument for a command of this package.
+func (m *menu) hostArgs() []string {
+	if m.closed {
+		return nil
+	}
+	return []string{"--host=" + hostOf(m.origin)}
+}
+
+// template shows the same command as one line. It has placeholders for everything that the user typed.
+func (m *menu) template(title string, words ...string) {
+	if !m.closed {
+		words = append(words, "--host HOST")
+	}
+	fmt.Fprintf(m.w, "\n%s (replace the words in capitals):\n  secrex %s\n", title, strings.Join(words, " "))
+}
+
+// walk shows one screen after the other. A screen that ends with errBack leads to the one before it that applies, and
+// the first one to the menu that called walk.
+func walk(screens ...func() error) error {
+	step := 1
+	for i := 0; i < len(screens); i += step {
+		switch err := screens[i](); {
+		case err == nil:
+			step = 1
+		case errors.Is(err, errBack):
+			step = -1
+		case !errors.Is(err, errSkip):
+			return err
+		}
+		if i+step < 0 {
+			return errBack
+		}
+	}
+	return nil
+}
+
+// ask reads one visible line. It fails with errBack for a single b.
+func (m *menu) ask(prompt string) (string, error) {
+	raw, err := ttyinput.ReadLine(m.in, m.w, prompt)
+	return m.answer(raw, err)
+}
+
+// answer returns a typed line without the spaces around it.
+func (m *menu) answer(raw []byte, err error) (string, error) {
+	defer crypto.Wipe(raw)
+	switch {
+	case errors.Is(err, ttyinput.ErrCanceled):
+		return "", errStopped
+	case errors.Is(err, ttyinput.ErrInputEnded):
+		return "", inputEndedError(err)
+	case errors.Is(err, ttyinput.ErrLineTooLong):
+		return "", &Error{Code: ExitUsage, Message: err.Error() + "; nothing was done", Err: err}
+	case err != nil:
+		return "", &Error{Code: ExitFile, Message: "failed to read the input; nothing was done", Err: err}
+	}
+	answer := strings.TrimSpace(string(raw))
+	if strings.EqualFold(answer, "b") {
+		return "", errBack
+	}
+	return answer, nil
+}
+
+func inputEndedError(err error) error {
+	return &Error{Code: ExitUsage, Message: "input ended; nothing was done", Err: err}
+}
+
+// choose asks for one of the characters in choices until one is typed. Those in off are shown, but cannot be used. Only
+// Enter selects the default, which can be b.
+func (m *menu) choose(standard, choices, off string) (string, error) {
+	for {
+		answer, err := m.ask("Choose [" + standard + "]: ")
+		if err != nil {
+			return "", err
+		}
+		if answer == "" {
+			answer = standard
+		}
+		answer = strings.ToLower(answer)
+		switch {
+		case answer == "b":
+			return "", errBack
+		case len(answer) == 1 && strings.Contains(off, answer):
+			fmt.Fprintln(m.w, "This choice is not available here.")
+		case len(answer) == 1 && strings.Contains(choices, answer):
+			return answer, nil
+		default:
+			fmt.Fprintln(m.w, "Type one of the choices above.")
+		}
+	}
+}
+
+// confirm goes on only after y. Everything else leads to the screen before.
+func (m *menu) confirm(question string) error {
+	answer, err := m.ask(question + " [y/N]: ")
+	if err != nil {
+		return err
+	}
+	if answer = strings.ToLower(answer); answer != "y" && answer != "yes" {
+		return errBack
+	}
+	return nil
+}
+
+// path makes a typed path absolute, and keeps it so that no later message shows it. A shell would have replaced ~ and
+// removed quotes.
+func (m *menu) path(typed string) string {
+	path := typed
+	if n := len(path); n >= 2 && (path[0] == '"' || path[0] == '\'') && path[n-1] == path[0] {
+		path = path[1 : n-1]
+	}
+	if rest, ok := strings.CutPrefix(path, "~"); ok && (rest == "" || os.IsPathSeparator(rest[0])) {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = home + rest
+		}
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
+	m.a.typedPaths = append(m.a.typedPaths, path)
+	return path
+}
+
+// existing asks for the path of a file, or also of a folder, that exists. With optional, only Enter returns "".
+func (m *menu) existing(prompt string, folders, optional bool) (string, error) {
+	for {
+		answer, err := m.ask(prompt)
+		if err != nil {
+			return "", err
+		}
+		if answer == "" {
+			if optional {
+				return "", nil
+			}
+			fmt.Fprintln(m.w, "Type a path.")
+			continue
+		}
+		path := m.path(answer)
+		switch info, err := os.Stat(path); {
+		case err != nil:
+			fmt.Fprintln(m.w, "Nothing with this path can be read.")
+		case info.IsDir() && !folders:
+			fmt.Fprintln(m.w, "This is a folder, not a file.")
+		default:
+			return path, nil
+		}
+	}
+}
+
+// newFile asks for the path of a file that does not exist yet and is not other. With optional, only Enter returns "".
+func (m *menu) newFile(prompt, other string, optional bool) (string, error) {
+	for {
+		answer, err := m.ask(prompt)
+		if err != nil {
+			return "", err
+		}
+		if answer == "" {
+			if optional {
+				return "", nil
+			}
+			fmt.Fprintln(m.w, "Type a path.")
+			continue
+		}
+		path := m.path(answer)
+		_, err = filesafe.ValidatePrivateOutputPath(path)
+		switch {
+		case errors.Is(err, filesafe.ErrFileExists):
+			fmt.Fprintln(m.w, "A file with this path exists already. Type another path.")
+		case err != nil:
+			fmt.Fprintln(m.w, "No new file can be created with this path.")
+		case other != "" && strings.EqualFold(path, other):
+			fmt.Fprintln(m.w, "This path is already used for the other file.")
+		default:
+			return path, nil
+		}
+	}
+}
+
+// hidePaths replaces the paths that were typed in the menu. Without the menu, it changes nothing.
+func (a *App) hidePaths(text string) string {
+	if a == nil || len(a.typedPaths) == 0 {
+		return text
+	}
+	paths := make([]string, 0, 2*len(a.typedPaths))
+	for _, path := range a.typedPaths {
+		if filepath.Dir(path) == path {
+			continue // the top of a drive or file system is a part of every other path
+		}
+		quoted := strconv.Quote(path)
+		paths = append(paths, path, quoted[1:len(quoted)-1])
+	}
+	// A path can start with another one.
+	sort.Slice(paths, func(i, j int) bool { return len(paths[i]) > len(paths[j]) })
+	for _, path := range paths {
+		text = strings.ReplaceAll(text, path, "(the path you typed)")
+	}
+	return text
+}
+
+// readHidden is ttyinput.ReadHidden. In the menu, it asks for a file with the value if the terminal cannot hide it.
+func (a *App) readHidden(f *os.File, prompt, value string) ([]byte, error) {
+	raw, err := ttyinput.ReadHidden(f, a.stderr(), prompt)
+	if !a.menu || !errors.Is(err, ttyinput.ErrNoHiddenInput) {
+		return raw, err
+	}
+	typed, err := ttyinput.ReadLine(f, a.stderr(), "This terminal cannot hide what you type. Path of a file with "+value+": ")
+	if errors.Is(err, ttyinput.ErrInputEnded) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m := &menu{a: a}
+	raw, err = filesafe.ReadLimitedInput(m.path(strings.TrimSpace(string(typed))), nil, maxControlFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	return trimLineEnd(raw), nil
+}
+
+func (m *menu) status() error {
+	m.run(func() error { return m.a.runStatus(m.ctx, m.hostArgs(), m.env) })
+	return nil
+}
+
+func (m *menu) init() error {
+	var args []string
+	name := ""
+	return walk(func() error {
+		fmt.Fprintf(m.w, "\nSet up this computer (%s)\n"+
+			"  1) Token, key pair, and published public key\n"+
+			"  2) Token only (--send-only)\n"+
+			"  b) Back\n", hostOf(m.origin))
+		choice, err := m.choose("1", "12", "")
+		args = m.hostArgs()
+		if choice == "2" {
+			args = append(args, "--send-only")
+		}
+		return err
+	}, func() (err error) {
+		name, err = m.keyName("Name of this computer (Enter: chosen by the server): ")
+		return err
+	}, func() error {
+		if err := m.confirm("Set up this computer now? You type the setup code next."); err != nil {
+			return err
+		}
+		if name != "" {
+			args = append(args, "--name="+name)
+		}
+		m.run(func() error { return m.a.runInit(m.ctx, args, m.env) })
+		return nil
+	})
+}
+
+// keyName asks for a name that the server accepts, or returns "" for only Enter.
+func (m *menu) keyName(prompt string) (string, error) {
+	for {
+		answer, err := m.ask(prompt)
+		if err != nil || answer == "" {
+			return "", err
+		}
+		name, err := protocol.ParseAccountKeyName(answer)
+		if err == nil {
+			return name, nil
+		}
+		fmt.Fprintln(m.w, "A name has 1 to 64 characters, without control characters.")
+	}
+}
+
+func (m *menu) keys() error {
+	for {
+		fmt.Fprint(m.w, "\nKeys\n"+
+			"  1) Create a key pair (keygen)\n"+
+			"  2) List published keys"+m.onlyClosed()+
+			"  3) Publish this computer's public key"+m.onlyClosed()+
+			"  4) Delete a published key"+m.onlyClosed()+
+			"  b) Back\n")
+		choice, err := m.choose("1", "1234", m.off("234"))
+		if err != nil {
+			return err
+		}
+		err = map[string]func() error{"1": m.keygen, "2": m.listKeys, "3": m.publishKey, "4": m.deleteKey}[choice]()
+		if !errors.Is(err, errBack) {
+			return err
+		}
+	}
+}
+
+func (m *menu) keygen() error {
+	publish := false
+	name := ""
+	return walk(func() error {
+		if !m.closed {
+			return errSkip
+		}
+		token, err := m.a.resolveToken(m.origin, m.env.token, "")
+		if err != nil {
+			return err
+		}
+		if token.value == "" {
+			fmt.Fprintln(m.w, "\nThe public key will not be published, because this computer has no API token.")
+			return errSkip
+		}
+		answer, err := m.ask("\nAlso publish the public key for your account? [y/N]: ")
+		answer = strings.ToLower(answer)
+		publish = answer == "y" || answer == "yes"
+		return err
+	}, func() (err error) {
+		if !publish {
+			return errSkip
+		}
+		name, err = m.keyName("Name of the key (Enter: chosen by the server): ")
+		return err
+	}, func() error {
+		question := "\nCreate a key pair now?"
+		if publish {
+			question = "\nCreate a key pair and publish its public key now?"
+		}
+		if err := m.confirm(question); err != nil {
+			return err
+		}
+		var args []string
+		if publish {
+			args = append(m.hostArgs(), "--publish")
+			if name != "" {
+				args = append(args, "--name="+name)
+			}
+		}
+		m.run(func() error { return m.a.runKeygen(m.ctx, args, m.env) })
+		return nil
+	})
+}
+
+func (m *menu) listKeys() error {
+	m.run(func() error { return m.a.runKey(m.ctx, append([]string{"list"}, m.hostArgs()...), m.env) })
+	return nil
+}
+
+func (m *menu) publishKey() error {
+	name := ""
+	return walk(func() (err error) {
+		fmt.Fprintf(m.w, "\nPublish the public key of secrex/%s for your account\n", identityFileName)
+		name, err = m.keyName("Name of the key (Enter: chosen by the server): ")
+		return err
+	}, func() error {
+		if err := m.confirm("Publish it now?"); err != nil {
+			return err
+		}
+		args := append([]string{"publish"}, m.hostArgs()...)
+		if name != "" {
+			args = append(args, "--name="+name)
+		}
+		m.run(func() error { return m.a.runKey(m.ctx, args, m.env) })
+		return nil
+	})
+}
+
+// deleteKey lists the keys first. After that, going back ends the run, because the list was its action.
+func (m *menu) deleteKey() error {
+	var keys []protocol.AccountKey
+	var failure error
+	m.run(func() error {
+		token, err := m.a.accountToken(m.origin, m.env, "key delete", "; nothing was deleted")
+		if err == nil {
+			keys, err = m.a.client().ListAccountKeys(m.ctx, m.origin, token.value)
+			if err != nil {
+				err = accountKeyFailure(err, token, m.origin, "; nothing was deleted", "")
+			}
+		}
+		failure = err
+		return err
+	})
+	if failure != nil {
+		return nil
+	}
+	if len(keys) == 0 {
+		fmt.Fprintf(m.w, "No public key is published for your account on %s.\n", hostOf(m.origin))
+		return nil
+	}
+	const row = "%3s  %-20s  %-22s  %-16s  %s\n"
+	var chosen protocol.AccountKey
+	err := walk(func() error {
+		fmt.Fprintf(m.w, row, "#", "ID", "NAME", "FINGERPRINT", "CREATED")
+		for i, key := range keys {
+			created, _, _ := strings.Cut(formatExpiryISO(key.CreatedAt), "T")
+			fmt.Fprintf(m.w, row, strconv.Itoa(i+1), key.ID, shorten(cleanText(key.Name), 22), shorten(key.Fingerprint, 16), created)
+		}
+		fmt.Fprintln(m.w, "  b) Finish without deleting")
+		i, err := m.number("Delete which one? Type its number, or b: ", len(keys))
+		if err == nil {
+			chosen = keys[i]
+		}
+		return err
+	}, func() error {
+		return m.confirm("The private key on this computer stays. Delete " + chosen.ID + "?")
+	})
+	if errors.Is(err, errBack) {
+		fmt.Fprintln(m.w, "Nothing was deleted.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	m.run(func() error {
+		return m.a.runKey(m.ctx, append(append([]string{"delete"}, m.hostArgs()...), chosen.ID), m.env)
+	})
+	return nil
+}
+
+// number asks for the number of a row and returns its index.
+func (m *menu) number(prompt string, rows int) (int, error) {
+	for {
+		answer, err := m.ask(prompt)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := strconv.Atoi(answer); err == nil && n >= 1 && n <= rows {
+			return n - 1, nil
+		}
+		fmt.Fprintln(m.w, "Type a number from the list, or b.")
+	}
+}
+
+func (m *menu) end() error {
+	path := ""
+	return walk(func() (err error) {
+		fmt.Fprintln(m.w, "\nEnd a kept reading session")
+		path, err = m.existing("Path of the session file from 'secrex receive --session-out': ", false, false)
+		return err
+	}, func() error {
+		if err := m.confirm("End and destroy this session on the server?"); err != nil {
+			return err
+		}
+		m.run(func() error { return m.a.runEnd(m.ctx, append(m.hostArgs(), "--session-file="+path)) })
+		if m.code == ExitOK {
+			m.template("Template", "end --session-file FILE")
+		}
+		return nil
+	})
+}
+
+func (m *menu) revoke() error {
+	path := ""
+	return walk(func() (err error) {
+		fmt.Fprintln(m.w, "\nRevoke a secret you sent")
+		path, err = m.existing("Path of the revoke file from 'secrex send --revoke-out': ", false, false)
+		return err
+	}, func() error {
+		if err := m.confirm("Revoke it? Nobody can open it afterwards."); err != nil {
+			return err
+		}
+		m.run(func() error { return m.a.runRevoke(m.ctx, append(m.hostArgs(), "--revoke-file="+path)) })
+		if m.code == ExitOK {
+			m.template("Template", "revoke --revoke-file REVOKE_FILE")
+		}
+		return nil
+	})
+}
+
+// secretTarget is what the user pasted to open: an ID, or a link that may contain the password.
+type secretTarget struct {
+	id       string
+	password []byte
+}
+
+func (m *menu) receive() error {
+	if err := m.env.checkRemoved(); err != nil {
+		return err
+	}
+	var target secretTarget
+	defer func() { crypto.Wipe(target.password) }()
+	out := ""
+	return walk(func() (err error) {
+		fmt.Fprintln(m.w, "\nOpen a secret")
+		crypto.Wipe(target.password)
+		target, err = m.askTarget()
+		return err
+	}, func() (err error) {
+		fmt.Fprintf(m.w, "\nSecret: %s\n", target.id)
+		out, err = m.destination()
+		return err
+	}, func() error {
+		return m.open(target, out)
+	})
+}
+
+// askTarget reads the ID or link without showing it, because a link can contain the password.
+func (m *menu) askTarget() (secretTarget, error) {
+	for {
+		raw, err := m.a.readHidden(m.in, "Paste the ID or share link (input is hidden): ", "the ID or share link")
+		if err == nil && raw == nil {
+			return secretTarget{}, inputEndedError(nil)
+		}
+		answer, err := m.answer(raw, err)
+		if err != nil {
+			return secretTarget{}, err
+		}
+		if crypto.IsValidID(answer) {
+			return secretTarget{id: answer}, nil
+		}
+		link, err := protocol.ParseShareLink(answer)
+		switch {
+		case err != nil:
+			fmt.Fprintln(m.w, "This is not a complete secret ID or share link.")
+		case link.Origin != m.origin:
+			fmt.Fprintln(m.w, "This link belongs to another server. For that one, start the menu with: secrex -it --host HOST")
+		default:
+			return secretTarget{id: link.ID, password: []byte(link.FragmentPassword)}, nil
+		}
+	}
+}
+
+// destination returns the path of a new file for the text, or "" for the screen.
+func (m *menu) destination() (string, error) {
+	for {
+		fmt.Fprint(m.w, "\nWhere should the text go?\n"+
+			"  1) The screen\n"+
+			"  2) A new file (0600)\n"+
+			"  b) Back\n")
+		choice, err := m.choose("1", "12", "")
+		if err != nil || choice == "1" {
+			return "", err
+		}
+		path, err := m.newFile("Path of the new file: ", "", false)
+		if !errors.Is(err, errBack) {
+			return path, err
+		}
+	}
+}
+
+// open confirms and opens one secret.
+func (m *menu) open(target secretTarget, out string) error {
+	if err := m.confirm("\nOpen " + target.id + " now? It can be opened only once."); err != nil {
+		return err
+	}
+	args, words := m.hostArgs(), []string{"receive SECREX_ID"}
+	if out != "" {
+		args, words = append(args, "--out="+out), append(words, "--out FILE")
+	}
+	env := m.env
+	if len(target.password) > 0 {
+		env.key, env.identity = envValue{}, envValue{} // the link has everything
+	}
+	m.run(func() error { return m.a.receive(m.ctx, append(args, "--", target.id), env, target.password) })
+	if m.code == ExitOK {
+		m.template("Template", words...)
+	}
+	return nil
+}
+
+func (m *menu) wait() error {
+	expires, out := "", ""
+	return walk(func() error {
+		fmt.Fprint(m.w, "\nWait for a secret\n"+
+			"How long should the code work?\n"+
+			"  1) 15m\n"+
+			"  2) 1h\n"+
+			"  b) Back\n")
+		choice, err := m.choose("1", "12", "")
+		expires = map[string]string{"1": "15m", "2": "1h"}[choice]
+		return err
+	}, func() (err error) {
+		out, err = m.destination()
+		return err
+	}, func() error {
+		if err := m.confirm("\nShow the code and wait?"); err != nil {
+			return err
+		}
+		args, words := append(m.hostArgs(), waitFlag, "--expires="+expires), []string{"receive --wait --expires " + expires}
+		if out != "" {
+			args, words = append(args, "--out="+out), append(words, "--out FILE")
+		}
+		// The command creates its own key for the new secret.
+		env := m.env
+		env.key, env.identity = envValue{}, envValue{}
+		m.run(func() error { return m.a.receive(m.ctx, args, env, nil) })
+		if m.code == ExitOK {
+			m.template("Template", words...)
+		}
+		return nil
+	})
+}
+
+// inbox lists what is waiting. After that, going back from the list ends the run, because the list was its action.
+func (m *menu) inbox() error {
+	var items []protocol.InboxItem
+	var failure error
+	var now time.Time
+	m.run(func() error {
+		if failure = checkInboxToken(m.env); failure == nil {
+			items, now, failure = m.a.waitingItems(m.ctx, m.origin, m.env)
+		}
+		return failure
+	})
+	if failure != nil {
+		return nil
+	}
+	if len(items) == 0 {
+		m.a.printInbox(m.origin, "", nil, 0, now)
+		return nil
+	}
+	const row = "%3s  %-22s  %-23s  %-7s  %-9s  %s\n"
+	var chosen protocol.InboxItem
+	out := ""
+	err := walk(func() error {
+		fmt.Fprintln(m.w, "Inbox - unread secrets for your account (nothing is opened)")
+		fmt.Fprintf(m.w, row, "#", "ID", "FROM", "EXPIRES", "SIZE", "FILES")
+		for i, item := range items {
+			fmt.Fprintf(m.w, row, strconv.Itoa(i+1), item.ID, shorten(senderText(item), 23), remainingTime(item.ExpiresAt, now), sizeText(item.SizeBytes), filesText(item))
+		}
+		fmt.Fprintln(m.w, "  b) Finish without opening")
+		i, err := m.number("Open one? Type its number, or b: ", len(items))
+		if err == nil {
+			chosen = items[i]
+		}
+		return err
+	}, func() error {
+		fmt.Fprintf(m.w, "\nSelected: %s from %s\n"+
+			"  1) Open this one\n"+
+			"  b) Back to the list\n", chosen.ID, shorten(senderText(chosen), maxSenderChars))
+		_, err := m.choose("b", "1", "")
+		return err
+	}, func() (err error) {
+		out, err = m.destination()
+		return err
+	}, func() error {
+		return m.open(secretTarget{id: chosen.ID}, out)
+	})
+	if errors.Is(err, errBack) {
+		fmt.Fprintln(m.w, "Nothing was opened.")
+		return nil
+	}
+	return err
+}
+
+func (a *App) printInteractiveHelp(w io.Writer) {
+	fmt.Fprint(w, `Usage:
+  secrex -it [--host <host>]
+
+Opens a menu for people at a terminal: send, open, or wait for a secret, browse
+the inbox, check the status, set up this computer, manage keys, and end or
+revoke. Every run does one action and ends with the exit code of that action.
+
+Examples:
+  # Menu for secrex.scaletag.top
+  secrex -it
+  # Menu for a self-hosted open-source server (replace HOST)
+  secrex -it --host HOST
+
+In the menu:
+  Number, then Enter   Choose. Enter alone takes the choice in [brackets]
+  b                    Go back one screen
+  q                    Quit (in the main menu)
+  y                    Go on at [y/N]. Any other answer goes back one screen
+  Ctrl+C               Stop
+
+  Nothing is sent, opened, created, or deleted before you type y. After an
+  action, a template shows the same command as one line, with words in capitals
+  instead of what you typed.
+
+  Only secrex.scaletag.top has accounts. With another host, these choices are
+  not available: sending to an account, the inbox, init, and published keys.
+
+Flags:
+  --host <host>  HTTPS host (default: secrex.scaletag.top)
+  -h, --help     Show this help
+
+Exit codes:
+  0    Quit, or the action succeeded
+  2    Wrong arguments or input, no terminal, or the input ended
+  3    Network error
+  4    The server refused the request
+  5    Decryption or key error
+  6    Local file error
+  7    Secret created, but its email was not sent or not confirmed
+  130  Stopped with Ctrl+C in the menu or while waiting for a secret
+`)
+}

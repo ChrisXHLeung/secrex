@@ -4,11 +4,11 @@
 
 This page has the details that the [README](../README.md) leaves out. Run the commands in the terminal where you installed Secrex: Git Bash or WSL on Windows, or your terminal on macOS and Linux.
 
-[Install](#install) · [Send](#send) · [Send files](#send-files) · [Send with a code](#send-with-a-code) · [Public keys](#public-keys) · [Send by email](#send-by-email) · [Open a secret](#open-a-secret) · [Cancel a secret](#cancel-a-secret) · [Set up a computer](#set-up-a-computer) · [Change computers](#change-computers-or-replace-a-key-pair) · [Check this computer](#check-this-computer) · [Inbox](#inbox) · [API token](#api-token) · [Exit codes](#exit-codes)
+[Install](#install) · [Use the menu](#use-the-menu) · [Send](#send) · [Send files](#send-files) · [Send with a code](#send-with-a-code) · [Public keys](#public-keys) · [Send by email](#send-by-email) · [Open a secret](#open-a-secret) · [Cancel a secret](#cancel-a-secret) · [Set up a computer](#set-up-a-computer) · [Change computers](#change-computers-or-replace-a-key-pair) · [Check this computer](#check-this-computer) · [Inbox](#inbox) · [API token](#api-token) · [Exit codes](#exit-codes)
 
 The same CLI works with two servers: the **open-source server** in this repository, which you [run yourself](SELF_HOSTING.md), and the **closed-source server** at `secrex.scaletag.top`, which is the default. Accounts, API tokens, preset keys, published public keys, the inbox, `secrex init`, GitHub Actions OIDC, the website, and email sending exist only on the closed-source server. Everything else works with both. To use your own server, add `--host` with its name to every command.
 
-For a short list of every option, run `secrex <command> --help`. `secrex --help` lists the commands.
+For a short list of every option, run `secrex <command> --help`. `secrex --help` lists the commands. To choose everything step by step instead, run [`secrex -it`](#use-the-menu).
 
 ## Install
 
@@ -41,6 +41,84 @@ The last line tells you what to do next:
 - `Open a new terminal, then run: secrex --help`: close the terminal and open it again first. This is usual for a first installation on macOS, WSL, and many Linux systems. The installer has already changed the terminal's settings for you.
 
 See also [What the installer does](#what-the-installer-does) and [Update and uninstall](#update-and-uninstall).
+
+## Use the menu
+
+`secrex -it` opens a menu in the terminal. With your own server, add `--host`:
+
+```sh
+secrex -it
+secrex -it --host secrex.example.com
+```
+
+```text
+Secrex 1.2.3 - secrex.scaletag.top
+One action per run. Type a number and press Enter. b goes back, Ctrl+C stops.
+
+  1) Send a secret
+  2) Open a secret by ID or link
+  3) Wait for a secret with a code
+  4) Browse inbox
+  5) Status
+  6) Set up this computer (init)
+  7) Keys
+  8) End a kept reading session
+  9) Revoke a secret you sent
+  q) Quit
+
+Choose [1]:
+```
+
+- Type a number and press Enter. Enter alone takes the choice in brackets.
+- `b` goes back one screen, and `q` in the main menu quits.
+- At `[y/N]`, `y` goes on. Every other answer goes back one screen.
+- Ctrl+C stops with exit code `130`.
+- Every run does one action and ends with the [exit code](#exit-codes) of that action.
+- Nothing is sent, opened, created, or deleted before you type `y`. The status, the inbox, and the list of keys are shown without a question.
+
+| Item | Same as | Server |
+| --- | --- | --- |
+| 1 Send a secret | `secrex send` | Both. An account by email address (`--to`) and emails: closed-source only |
+| 2 Open a secret by ID or link | `secrex receive <ID>` | Both |
+| 3 Wait for a secret with a code | `secrex receive --wait` | Both |
+| 4 Browse inbox | `secrex inbox`, then `secrex receive <ID>` for the one you choose | Closed-source only |
+| 5 Status | `secrex status` | Both |
+| 6 Set up this computer (init) | `secrex init` | Closed-source only |
+| 7 Keys: create a key pair | `secrex keygen` | Both |
+| 7 Keys: list, publish, delete | `secrex key` | Closed-source only |
+| 8 End a kept reading session | `secrex end` | Both |
+| 9 Revoke a secret you sent | `secrex revoke` | Both |
+
+**Send a file to an account, with an email.** Choose `1`, then `3`, and type the path of the file. Choose `1` and type the email address of the account. Choose `1` to email the ID, which needs an [API token](#api-token). Choose how long the secret can be opened, and press Enter to go on without a revoke record. The menu shows a summary:
+
+```text
+Ready to send:
+  Server:         secrex.scaletag.top
+  Content:        a file
+  To:             account sam@example.com
+  Email:          yes, to sam@example.com
+  Expires:        1d
+  Revoke record:  not saved
+Send now? [y/N]:
+```
+
+After `y`, it shows the result, the command for the recipient, and a template of the same command:
+
+```text
+Template for the same send (replace the words in capitals):
+  secrex send --to EMAIL --email --expires 1d --attach FILE
+```
+
+**Open a secret.** Choose `2` and paste the ID or the link, which is not shown while you type. Choose the screen or a new file for the text, and type `y`. If the secret has a password, you are asked for it.
+
+What the menu shows:
+
+- A random password is saved only in the new file that you name.
+- The revoke code is saved if you name a file for the revoke record. Otherwise the menu says `not saved`.
+- Paths that you type are not repeated in messages and templates.
+- If the email was not sent or not confirmed (exit code `7`), the secret exists, and nothing is sent again.
+
+The menu needs a terminal for input and output. Otherwise it exits with `2`. In a terminal where text cannot be typed (`TERM=dumb`), the text comes from a file.
 
 ## Send
 
@@ -996,6 +1074,6 @@ When a command ends, it gives scripts a number that says what happened.
 | `5` | The content could not be decrypted, no private key matches the secret, or the passphrase of the private key is wrong |
 | `6` | A file could not be read or written, or part of the received content could not be saved |
 | `7` | With `--email-to` or `--email`: the secret was created, but the email was not sent or could not be confirmed, or a later step on this computer failed |
-| `130` | `secrex receive --wait` was stopped with Ctrl+C |
+| `130` | `secrex receive --wait` or the menu of `secrex -it` was stopped with Ctrl+C |
 
 Scripting examples are in the [CLI reference](../cli/README.md).

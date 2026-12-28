@@ -3,10 +3,14 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/archive"
 	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 )
+
+// quotedName matches a path or name in an error of package archive, which quotes them with %q.
+var quotedName = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // packAttachment packs the file or folder given with --attach and tells the sender what was left out.
 func (a *App) packAttachment(path string) ([]byte, error) {
@@ -16,7 +20,12 @@ func (a *App) packAttachment(path string) ([]byte, error) {
 		if errors.Is(err, archive.ErrLimit) || errors.Is(err, archive.ErrName) || errors.Is(err, archive.ErrKind) {
 			code = ExitUsage
 		}
-		return nil, &Error{Code: code, Message: "failed to attach: " + err.Error() + nothingCreated, Err: err}
+		reason := err.Error()
+		if a.menu {
+			// The menu shows no path that was typed, and no name in the attached folder.
+			reason = quotedName.ReplaceAllLiteralString(reason, "(name not shown)")
+		}
+		return nil, &Error{Code: code, Message: "failed to attach: " + reason + nothingCreated, Err: err}
 	}
 	if packed.Skipped > 0 {
 		fmt.Fprintf(a.stderr(), "Note: symbolic links or special files in the attached folder that are not sent: %d\n", packed.Skipped)

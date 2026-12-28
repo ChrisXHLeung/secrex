@@ -87,7 +87,7 @@ func (a *App) passphraseFor(name string) recipient.AskPassphrase {
 			return nil, &Error{Code: ExitUsage, Message: name + " opens this secret, but it has a passphrase, which cannot be asked for because stdin is not a terminal" + notOpened}
 		}
 		for left := keyTries - 1; ; left-- {
-			passphrase, err := ttyinput.ReadHidden(f, a.stderr(), "Passphrase for "+name+" (input is hidden): ")
+			passphrase, err := a.readHidden(f, "Passphrase for "+name+" (input is hidden): ", "the passphrase")
 			if err != nil {
 				return nil, hiddenInputError(err,
 					"cannot hide typed input in this terminal, so the passphrase for "+name+" cannot be asked for"+notOpened,

@@ -123,7 +123,7 @@ func (a *App) readSetupCode(env envValue) ([]byte, error) {
 
 func (a *App) readSetupCodeInput() ([]byte, error) {
 	if f, ok := a.stdin().(*os.File); ok && ttyinput.IsTerminal(f) {
-		raw, err := ttyinput.ReadHidden(f, a.stderr(), "Setup code (input hidden): ")
+		raw, err := a.readHidden(f, "Setup code (input hidden): ", "the setup code")
 		if err != nil {
 			return nil, hiddenInputError(err,
 				"cannot hide typed input in this terminal; pass the setup code through stdin or "+setupCodeEnv+" instead"+nothingSaved,
@@ -323,31 +323,38 @@ func (a *App) printInitHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex init [--name <name>] [--send-only] [--host <host>]
 
-Sets up this computer for your account with a one-time setup code from the website: saves an API token, creates
-a key pair, and publishes the public key. This works only with the closed-source server secrex.scaletag.top,
-not with the open-source server.
+Sets up this computer for your account on secrex.scaletag.top with a
+one-time setup code from the website: saves an API token, creates a key
+pair, and publishes the public key.
 
-The setup code starts with sxu_ and works once. It is never an argument. It is read from the environment
-variable SECREX_SETUP_TOKEN if that is set. Otherwise it is typed at a hidden prompt, or read as one line from
-stdin if stdin is not a terminal. It is sent only to the server that the command shows first.
+Examples:
+  secrex init
+  secrex init --name laptop --send-only
+
+The setup code starts with sxu_ and works once. It is read from
+SECREX_SETUP_TOKEN, a hidden prompt, or one line of stdin.
 
 What is saved:
-  API token    Saved for the host like with 'secrex token set', replacing a token saved before. The old token
-               stays valid on the server until it is revoked there.
-  Private key  Saved in secrex/identity.txt in your configuration directory (see 'secrex keygen --help'). If the
-               file exists, its key is used and the file is not changed.
-
-The public key is published for your account, so that 'secrex send --to <email>' finds it. An account can have
-up to 5. If it already has 5, the token and the private key are still saved, and the exit code is 4. Delete a
-public key on the website, then run 'secrex key publish'.
-
-If the server refuses the setup code, nothing is saved. If the answer of the server does not arrive, it is not
-known whether the code was used. The request is not repeated.
+  API token    For the host, in place of a token saved before. The old one
+               stays valid on the server until it is revoked there
+  Private key  In secrex/identity.txt in your configuration folder (see
+               'secrex keygen --help'). If the file exists, its key is used
 
 Flags:
-  --name <name>  Name of this computer, 1 to 64 characters (default: chosen by the server)
-  --send-only    Save only the API token. No private key is created or read, and no public key is published
-  --host <host>  Secrex HTTPS host (default: secrex.scaletag.top)
+  --name <name>  Name of this computer, 1 to 64 characters (default: chosen
+                 by the server)
+  --send-only    Save only the API token; no key pair, nothing published
+  --host <host>  HTTPS host (default: secrex.scaletag.top)
   -h, --help     Show this help
+
+Exit codes:
+  0  Set up
+  2  Wrong flags or input
+  3  Network error; the code may be used. The request is not repeated
+  4  The server refused the code, or 5 public keys are already published:
+     the token and private key are saved; delete a key on the website,
+     then run 'secrex key publish'
+  5  Key error
+  6  Local file error
 `)
 }

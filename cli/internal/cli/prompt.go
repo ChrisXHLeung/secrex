@@ -23,7 +23,7 @@ func (a *App) readTypedKey(consequence string) ([]byte, error) {
 	if !ok || !ttyinput.IsTerminal(f) {
 		return nil, &Error{Code: ExitUsage, Message: fmt.Sprintf("cannot ask for the key because stdin is not a terminal; use %s <path|-> or %s", keyFlag, keyEnv)}
 	}
-	raw, err := ttyinput.ReadHidden(f, a.stderr(), "Extraction key or password (input is hidden): ")
+	raw, err := a.readHidden(f, "Extraction key or password (input is hidden): ", "the key or password")
 	if err != nil {
 		return nil, hiddenInputError(err,
 			fmt.Sprintf("cannot hide typed input in this terminal; use %s <path> or %s instead", keyFlag, keyEnv),
@@ -85,8 +85,8 @@ func (a *App) interactiveOutput() bool {
 }
 
 // readTypedText asks for the text of a new secret.
-func (a *App) readTypedText(in *os.File) ([]byte, error) {
-	text, err := ttyinput.ReadText(in, a.stderr(), textPrompt, crypto.MaxTextBytes)
+func (a *App) readTypedText(in *os.File, prompt string) ([]byte, error) {
+	text, err := ttyinput.ReadText(in, a.stderr(), prompt, crypto.MaxTextBytes)
 	switch {
 	case err == nil:
 	case errors.Is(err, ttyinput.ErrNoTextInput):

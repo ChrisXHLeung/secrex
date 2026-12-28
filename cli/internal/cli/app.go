@@ -33,6 +33,11 @@ type App struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+
+	// menu says that the command was started from the menu of 'secrex -it'.
+	menu bool
+	// typedPaths are the paths that the user typed in the menu. They are never shown.
+	typedPaths []string
 }
 
 // NewApp creates a CLI App backed by the given Transport (or CurlTransport if nil).
@@ -90,6 +95,9 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		a.printRootHelp(a.stderr())
 		return ExitUsage
 	}
+	if args[0] == interactiveCommand {
+		return a.runInteractive(ctx, args[1:])
+	}
 
 	env := takeSecretEnv()
 
@@ -135,7 +143,7 @@ func (a *App) handleResult(err error) int {
 		return ExitOK
 	}
 	code := ClassifyError(err)
-	fmt.Fprintf(a.stderr(), "error: %s\n%s", err.Error(), skewHint(err))
+	fmt.Fprintf(a.stderr(), "error: %s\n%s", a.hidePaths(err.Error()), skewHint(err))
 	return code
 }
 
@@ -182,8 +190,11 @@ func (a *App) runHelp(args []string) int {
 	case "version":
 		a.printVersionHelp(a.stdout())
 		return ExitOK
+	case interactiveCommand:
+		a.printInteractiveHelp(a.stdout())
+		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, keygen, end, revoke, or version)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, keygen, end, revoke, version, or -it)\n")
 		return ExitUsage
 	}
 }
@@ -214,6 +225,8 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 			return &Error{Code: ExitUsage, Message: "keygen does not accept positional arguments; the text for --message is typed when asked, or read from stdin"}
 		case "inbox":
 			return &Error{Code: ExitUsage, Message: "inbox does not accept positional arguments; use --from <text> to filter by sender"}
+		case interactiveCommand:
+			return &Error{Code: ExitUsage, Message: "secrex -it accepts only --host (run 'secrex -it --help' for usage)"}
 		case "status", "version":
 			return &Error{Code: ExitUsage, Message: subcmd + " does not accept positional arguments"}
 		}
@@ -268,6 +281,11 @@ func formatExpiryISO(unixMs int64) string {
 }
 
 func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
+	return a.send(ctx, args, env, nil)
+}
+
+// send runs 'secrex send'. The menu passes a text that was already typed, which is then the text of the secret.
+func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText []byte) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
 	var messages stringListFlag
@@ -354,7 +372,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	}
 	// Without any content, a user at a terminal can type the text.
 	var typedInput *os.File
-	if len(messages) == 0 && *messageFile == "" && len(attachPaths) == 0 {
+	if len(messages) == 0 && *messageFile == "" && len(attachPaths) == 0 && typedText == nil {
 		if *keyFile == "-" {
 			return &Error{Code: ExitUsage, Message: keyFlag + " - uses stdin, so the text cannot come from there; use --message-file <path>, --message, or --attach as well" + nothingCreated}
 		}
@@ -450,7 +468,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		}
 	}
 
-	var textBytes []byte
+	textBytes := typedText
 	if len(messages) > 0 {
 		textBytes = []byte(messages[0])
 		defer crypto.Wipe(textBytes)
@@ -477,15 +495,18 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		defer crypto.Wipe(titleBytes)
 	}
 
-	if typedInput != nil {
-		// Find every problem that can be known now before the user types the text.
+	if typedInput != nil || a.menu {
+		// Find every problem that can be known now before the user types the text. The menu cannot show a password that
+		// was not saved.
 		if _, err := crypto.NormalizeTitle(string(titleBytes)); err != nil {
 			return err
 		}
 		if err := filesafe.ProbeOutputFiles(*urlOut, *passwordOut, *revokeOut); err != nil {
 			return &Error{Code: ExitFile, Message: "cannot write output file " + err.Error(), Err: err}
 		}
-		textBytes, err = a.readTypedText(typedInput)
+	}
+	if typedInput != nil {
+		textBytes, err = a.readTypedText(typedInput, textPrompt)
 		if err != nil {
 			return err
 		}
@@ -568,6 +589,12 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	}
 
 	saved, saveErr := saveSendOutputs(res, *urlOut, *passwordOut, *revokeOut)
+	if a.menu {
+		return a.finishSend(ctx, createdSecret{
+			res: res, saved: saved, saveErr: saveErr, revokeWanted: *revokeOut != "", kind: kind, token: token, emailTo: emailTo,
+			inboxAttempted: inboxAttempted, toEmail: fromServer.email != "", toCode: fromServer.code != "",
+		})
+	}
 	if saveErr != nil && emailTo == "" {
 		return saveErr
 	}
@@ -664,16 +691,7 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 		fmt.Fprintf(a.stdout(), "Revoke code: unavailable on server\n")
 	}
 	fmt.Fprintf(a.stdout(), "Secret ID:   %s\n", res.ID)
-	switch {
-	case inboxAttempted:
-		fmt.Fprintf(a.stdout(), "Inbox:    Queued if recipient has an active account with a published key.\n")
-		if emailTo == "" {
-			fmt.Fprintf(a.stdout(), "Email:    not sent (add --email to email the ID)\n")
-		}
-	case fromServer.email != "":
-		fmt.Fprintf(a.stdout(), "Inbox:    Not queued (anonymous send). Share this ID with the recipient.\n")
-		fmt.Fprintf(a.stdout(), "Email:    not sent (no API token or --oidc-rule)\n")
-	}
+	a.printInboxResult(inboxAttempted, fromServer.email != "", emailTo != "")
 	if fromServer.code != "" {
 		a.printCodeHandover(res)
 		return nil
@@ -689,7 +707,27 @@ func (a *App) runSend(ctx context.Context, args []string, env secretEnv) error {
 	return outcome.err
 }
 
+// printInboxResult shows for --to whether the server was asked to list the secret in the inbox of the recipient, and why
+// no email is sent.
+func (a *App) printInboxResult(attempted, toEmail, emailed bool) {
+	switch {
+	case attempted:
+		fmt.Fprintf(a.stdout(), "Inbox:    Queued if recipient has an active account with a published key.\n")
+		if !emailed {
+			fmt.Fprintf(a.stdout(), "Email:    not sent (add --email to email the ID)\n")
+		}
+	case toEmail:
+		fmt.Fprintf(a.stdout(), "Inbox:    Not queued (anonymous send). Share this ID with the recipient.\n")
+		fmt.Fprintf(a.stdout(), "Email:    not sent (no API token or --oidc-rule)\n")
+	}
+}
+
 func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) error {
+	return a.receive(ctx, args, env, nil)
+}
+
+// receive runs 'secrex receive'. The menu passes the password from a link that was typed at a hidden prompt.
+func (a *App) receive(ctx context.Context, args []string, env secretEnv, linkPassword []byte) error {
 	fs := flag.NewFlagSet("receive", flag.ContinueOnError)
 	urlFile := fs.String("url-file", "", "")
 	keyFile := fs.String("key-file", "", "")
@@ -832,6 +870,9 @@ func (a *App) runReceive(ctx context.Context, args []string, env secretEnv) erro
 
 	var key []byte
 	defer func() { crypto.Wipe(key) }()
+	if len(linkPassword) > 0 {
+		key = bytes.Clone(linkPassword)
+	}
 	if *urlFile != "" {
 		rawURL, err := filesafe.ReadLimitedInput(*urlFile, a.stdin(), maxControlFileBytes)
 		if err != nil {
@@ -1156,294 +1197,269 @@ func (a *App) runRevoke(ctx context.Context, args []string) error {
 }
 
 func (a *App) printRootHelp(w io.Writer) {
-	var b bytes.Buffer
-	b.WriteString("secrex - End-to-end encrypted one-time secret CLI\n\n")
-	b.WriteString("Usage:\n")
-	b.WriteString("  secrex <command> [flags]\n")
-	b.WriteString("  secrex help [command]\n\n")
-	b.WriteString("Commands:\n")
-	b.WriteString("  init     Set up this computer with a one-time setup code (closed-source server only)\n")
-	b.WriteString("  send     Encrypt and create a new one-time secret\n")
-	b.WriteString("  inbox    List secrets waiting for your account (closed-source server only)\n")
-	b.WriteString("  receive  Open a secret by its ID, or wait for one with a code\n")
-	b.WriteString("\n")
-	b.WriteString("Examples:\n")
-	b.WriteString("  secrex init                                 Save an API token, create a key pair, and publish its public key\n")
-	b.WriteString("  secrex send --to sam@example.com --email    Send to an account, and email the ID\n")
-	b.WriteString("  secrex inbox                                List what is waiting for you\n")
-	b.WriteString("  secrex receive <ID>                         Open a secret by its ID\n")
-	b.WriteString("\n")
-	b.WriteString("  secrex send                                 Type a text and send it with a password\n")
-	b.WriteString("  secrex receive --wait                       Get a code, and wait for a secret sent with it\n")
-	b.WriteString("  secrex send --to-code ABCD-EFGH-2345        Send to the recipient who waits with this code\n")
-	b.WriteString("\n")
-	b.WriteString("Manual / advanced:\n")
-	b.WriteString("  status   Check the server, your credential, and the public key of this computer\n")
-	b.WriteString("  token    Save, check, or delete an API token (closed-source server only)\n")
-	b.WriteString("  key      Publish, list, or delete public keys of your account (closed-source server only)\n")
-	b.WriteString("  keygen   Create a post-quantum key pair to receive secrets without a password\n")
-	b.WriteString("           Without an account, 'key publish' and 'keygen --publish' can deliver a public key to someone who has one,\n")
-	b.WriteString("           with --to <their email> --from <your email>\n")
-	b.WriteString("  end      End and destroy an active claimed reading session\n")
-	b.WriteString("  revoke   Revoke an unopened secret using your private revoke code\n")
-	b.WriteString("  version  Show the version of this CLI (also: secrex --version)\n")
-	b.WriteString("\n")
-	b.WriteString("Run 'secrex help <command>' or 'secrex <command> --help' for all options of a command.\n")
-	b.WriteString("\n")
-	b.WriteString("'init', 'inbox', 'key', 'token', 'send --to', 'send --email-to', 'keygen --publish', preset keys, and GitHub Actions\n")
-	b.WriteString("OIDC work only with the closed-source server secrex.scaletag.top, not with the open-source server. Everything\n")
-	b.WriteString("else works with both.\n")
-	b.WriteString("\n")
-	b.WriteString("Security model:\n")
-	b.WriteString("  - Connects over HTTPS port 443 via curl (default: https://secrex.scaletag.top; override with --host).\n")
-	b.WriteString("  - Only 'send --to-github' connects to another server: it gets public keys from https://github.com.\n")
-	b.WriteString("  - Keys, tokens, setup codes, and revoke codes are typed when asked or read from files or stdin, never CLI arguments.\n")
-	b.WriteString("  - SECREX_TOKEN, SECREX_SETUP_TOKEN, SECREX_KEY, and SECREX_IDENTITY can hold an API token, a setup code, an extraction\n")
-	b.WriteString("    key, and a private key. Child processes do not get them.\n")
-	b.WriteString("  - With 'send --to-code' and 'send --to', the public key comes from the Secrex server. The CLI cannot check whose key it is.\n")
-	b.WriteString("  - Only the text to send can be an argument (send --message), besides public keys, codes, and email addresses. Arguments stay in the shell history, and other processes may see them.\n")
-	b.WriteString("  - An API token, saved or in SECREX_TOKEN, is sent only by 'send', 'inbox', 'key', 'keygen --publish', and 'status', and only to the host it belongs to.\n")
-	b.WriteString("    'key publish' and 'keygen --publish' with --to and --from never use one.\n")
-	b.WriteString("  - Private output files are created with mode 0600 without overwriting existing files or symlinks.\n\n")
-	b.WriteString("Exit codes:\n")
-	b.WriteString(fmt.Sprintf("  %d  Success\n", ExitOK))
-	b.WriteString(fmt.Sprintf("  %d  Usage, argument, input format, URL/origin, or payload size limit error\n", ExitUsage))
-	b.WriteString(fmt.Sprintf("  %d  Network, curl execution, TLS/certificate, redirect, or timeout error\n", ExitNetwork))
-	b.WriteString(fmt.Sprintf("  %d  Server business/state error (not found, expired, already claimed, API token or preset key rejected, rate limit, capacity)\n", ExitServer))
-	b.WriteString(fmt.Sprintf("  %d  Cryptographic authentication/decryption or bundle integrity failure\n", ExitCrypto))
-	b.WriteString(fmt.Sprintf("  %d  Local file I/O, permission, output collision, or attachment path-safety error\n", ExitFile))
-	b.WriteString(fmt.Sprintf("  %d  Secret created, but its email was not sent or could not be confirmed\n", ExitEmail))
-	b.WriteString(fmt.Sprintf("  %d  'receive --wait' stopped with Ctrl+C\n", ExitInterrupted))
-	_, _ = w.Write(b.Bytes())
+	fmt.Fprint(w, `secrex - End-to-end encrypted one-time secrets
+
+Usage:
+  secrex <command> [flags]
+  secrex help [command]
+
+For people at a terminal:
+  secrex -it             Choose send, receive, inbox, status, setup, keys,
+                         end, or revoke step by step; one action per run
+  secrex send            Type the text, then press Ctrl+D to send it
+  secrex receive --wait  Show a code and wait for a secret sent with it
+
+One-line commands for scripts and CI (replace the words in capitals):
+  secrex send --to EMAIL --email --message-file FILE
+  secrex send --message-file FILE --url-out url.txt --password-out pw.txt
+  secrex receive SECREX_ID --out secret.txt
+  secrex inbox --json
+
+Commands:
+  init     Set up this computer with a one-time setup code
+  send     Encrypt and create a new one-time secret
+  inbox    List secrets waiting for your account
+  receive  Open a secret by its ID, or wait for one with a code
+
+Manual / advanced:
+  status   Check the server, your credential, and this computer's key
+  token    Save, check, or delete an API token
+  key      Publish, list, or delete public keys of your account
+  keygen   Create a post-quantum key pair to receive without a password
+  end      End and destroy an active claimed reading session
+  revoke   Revoke an unopened secret with your private revoke code
+  version  Show the version of this CLI (also: secrex --version)
+
+Servers:
+  The default host is secrex.scaletag.top. For a self-hosted open-source
+  server, add --host HOST to each command. init, inbox, key, token,
+  send --to, --email, --email-to, keygen --publish, preset keys, and
+  --oidc-rule work only with secrex.scaletag.top.
+
+Keys, tokens, setup codes, and revoke codes are typed when asked, or read
+from files, stdin, or SECREX_TOKEN, SECREX_SETUP_TOKEN, SECREX_KEY, and
+SECREX_IDENTITY. They are never accepted as arguments.
+
+Exit codes:
+  0    Success
+  2    Usage, argument, input format, URL/origin, or size limit error
+  3    Network, curl, TLS/certificate, redirect, or timeout error
+  4    Server refused: not found, expired, claimed, rejected, rate limit
+  5    Decryption or bundle integrity failure
+  6    Local file, permission, collision, or attachment path error
+  7    Secret created, but its email was not sent or not confirmed
+  130  'receive --wait' or '-it' stopped with Ctrl+C
+
+Run 'secrex help <command>' for all options of a command.
+`)
 }
 
 func (a *App) printSendHelp(w io.Writer) {
-	fmt.Fprintf(w, `Usage:
+	fmt.Fprint(w, `Usage:
   secrex send [flags]
 
-Encrypts text and/or one file or folder locally with AES-256-GCM and uploads only
-ciphertext to the server.
+Encrypts text, one file or folder, or both on this computer and uploads only
+the encrypted content. Prints the ID and what the recipient needs to open it.
 
-Without --message, --message-file, and --attach, you can type or paste the text in the
-terminal. Press Ctrl+D to send it (twice if not on a new line), or Ctrl+C to
-cancel. Backspace corrects the current line. The arrow keys do nothing.
-
-API tokens, preset keys, --oidc-rule, --email-to, --email, and --to work only with the closed-source server
-secrex.scaletag.top, not with the open-source server. Everything else works with both.
-
---attach can be given once, with a file or a folder, which is sent with everything in it. Limits: 5 MiB
-after compression, 50 MiB before, and 1,000 files and folders. Symbolic links and special files in a
-folder are left out, and you are told how many. File permissions and times are not kept. Names that
-Windows cannot store, or that differ only in upper and lower case, are refused. An older CLI of the
-recipient or an older self-hosted server needs an update for this.
-
-If an API token is saved for the host (see 'secrex token --help'), it is sent with the
-request. Otherwise the secret is sent as a guest. A rejected token is an error; the
-command never retries as a guest.
-
-For CI, set the environment variable SECREX_TOKEN instead of saving a token. It is used before
-a saved one and belongs to secrex.scaletag.top. For another host, also set SECREX_TOKEN_HOST to
-that host. SECREX_TOKEN is never sent to a different host.
-
-A GitHub Actions job can do without a token: give the ID of a rule from the website with --oidc-rule
-or SECREX_OIDC_RULE, and give the job 'permissions: id-token: write'. The rule is used instead of
-a saved token and cannot be combined with SECREX_TOKEN.
-
-Text given with --message stays in the shell history, and other processes on this computer may
-see it. For sensitive text, use --message-file -, or in CI a variable filled from a CI secret.
-
-With --to-key and --to-github, the secret is encrypted for public keys. There is no password: the
-recipient opens it with the ID and a private key. Every one of the keys can open it, but only the first
-to do so gets it. Both flags can be given more than once.
-  --to-key      A value that starts with "age1", or with an SSH key type such as "ssh-ed25519" and a
-                space, is a public key. Anything else is the path of a file with one public key per
-                line, where empty lines and lines that start with "#" are ignored. For a file whose name
-                starts like a key, write ./ in front of it. Supported: age1pq1... (post-quantum, from
-                'secrex keygen'), age1..., ssh-ed25519, and ssh-rsa.
-  --to-github   Gets the keys from https://github.com/<user name>.keys and uses all ssh-ed25519 and
-                ssh-rsa keys.
-SSH keys of other types are left out, and you are told how many. Keys that start with age1pq1 cannot be
-used together with any other type. Neither flag can be used with --key-file, SECREX_KEY, or
---password-out. An older server needs an update for this.
-
-With --to-code and --to, the Secrex server provides the public key, always a post-quantum one (age1pq1...).
-The command encrypts for the key that it receives and cannot check whose key it is.
-  --to-code     Sends to the recipient who runs 'secrex receive --wait', which shows the code. Upper and
-                lower case and hyphens do not matter. A code works for one secret. The recipient's
-                command receives the secret by itself. If the code was used or cancelled, or has
-                expired, no secret is created.
-  --to          Sends to all public keys that the account with this email address has published with
-                'secrex init', 'secrex keygen --publish', or 'secrex key publish'. The recipient opens the secret with
-                the ID and the private key. The secret expires after 1 day at most, which is also the default.
-                Needs no API token. With one, or with --oidc-rule, the token is also sent to get the public keys. If
-                your account has confirmed a public key for this address, the server returns only that one (see
-                'secrex key --help'). The server can then also list the secret in 'secrex inbox' of the recipient.
-                The output is the same whether or not the address has an account. Without --email or --email-to, no
-                email is sent, and the output says so.
-Neither can be given more than once, or together with the other, --to-key, --to-github, --key-file,
-SECREX_KEY, or --password-out. --to-code cannot be used together with --email or --email-to.
-
-Otherwise the secret is encrypted with an extraction key, which the recipient must enter. By default it is a
-random password, new for every secret and shown only to you. Give it to the recipient by phone or
-chat, never by email.
-
-To use a preset key of your account instead, set the environment variable SECREX_KEY or use --key-file,
-which comes first. The key must already be on the website. It is never shown or sent to the server.
-It must have 16 to 256 characters (English letters, digits, spaces, and ASCII symbols), no space at
-either end, and not only repeat 1 to 8 characters. The server could try to guess a weak key, so use
-a long random one, for example from: openssl rand -base64 24
-
-With --email or --email-to, the recipient gets an email with the ID and instructions, but not the key. If the
-secret is created but its email is not sent or cannot be confirmed, the details are still shown
-and the command exits with code 7.
+Examples (replace EMAIL, CODE, FILE, FOLDER, and HOST with your values):
+  # Account by email, and email the ID (secrex.scaletag.top)
+  secrex send --to EMAIL --email --message-file FILE
+  # Account by email, no email: with an API token, it is listed in their
+  # 'secrex inbox'; without one, you give them the ID
+  secrex send --to EMAIL --message-file FILE
+  # Recipient who runs 'secrex receive --wait' and tells you the code
+  secrex send --to-code CODE --attach FOLDER
+  # Self-hosted open-source server, random password saved to a file
+  secrex send --host HOST --message-file FILE --password-out pw.txt
+  # At a terminal: type the text, press Ctrl+D to send, Ctrl+C to cancel
+  secrex send
 
 Recipient mode (choose one):
-  --to <email>            Encrypt for the public keys of the account with this email address, or for the one
-                          that your account has confirmed for it (closed-source server only)
-  --to-key <key|path>     Encrypt for a public key, or for those in a file
-  --to-github <user name> Encrypt for the public SSH keys of a GitHub user
-                          --to-key and --to-github can be used together, and each more than once
-  --to-code <code>        Encrypt for the recipient who waits with this code
-  Without any of them, the secret is encrypted with a random password, or with a preset key
+  --to <email>            Public keys of the account with this address
+                          (secrex.scaletag.top only; at most 1d)
+  --to-key <key|path>     A public key, or a file with one per line
+  --to-github <user name> The public SSH keys of a GitHub user
+                          --to-key and --to-github can be combined and
+                          repeated
+  --to-code <code>        The recipient waiting with this code
+                          Without any of them: a new random password,
+                          or a preset key from --key-file or SECREX_KEY
 
 Notification (optional):
-  --email                 Email the ID to the address given with --to. --to alone sends no email
-                          (closed-source server only, requires an API token or --oidc-rule)
-  --email-to <address>    Email the ID to this address, for every mode but --to-code (closed-source server
-                          only, requires an API token or --oidc-rule)
+  --email                 Email the ID to the --to address. Without it,
+                          no email is sent. The server allows 10 emails
+                          in 24 hours
+  --email-to <address>    Email the ID to this address (not --to-code)
+                          Both need secrex.scaletag.top and an API token
+                          or --oidc-rule. They cannot be combined
 
 Content:
-  --message <text>        Send this text as it is, in quotes (max 12,000 bytes)
-  --message-file <path|-> Read UTF-8 secret text from file or '-' for stdin (max 12,000 bytes)
-  --title-file <path|->   Read optional UTF-8 secret title from file or '-' for stdin (max 120 chars / 480 bytes)
-  --attach <path>         Attach one local file or folder (only once, max 5 MiB after compression)
+  --message <text>        Text given as an argument (max 12,000 bytes)
+  --message-file <path|-> Text from a UTF-8 file or stdin (max 12,000
+                          bytes)
+  --title-file <path|->   Title from a file or stdin (max 120 chars)
+  --attach <path>         One file or folder (max 5 MiB compressed,
+                          50 MiB before, 1,000 entries)
+                          --message and --message-file cannot be combined
+                          Only one of --message-file, --title-file, and
+                          --key-file can be '-'
 
 Other flags:
-  --host <host>           Secrex HTTPS host (default: secrex.scaletag.top)
-  --expires <ttl>         Unread link lifetime: 15m (15), 1h (60), 1d (1440), or 7d (10080, default).
-                          With --to, at most 1d (default)
-  --url-out <file>        Save share URL to a new 0600 file
-  --key-file <path|->     Read a preset key from file or '-' for stdin, where it is hidden if you type it
-  --password-out <file>   Save the random password to a new 0600 file (omitted from stdout)
-  --revoke-out <file>     Save private revoke JSON record to a new 0600 file (omitted from stdout)
-  --oidc-rule <sxg_...>   Sign in with GitHub Actions OIDC and this rule (see above)
-  --json                  Write machine-readable JSON summary to stdout
+  --host <host>           HTTPS host (default: secrex.scaletag.top)
+  --expires <ttl>         15m, 1h, 1d, or 7d (default 7d; 1d with --to)
+  --url-out <file>        Save the share URL to a new 0600 file
+  --password-out <file>   Save the random password to a new 0600 file
+  --revoke-out <file>     Save the revoke record to a new 0600 file
+  --key-file <path|->     Read a preset key of your account
+  --oidc-rule <sxg_...>   GitHub Actions OIDC instead of an API token
+  --json                  Write a JSON summary to stdout
   -h, --help              Show this help
+
+Credentials:
+  An API token comes from SECREX_TOKEN, or from 'secrex init' or
+  'secrex token set'. SECREX_TOKEN is for secrex.scaletag.top, or for the
+  host in SECREX_TOKEN_HOST. SECREX_OIDC_RULE is the same as --oidc-rule.
+  Without a token or rule, the secret is sent as a guest. If the server
+  refuses the token, nothing is created.
+
+Not together:
+  --to or --to-code with each other, --to-key, --to-github, --key-file,
+  SECREX_KEY, or --password-out. --to-key or --to-github with --key-file,
+  SECREX_KEY, or --password-out. --to-code with --email or --email-to.
+  --password-out with a preset key. Each output file must be different.
+
+Exit codes:
+  0  Created (and emailed, if asked)
+  2  Wrong flags or input; nothing was created
+  3  Network error
+  4  The server refused the request
+  6  Local file error
+  7  Created, but the email was not sent or not confirmed. The ID is shown
 `)
 }
 
 func (a *App) printReceiveHelp(w io.Writer) {
-	fmt.Fprintf(w, `Usage:
-  secrex receive <ID> [flags]          Uses your private key, or asks for the password
-  secrex receive <share link> [flags]  The same
-  secrex receive [flags]               For scripts: --url-file
-  secrex receive --wait [flags]        Shows a code and waits for a secret sent with it
+	fmt.Fprint(w, `Usage:
+  secrex receive <ID> [flags]
+  secrex receive <share link> [flags]
+  secrex receive --url-file <path|-> [flags]
+  secrex receive --wait [flags]
 
-Claims a single-read Secrex session, authenticates and decrypts the bundle in memory,
-and writes the contents to the targets you choose. Nothing is printed or written if
-decryption fails.
+Opens a one-time secret: claims it, decrypts it on this computer, and writes
+the content where you choose. Nothing is written if decryption fails.
 
-The argument is an ID, 22 letters, digits, "-" and "_", even if the first character is "-", or a
-share link. The host of a link must be the default host or the one given with --host. A link that
-contains the password (#...) is refused, because arguments stay in the shell history; use --url-file
-for it. Only one argument is accepted, before or after the flags, and not together with --url-file.
-After "--", nothing is read as a flag.
+Examples (replace SECREX_ID with the 22-character ID you were given):
+  # Show the text on the screen; asks for the password if one is needed
+  secrex receive SECREX_ID
+  # Save the text to a new 0600 file
+  secrex receive SECREX_ID --out secret.txt
+  # Get a code, tell it to the sender, and wait for the secret
+  secrex receive --wait
+  # Script: URL and password from files
+  secrex receive --url-file url.txt --key-file pw.txt --out secret.txt
+  # Self-hosted open-source server (replace HOST)
+  secrex receive SECREX_ID --host HOST
 
-With an argument and none of --out, --stdout, --title-out, --attachments-dir, and --session-out,
-the text is shown as with --stdout. Without an argument, at least one of them is required.
-In a terminal, control characters in the text are shown as codes such as \x1b; use --out to
-get the exact text.
+How it opens:
+  A secret sent to public keys opens with your private key: --identity,
+  then SECREX_IDENTITY, then secrex/identity.txt in your configuration
+  folder, ~/.ssh/id_ed25519, and ~/.ssh/id_rsa. Otherwise you enter the
+  password or preset key: from --key-file, then SECREX_KEY, then a hidden
+  prompt with 3 tries. A wrong password does not use up the secret.
 
-Without a password from --key-file, SECREX_KEY, or the link, the server is asked first whether the secret
-was sent to a public key. If so, it is opened with a private key, and no password is asked for. The
-private key is read with --identity, then from the environment variable SECREX_IDENTITY, which holds the
-key itself and not a path. Without either, these files are tried:
-  secrex/identity.txt in your configuration directory (see 'secrex keygen --help')
-  ~/.ssh/id_ed25519
-  ~/.ssh/id_rsa
-A private key is an age key (AGE-SECRET-KEY-PQ-1... or AGE-SECRET-KEY-1...) or an SSH key of the type
-ssh-ed25519 or ssh-rsa. If an SSH key has a passphrase, it is asked for only if the key matches the secret,
-with up to 3 tries. If no private key matches, the secret stays unread and is not deleted. --identity and
-SECREX_IDENTITY cannot be used together with a password.
+Input:
+  --url-file <path|->      Read the share URL from a file or stdin. A link
+                           with #password must come from here
+  --key-file <path|->      Read the password or preset key
+  --password-file <path|-> Another name for --key-file; give only one
+  --identity <path|->      Read the private key
+  --session-file <path|->  Reuse a reading session saved by --session-out
+  --host <host>            Expected HTTPS host (default:
+                           secrex.scaletag.top; links must match it)
 
-The extraction key is the password or preset key that you got from the sender. It is never an argument.
-It is read with --key-file, then from the environment variable SECREX_KEY, both with one try, and
-otherwise typed at a hidden prompt, with up to 3 tries. A wrong key does not use up the secret.
-
-Text, title, and attachment without a target of their own are saved in a new folder in the
-current folder, named after the local time: secrex-YYYYMMDD-HHMMSS. Its location is shown;
-delete it when you are done. Use --stdout if you do not want the text written to disk.
-
-An attached file or folder is unpacked with its name, and existing files are never overwritten.
-Once everything is saved, a secret with an attachment is destroyed on the server at once, as with
---end, unless you use --session-out. Files of a secret from an older version of Secrex are renamed
-if their name is taken or not allowed, and that secret is destroyed only with --end.
-
-If the server knows the sender, stderr has the line "From: <sender>" once the secret is decrypted. When the
-server has deleted the secret, stderr has the line "Deleted from server."
-
-Local problems are reported before the secret is claimed. If something still cannot be
-saved, the rest is saved, the secret is not destroyed (even with --end), and the exit code is 6.
-
-With --wait, the command creates a post-quantum key pair in memory, sends the public key to the server, and
-shows a code on stderr with the command for the sender: secrex send --to-code <code>. It asks the server every
-2 seconds whether a secret has arrived, opens it, writes it to the targets above, and destroys it on the
-server. Without a target, the text is written to stdout. The code works for one secret and expires after 15
-minutes, or 1 hour with --expires 1h.
-  - The private key is never saved. If the content does not arrive or cannot be saved, it cannot be
-    received again, and the sender must send it again.
-  - Network errors do not end the wait before the code expires.
-  - Ctrl+C cancels the code and ends the command with exit code 130. A second Ctrl+C ends it at once.
-  - The exit code is 4 if the code expires without a secret.
---wait cannot be used together with an ID or share link, --url-file, --key-file, --password-file, --identity,
---session-file, --session-out, SECREX_KEY, or SECREX_IDENTITY. An older server needs an update for this.
-
-Flags:
-  --wait                   Show a code and wait for a secret (see above)
-  --expires <ttl>          How long the code works: 15m (15, default) or 1h (60) (only with --wait)
-  --url-file <path|->      Read share URL (https://secrex.scaletag.top/secrex/<id>) from file or stdin
-  --key-file <path|->      Read the extraction key from file or stdin (default: SECREX_KEY, then hidden
-                           prompt; omit if the URL file contains #<password>)
-  --password-file <path|-> The same as --key-file
-  --identity <path|->      Read the private key from file or stdin (default: SECREX_IDENTITY, then the
-                           files above)
-  --session-file <path|->  Reuse an existing reading session file or raw session token
-  --host <host>            Expected Secrex HTTPS host (default: secrex.scaletag.top)
-  --out <file>             Write decrypted text to a new 0600 file (mutually exclusive with --stdout)
-  --stdout                 Write decrypted text to stdout (mutually exclusive with --out)
-  --title-out <file>       Write decrypted title to a new 0600 file (default: automatic folder)
-  --attachments-dir <dir>  Save the attachment into this directory, which is created if it does not exist
-                           and must not be a symlink (default: automatic folder)
-  --session-out <file>     Save active session record to a new 0600 file for later 'secrex end', and
-                           keep the session
-  --end                    End and destroy the server session once everything has been saved
+Output:
+  --out <file>             Text to a new 0600 file
+  --stdout                 Text to stdout (default with an ID or --wait)
+  --title-out <file>       Title to a new 0600 file
+  --attachments-dir <dir>  Unpack the attachment here (created if needed)
+  --session-out <file>     Keep the session for a later 'secrex end'
+  --end                    Destroy the session once everything is saved
+                           Without a target of their own, the title and
+                           attachment go to a new folder
+                           secrex-YYYYMMDD-HHMMSS
   -h, --help               Show this help
+
+Waiting:
+  --wait                   Show a code; the sender runs
+                           secrex send --to-code <code>
+  --expires <ttl>          How long the code works: 15m (default) or 1h
+
+Not together:
+  --out and --stdout. --end and --session-out. --key-file and
+  --password-file. A password and a private key. An ID or link and
+  --url-file. --wait with an ID, link, --url-file, --key-file,
+  --password-file, --identity, --session-file, --session-out, SECREX_KEY,
+  or SECREX_IDENTITY. --expires without --wait.
+
+Exit codes:
+  0    Opened and saved
+  2    Wrong flags or input; the secret was not opened
+  3    Network error
+  4    Not found, expired, already opened, or the code expired
+  5    Decryption failed
+  6    Local file error, or something could not be saved; the rest was
+       saved and the secret was not destroyed
+  130  --wait stopped with Ctrl+C
 `)
 }
 
 func (a *App) printEndHelp(w io.Writer) {
-	fmt.Fprintf(w, `Usage:
+	fmt.Fprint(w, `Usage:
   secrex end [flags]
 
-Ends and immediately destroys an active claimed Secrex reading session on the server.
+Ends and destroys a reading session that you kept with
+'secrex receive --session-out'.
+
+Example:
+  secrex end --session-file session.json
 
 Flags:
-  --session-file <path|->  Read JSON session file (from receive --session-out) or raw session token
-  --url-file <path|->      Read share URL from file or stdin (required if --session-file is a raw token)
-  --host <host>            Expected Secrex HTTPS host (default: secrex.scaletag.top)
+  --session-file <path|->  Session file, or a raw session token (required)
+  --url-file <path|->      Share URL (required with a raw session token)
+  --host <host>            Expected HTTPS host (default:
+                           secrex.scaletag.top)
   -h, --help               Show this help
+
+Exit codes:
+  0  Ended
+  2  Wrong flags or input
+  3  Network error
+  4  The server refused the request
+  6  Local file error
 `)
 }
 
 func (a *App) printRevokeHelp(w io.Writer) {
-	fmt.Fprintf(w, `Usage:
+	fmt.Fprint(w, `Usage:
   secrex revoke [flags]
 
-Revokes an unopened Secrex secret using the sender's private revoke code.
+Cancels a secret that you sent, as long as nobody has opened it. The revoke
+record comes from 'secrex send --revoke-out'.
+
+Example:
+  secrex revoke --revoke-file revoke.json
 
 Flags:
-  --revoke-file <path|->   Read JSON revoke file (from send --revoke-out) or '<id>.<secret>' code
-  --host <host>            Secrex HTTPS host (default: secrex.scaletag.top)
-  -h, --help               Show this help
+  --revoke-file <path|->  Revoke record, or a code '<id>.<secret>'
+                          (required)
+  --host <host>           HTTPS host (default: secrex.scaletag.top)
+  -h, --help              Show this help
+
+Exit codes:
+  0  Revoked
+  2  Wrong flags or input
+  3  Network error
+  4  The server refused: opened, expired, or unknown
+  6  Local file error
 `)
 }

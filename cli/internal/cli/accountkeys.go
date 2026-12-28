@@ -302,39 +302,52 @@ func (a *App) keyDelete(ctx context.Context, origin string, env secretEnv, id st
 func (a *App) printKeyHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex key publish [<public key or file>] [--name <name>] [--host <host>]
-  secrex key publish [<public key or file>] --to <email> --from <your email> [--message] [--host <host>]
+  secrex key publish [<public key or file>] --to <email> --from <your email>
+                     [--message] [--host <host>]
   secrex key list [--json] [--host <host>]
   secrex key delete <key ID> [--host <host>]
 
-Manages the public keys of your account. 'secrex send --to <email>' encrypts a secret for all public keys
-that the account with this email address has published. An account can have up to 5. With --to and --from,
-'key publish' delivers the public key to the account of someone else instead (see below).
+Publishes, lists, or deletes the public keys of your account
+(secrex.scaletag.top only, up to 5). 'secrex send --to' encrypts for all of
+them. Needs an API token from 'secrex init', 'secrex token set', or
+SECREX_TOKEN, except with --to and --from.
 
-These commands work only with the closed-source server secrex.scaletag.top, not with the open-source
-server. Without --to, they need an API token: one saved with 'secrex token set', or the environment variable
-SECREX_TOKEN (see 'secrex send --help'). The short-lived tokens of GitHub Actions OIDC do not work.
+Examples (replace KEY_ID with an ID from 'secrex key list'):
+  secrex key list
+  secrex key publish --name laptop
+  secrex key delete KEY_ID
 
 Commands:
-  publish  Publish a post-quantum public key (age1pq1...). The argument is the key, or the path of a file
-           that contains only this key, besides empty lines and lines that start with "#". Without an
-           argument, the public key is computed from the private key in secrex/identity.txt in your
-           configuration directory (see 'secrex keygen --help'). A private key is never sent, and it is
-           refused as an argument.
-  list     Show the ID, name, fingerprint, and creation time of every published key. The fingerprint is
-           the SHA-256 hash of the text of the public key.
-  delete   Delete a published key by its ID. The private key on your computer stays as it is.
+  publish  Publish a post-quantum public key (age1pq1...), given as the key
+           or as a file that contains only this key. Without an argument,
+           it is the one of secrex/identity.txt in your configuration
+           folder (see 'secrex keygen --help')
+  list     Show the ID, name, SHA-256 fingerprint, and creation time
+  delete   Delete a published key by its ID. The private key on this
+           computer stays as it is
 
 Publish for someone else:
-`+deliveryHelp+`  - With --message, the argument of publish can only be the public key itself, not a file.
+`+deliveryHelp+`  - With --message, the argument of publish can only be the public key
+    itself, not a file.
 
 Flags:
-  --name <name>  Name of the published key, 1 to 64 characters (only for publish, not with --to)
-  --to <email>   Deliver the public key to the account with this email address (only for publish, needs --from)
-  --from <email> Your own email address (only with --to)
-  --message      Ask for a message to the owner of the account, or read it from stdin (only with --to)
-  --json         Write {"keys": [{"id", "name", "fingerprint", "createdAt"}]} to stdout, with createdAt in
-                 milliseconds since 1970 (only for list)
-  --host <host>  Secrex HTTPS host (default: secrex.scaletag.top)
-  -h, --help     Show this help
+  --name <name>   Name of the published key, 1 to 64 characters (only for
+                  publish, not with --to)
+  --to <email>    Deliver the public key to this account (only for publish,
+                  needs --from)
+  --from <email>  Your own email address (only with --to)
+  --message       Ask for a message to the account owner (only with --to)
+  --json          Write {"keys": [...]} to stdout. Each key has id, name,
+                  fingerprint, and createdAt in milliseconds since 1970
+                  (only for list)
+  --host <host>   HTTPS host (default: secrex.scaletag.top)
+  -h, --help      Show this help
+
+Exit codes:
+  0  Done
+  2  Wrong flags or input, or no API token that can be used
+  3  Network error
+  4  The server refused the request
+  6  Local file error
 `)
 }
