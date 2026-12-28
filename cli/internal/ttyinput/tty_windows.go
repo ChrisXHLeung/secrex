@@ -33,8 +33,10 @@ const (
 
 	fileNameInfoClass = 2
 
-	// consoleReadUnits is the most that one read of a console returns, in UTF-16 units.
+	// consoleReadUnits is how much text from a console is processed at once, in UTF-16 units.
 	consoleReadUnits = 4096
+	// consoleReadRecords is the most input events that one read of a console returns. A key has two: down and up.
+	consoleReadRecords = 2048
 
 	// The directions in the name of the pipe behind a Git Bash terminal.
 	fromMaster = "-from-master"
@@ -284,13 +286,14 @@ func openTextTerminal(in *os.File, out io.Writer, options inputOptions) (*textTe
 		}, nil
 	}
 	c.buf = make([]uint16, consoleReadUnits)
+	c.records = make([]inputRecord, consoleReadRecords)
 	return &textTerminal{
 		apply:   apply,
 		restore: restore,
 		read:    c.read,
 		screen:  out,
 		show:    func() {}, // never needed without resumeSignals
-		close:   func() {},
+		close:   func() { c.closed.Store(true) },
 		discard: c.discard,
 	}, nil
 }
@@ -349,14 +352,15 @@ type console struct {
 	esc      bool // Esc fails with ErrBack
 	buf      []uint16
 	rest     []uint16 // the part of buf that is not processed yet
-	afterCR  bool     // the last character was a carriage return
+	records  []inputRecord
+	pending  []inputRecord // the part of records that is not in buf yet
+	afterCR  bool          // the last character was a carriage return
 	// line is the unfinished line. Once it is longer than maxBytes, it no longer changes, so that the text
 	// is refused.
 	line []typedChar
 	size int // the length of line in UTF-8
 
-	// For a single line, see readLine.
-	hidden bool // nothing is echoed
+	hidden bool // for a single line: nothing is echoed
 	closed atomic.Bool
 }
 
@@ -380,6 +384,11 @@ type screenBufferInfo struct {
 
 // read returns only entire lines, because Backspace still works after the first Ctrl+D.
 func (c *console) read() (piece, error) {
+	defer func() {
+		if c.closed.Load() {
+			c.drop()
+		}
+	}()
 	pressed := false // Ctrl+D was the last key
 	for {
 		if c.afterCR && len(c.rest) > 0 {
@@ -413,8 +422,7 @@ func (c *console) read() (piece, error) {
 		c.take(1)
 		switch {
 		case key == escapeKey:
-			c.take(len(c.rest))
-			c.reset()
+			c.drop()
 			return piece{}, ErrBack
 		case isBackspace(key):
 			pressed = false
@@ -475,13 +483,14 @@ func (c *console) readLine() (piece, error) {
 		}
 	}()
 	var high uint16 // the first half of a surrogate pair
+	record := make([]inputRecord, 1)
+	defer clear(record)
 	for {
-		var record inputRecord
-		if err := c.nextRecord(&record); err != nil {
+		if _, err := c.nextRecords(record); err != nil {
 			return piece{}, err
 		}
-		key := record.typed()
-		for range max(record.repeat, 1) {
+		key := record[0].typed()
+		for range max(record[0].repeat, 1) {
 			first := high
 			high = 0
 			switch {
@@ -529,26 +538,28 @@ func (c *console) readLine() (piece, error) {
 	}
 }
 
-// nextRecord waits for the next input event of any kind. It fails with io.EOF once the reading was given up.
-func (c *console) nextRecord(record *inputRecord) error {
+// nextRecords waits for input events of any kind and returns how many it has read, at least one. It fails with io.EOF
+// once the reading was given up.
+func (c *console) nextRecords(records []inputRecord) (int, error) {
 	for {
 		event, err := syscall.WaitForSingleObject(c.in, keyWaitMillis)
 		if c.closed.Load() {
-			return io.EOF
+			return 0, io.EOF
 		}
 		if event == syscall.WAIT_TIMEOUT {
 			continue
 		}
 		if err != nil {
-			return err
+			return 0, err
 		}
 		var n uint32
-		ok, _, err := procReadConsoleInput.Call(uintptr(c.in), uintptr(unsafe.Pointer(record)), 1, uintptr(unsafe.Pointer(&n)))
+		ok, _, err := procReadConsoleInput.Call(uintptr(c.in), uintptr(unsafe.Pointer(&records[0])), uintptr(len(records)),
+			uintptr(unsafe.Pointer(&n)))
 		if ok == 0 {
-			return err
+			return 0, err
 		}
 		if n > 0 {
-			return nil
+			return int(n), nil
 		}
 	}
 }
@@ -567,19 +578,40 @@ func isBackspace(u uint16) bool {
 	return u == '\b' || u == 0x7f
 }
 
-// fill waits for input and adds it to rest.
+// fill waits for typed characters and adds them to rest. It reads input events, because ReadConsole can leave out Esc.
 func (c *console) fill() error {
 	kept := copy(c.buf, c.rest)
 	c.rest = c.buf[:kept]
-	var n uint32
-	if err := syscall.ReadConsole(c.in, &c.buf[kept], uint32(len(c.buf)-kept), &n, nil); err != nil {
-		return err
+	for len(c.rest) == kept {
+		if len(c.pending) == 0 {
+			n, err := c.nextRecords(c.records)
+			if err != nil {
+				return err
+			}
+			c.pending = c.records[:n]
+		}
+		for len(c.pending) > 0 && len(c.rest) < len(c.buf) {
+			record := &c.pending[0]
+			if key := record.typed(); key != 0 && (key != escapeKey || c.esc) {
+				c.rest = append(c.rest, key)
+				if record.repeat > 1 {
+					record.repeat--
+					continue
+				}
+			}
+			*record = inputRecord{}
+			c.pending = c.pending[1:]
+		}
 	}
-	if n == 0 { // Ctrl+Break
-		return io.EOF
-	}
-	c.rest = c.buf[:kept+int(n)]
 	return nil
+}
+
+// drop wipes the unfinished line and all input that was read, but not processed.
+func (c *console) drop() {
+	c.take(len(c.rest))
+	clear(c.pending)
+	c.pending = nil
+	c.reset()
 }
 
 // take removes n processed units from rest.
@@ -709,8 +741,7 @@ func (c *console) write(text []rune) {
 }
 
 func (c *console) discard(atLeast time.Duration) bool {
-	c.take(len(c.rest))
-	c.reset()
+	c.drop()
 	for start := time.Now(); time.Since(start) < discardLimit; {
 		_, _, _ = procFlushConsoleInputBuffer.Call(uintptr(c.in))
 		time.Sleep(discardQuiet)
