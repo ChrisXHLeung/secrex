@@ -4354,10 +4354,12 @@ async function helpText() {
   const tokenCodes = exitCodesOf(pages.get('token'));
   const inboxCodes = exitCodesOf(pages.get('inbox'));
   const sendHelp = pages.get('send');
+  const itHelp = pages.get('-it');
   check('all 13 help pages fit 80 columns and list exit codes', {
     issues: [], over80: [], missing_exit_codes: [],
     token_no_3_or_4: true, inbox_has_2_3_4_6: true,
     end_usage: true, revoke_usage: true, send_quota: true,
+    v2_input_wording: true,
   }, {
     issues: pageIssues, over80, missing_exit_codes: missingExitCodes,
     token_no_3_or_4: !tokenCodes.includes('3') && !tokenCodes.includes('4'),
@@ -4365,6 +4367,11 @@ async function helpText() {
     end_usage: pages.get('end').startsWith('Usage:\n'),
     revoke_usage: pages.get('revoke').startsWith('Usage:\n'),
     send_quota: sendHelp.includes('10 emails') && sendHelp.includes('24 hours'),
+    v2_input_wording: rootHelp.includes('Esc goes back one screen. b does the same in a numbered list')
+      && sendHelp.includes('Their ssh-ed25519 and ssh-rsa keys on GitHub')
+      && itHelp.includes('How will they open it?')
+      && itHelp.includes('Esc                  Go back one screen, also from a field and typed text')
+      && itHelp.includes('With TERM=dumb'),
   });
 
   for (const [name, args, stderr] of [
@@ -4450,16 +4457,17 @@ async function interactiveMenu() {
   result = await terminal(guestHome, ['-it'], [
     { text: 'q) Quit', send: '3\r' },
     { text: '3) Create a local key pair', send: '3\r' },
-    { text: 'Create a key pair now? [y/N]:', send: 'b\r' },
+    { text: 'Create a key pair now? [y/N]:', send: '\x1b' },
     { text: '3) Create a local key pair', times: 2, send: '3\r' },
     { text: 'Create a key pair now? [y/N]:', times: 2, send: 'n\r' },
     { text: 'Press Enter to continue.', send: '\r' },
     { text: 'q) Quit', times: 2, send: 'q\r' },
   ], {}, { cwd: menuDir });
   check('back and [y/N] decline do nothing', {
-    exit_code: 0, requests: [], nothing_done: true, identity_created: false, ...terminalClean,
+    exit_code: 0, requests: [], esc_hint: true, nothing_done: true, identity_created: false, ...terminalClean,
   }, {
     ...sent(result),
+    esc_hint: result.screen.includes('Esc: go back.'),
     nothing_done: result.screen.includes('Nothing was done.'),
     identity_created: existsSync(identityOf(guestHome)),
     ...terminalAfter(result),
@@ -4476,10 +4484,10 @@ async function interactiveMenu() {
   if (linux) {
     result = await terminal(guestHome, ['-it'], [
       { text: 'q) Quit', send: '1\r' },
-      { text: 'Step 1/3: Who opens it?', send: '1\r' },
+      { text: 'Step 1/3: How will they open it?', send: '1\r' },
       { text: 'Choose [3]:', send: '1\r' },
       { text: 'Choose [3]:', times: 2, send: 'b\r' },
-      { text: 'Step 1/3: Who opens it?', times: 2, send: 'b\r' },
+      { text: 'Step 1/3: How will they open it?', times: 2, send: 'b\r' },
       { text: 'q) Quit', times: 2, send: 'q\r' },
     ], { TERM: 'dumb' }, { cwd: menuDir });
     check('TERM=dumb disables text editor', {
@@ -4514,34 +4522,48 @@ async function interactiveMenu() {
 
   const basicStep1 = await terminal(guestHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '\x03' },
+    { text: 'Step 1/3: How will they open it?', send: '\x03' },
   ], {}, { cwd: menuDir });
   const basicReqs = requests.length;
   const fullStep1 = await terminal(tokenHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '\x03' },
+    { text: 'Step 1/3: How will they open it?', send: '\x03' },
   ], {}, { cwd: menuDir });
   const fullReqs = requests.length;
   const selfHostedStatus = await terminal(tokenHome, ['-it', '--host', A], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: 'b\r' },
+    { text: 'Step 1/3: How will they open it?', send: '2\r' },
+    { text: 'Code from their screen:', send: '\x1b' },
+    { text: 'Step 1/3: How will they open it?', times: 2, send: 'b\r' },
     { text: 'q) Quit', times: 2, send: '3\r' },
     { text: '2) Check status', send: '2\r' },
     { text: 'Press Enter to continue.', send: '\r' },
     { text: 'q) Quit', times: 3, send: 'q\r' },
   ], {}, { cwd: menuDir });
+  const selfHostedStep1Block = selfHostedStatus.screen.slice(
+    selfHostedStatus.screen.indexOf('Step 1/3: How will they open it?'),
+    selfHostedStatus.screen.indexOf('Send to someone ready now'),
+  );
   check('default recipient mode and self-hosted host', {
     basic_default_password: true, basic_hides_account: true, full_default_email: true,
     self_hosted_basic_and_guest_auth: true, step1_requests: 0,
   }, {
-    basic_default_password: basicStep1.exit_code === 130 && basicStep1.screen.includes('1) With a new password')
+    basic_default_password: basicStep1.exit_code === 130
+      && basicStep1.screen.includes('1) Send      With a password, a short code, or a public key')
+      && basicStep1.screen.includes('1) Give them a password')
+      && basicStep1.screen.includes('Secrex makes a password for you to share with them. No account needed.')
       && basicStep1.screen.slice(basicStep1.screen.lastIndexOf('Step 1/3')).includes('Choose [1]:'),
-    basic_hides_account: !basicStep1.screen.includes('By email address'),
-    full_default_email: fullStep1.exit_code === 130 && fullStep1.screen.includes('1) By email address (emails the ID)')
+    basic_hides_account: !basicStep1.screen.includes('Send by email address'),
+    full_default_email: fullStep1.exit_code === 130
+      && fullStep1.screen.includes('1) Send      To an account, a short code, a password, or a public key')
+      && fullStep1.screen.includes('1) Send by email address (Secrex account or saved contact)')
+      && fullStep1.screen.includes('Opens with their matching private key. Email sends them the ID.')
       && fullStep1.screen.slice(fullStep1.screen.lastIndexOf('Step 1/3')).includes('Choose [1]:'),
     self_hosted_basic_and_guest_auth: selfHostedStatus.exit_code === 0
       && selfHostedStatus.screen.includes(`Mode: basic - accounts exist only on ${defaultHost}`)
-      && !selfHostedStatus.screen.includes('By email address')
+      && !selfHostedStatus.screen.includes('Send by email address')
+      && !selfHostedStep1Block.includes(`--host ${A}`)
+      && selfHostedStatus.screen.includes(`secrex receive --wait --host ${A}`)
       && isDeepStrictEqual(sent(selfHostedStatus).requests, [['status', A, 'none', 200]]),
     step1_requests: basicReqs + fullReqs,
   }, selfHostedStatus);
@@ -4605,7 +4627,7 @@ async function interactiveMenu() {
     { text: '1) Send and receive', send: '1\r' },
     { text: 'Name of this computer', send: '\r' },
     { text: 'Connect this computer now?', send: 'y\r' },
-    { text: 'Setup code (input hidden):', send: `${code2}\r` },
+    { text: 'Setup code (input is hidden):', send: `${code2}\r` },
     { text: 'Press Enter to continue.', send: '\r' },
     { text: 'q) Quit', times: 2, send: 'q\r' },
   ], {}, { cwd: menuDir });
@@ -4620,7 +4642,7 @@ async function interactiveMenu() {
     { text: '1) Send and receive', send: '1\r' },
     { text: 'Name of this computer', send: '\r' },
     { text: 'Connect this computer now?', send: 'y\r' },
-    { text: 'Setup code (input hidden):', send: `${code3}\r` },
+    { text: 'Setup code (input is hidden):', send: `${code3}\r` },
     { text: 'Press Enter to continue.', send: '\r' },
     { text: 'q) Quit', times: 2, send: 'q\r' },
   ], {}, { cwd: menuDir });
@@ -4645,7 +4667,7 @@ async function interactiveMenu() {
     { text: '2) Only send', send: '2\r' },
     { text: 'Name of this computer', send: '\r' },
     { text: 'Connect this computer now?', send: 'y\r' },
-    { text: 'Setup code (input hidden):', send: `${codeSo}\r` },
+    { text: 'Setup code (input is hidden):', send: `${codeSo}\r` },
     { text: 'Press Enter to continue.', send: '\r' },
     { text: 'q) Quit', times: 2, send: '2\r' },
     { text: '1) Browse inbox  (this token can only send)', send: 'b\r' },
@@ -4654,7 +4676,7 @@ async function interactiveMenu() {
     { text: '1) List published keys  (this token can only send)', send: 'b\r' },
     { text: '3) API token', times: 2, send: '3\r' },
     { text: '1) Replace the saved token', send: '1\r' },
-    { text: 'input is hidden', send: `${tokenA}\r` },
+    { text: 'API token for', send: `${tokenA}\r` },
     { text: 'Press Enter to continue.', times: 2, send: '\r' },
     { text: 'q) Quit', times: 4, send: '2\r' },
     { text: '1) Browse inbox', times: 2, send: 'b\r' },
@@ -4697,7 +4719,7 @@ async function interactiveMenu() {
     { text: '2) Only send', send: '2\r' },
     { text: 'Name of this computer', send: '\r' },
     { text: 'Connect this computer now?', send: 'y\r' },
-    { text: 'Setup code (input hidden):', send: '\x03' },
+    { text: 'Setup code (input is hidden):', send: '\x03' },
   ], {}, { cwd: menuDir });
   const menuInitCReqs = requests.length;
   const directTokC = await terminal(ctrlCHome, ['token', 'set'], [{ text: 'input is hidden', send: '\x03' }], {}, { cwd: menuDir });
@@ -4715,8 +4737,8 @@ async function interactiveMenu() {
 
   const optFullRes = await terminal(tokenHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '1\r' },
-    { text: 'Email address of the account:', send: `${recipient}\r` },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
+    { text: "Recipient's account email:", send: `${recipient}\r` },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'o\r' },
@@ -4734,7 +4756,7 @@ async function interactiveMenu() {
   ], {}, { cwd: menuDir });
   const optSamePath = await terminal(guestHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '1\r' },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'o\r' },
@@ -4746,7 +4768,7 @@ async function interactiveMenu() {
   ], {}, { cwd: menuDir });
   const optFileOnly = await terminal(guestHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '1\r' },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
     { text: 'Step 2/3: What do you send?', send: '2\r' },
     { text: 'Path of the file or folder', send: `${attFile}\r` },
     { text: 'Choose [n]:', send: 'o\r' },
@@ -4754,8 +4776,8 @@ async function interactiveMenu() {
   ], {}, { cwd: menuDir });
   const optCode = await terminal(tokenHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '2\r' },
-    { text: 'Code shown by the recipient', send: 'ABCD-EFGH-2345\r' },
+    { text: 'Step 1/3: How will they open it?', send: '2\r' },
+    { text: 'Code from their screen:', send: 'ABCD-EFGH-2345\r' },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'o\r' },
@@ -4782,7 +4804,7 @@ async function interactiveMenu() {
 
   result = await terminal(guestHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '1\r' },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'y\r' },
@@ -4808,7 +4830,7 @@ async function interactiveMenu() {
   const pwOkPath = join(menuDir, pwOkFile);
   result = await terminal(guestHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '1\r' },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'o\r' },
@@ -4845,7 +4867,7 @@ async function interactiveMenu() {
   onCreate = () => writeFileSync(join(menuDir, pwFail1), 'taken');
   result = await terminal(guestHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '1\r' },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'o\r' },
@@ -4870,7 +4892,7 @@ async function interactiveMenu() {
   onCreate = () => writeFileSync(join(menuDir, pwFail2), 'taken');
   result = await terminal(tokenHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '3\r' },
+    { text: 'Step 1/3: How will they open it?', send: '3\r' },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'o\r' },
@@ -4899,8 +4921,8 @@ async function interactiveMenu() {
   emailReply = [503, { error: 'email_failed' }];
   result = await terminal(tokenHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
-    { text: 'Step 1/3: Who opens it?', send: '1\r' },
-    { text: 'Email address of the account:', send: `${recipient}\r` },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
+    { text: "Recipient's account email:", send: `${recipient}\r` },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'y\r' },
@@ -5016,6 +5038,215 @@ async function interactiveMenu() {
     ...sent(result),
     ...terminalAfter(result),
   }, result);
+
+  const viewsText = res => (windows ? [res.rows.join('\n')] : Object.values(res.views).map(v => v.end.rows.map(r => r.text).join('\n')));
+  const cleanViews = (res, prefix) => viewsText(res).every(txt => !txt.includes('^H') && txt.includes(prefix));
+  const cjkFile = '中文.txt';
+  writeFileSync(join(menuDir, cjkFile), `${secretBody}\n`);
+  writeFileSync(join(menuDir, 'b'), 'literal-b-file\n');
+
+  const visEdit = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r' },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
+    { text: 'Step 2/3: What do you send?', send: '3\r' },
+    { text: 'Path of the text file:', send: 'foo bar\x17baz\x15中文字\x08\x08文.txt\r' },
+    { text: 'Step 3/3: Check and confirm', send: '\x1b' },
+    { text: 'Step 2/3: What do you send?', times: 2, send: 'b\r' },
+    { text: 'Step 1/3: How will they open it?', times: 2, send: 'b\r' },
+    { text: 'q) Quit', times: 2, send: 'q\r' },
+  ], {}, { cwd: menuDir, size: { rows: 50, cols: 40 }, ...(windows ? {} : { stty: ['erase', '^?'] }) });
+  const hidBsHome = makeHome('it-bs-hid');
+  const hidBs = await terminal(hidBsHome, ['-it'], [
+    { text: 'q) Quit', send: '3\r' },
+    { text: '1) Enter an API token', send: '1\r' },
+    { text: 'API token for', send: `${tokenA}XX\x08\x08\r` },
+    { text: 'Press Enter to continue.', send: '\r' },
+    { text: 'q) Quit', times: 2, send: 'q\r' },
+  ], {}, { cwd: menuDir, ...(windows ? {} : { stty: ['erase', '^?'] }) });
+  let delBsOk = true;
+  if (!windows) {
+    const delHome = makeHome('it-bs-del');
+    const delVis = await terminal(delHome, ['-it'], [
+      { text: 'q) Quit', send: '1\r' },
+      { text: 'Step 1/3: How will they open it?', send: '1\r' },
+      { text: 'Step 2/3: What do you send?', send: '3\r' },
+      { text: 'Path of the text file:', send: `${msgFile}ZZ\x7f\x7f\r` },
+      { text: 'Step 3/3: Check and confirm', send: '\r' },
+      { text: 'Press Enter to continue.', send: '\r' },
+      { text: 'q) Quit', times: 2, send: '3\r' },
+      { text: '1) Enter an API token', send: '1\r' },
+      { text: 'API token for', send: `${tokenA}YY\x7f\x7f\r` },
+      { text: 'Press Enter to continue.', times: 2, send: '\r' },
+      { text: 'q) Quit', times: 3, send: 'q\r' },
+    ], {}, { cwd: menuDir, stty: ['erase', '^H'] });
+    delBsOk = delVis.exit_code === 0 && requests.length === 0
+      && delVis.screen.includes('Mode: full - saved API token')
+      && cleanViews(delVis, 'Path of the text file:') && cleanViews(delVis, 'API token for')
+      && isDeepStrictEqual(terminalAfter(delVis), terminalClean);
+  }
+  const paste2 = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r1\r' },
+    { text: 'Step 2/3: What do you send?', send: '\x03' },
+  ], {}, { cwd: menuDir });
+  const uniName = await terminal(tokenHome, ['-it'], [
+    { text: 'q) Quit', send: '3\r' },
+    { text: '4) Re-connect with a setup code', send: '4\r' },
+    { text: '2) Only send', send: '2\r' },
+    { text: 'Name of this computer', send: 'café中文\x08\x08🔐\r' },
+    { text: 'Connect this computer now?', send: 'n\r' },
+    { text: 'Press Enter to continue.', send: '\r' },
+    { text: 'q) Quit', times: 2, send: 'q\r' },
+  ], {}, { cwd: menuDir });
+  check('visible and hidden backspace, line editing, and multi-line paste', {
+    vis_ok: true, hid_ok: true, del_ok: true, paste_two_lines: true, unicode_paste: true, ...terminalClean,
+  }, {
+    vis_ok: visEdit.exit_code === 0 && visEdit.screen.includes('Step 3/3: Check and confirm')
+      && cleanViews(visEdit, 'Path of the text file:'),
+    hid_ok: hidBs.exit_code === 0 && hidBs.screen.includes('Mode: full - saved API token')
+      && cleanViews(hidBs, 'API token for') && !hidBs.screen.includes(tokenA.slice(8, 24)),
+    del_ok: delBsOk,
+    paste_two_lines: paste2.exit_code === 130 && paste2.screen.includes('Step 2/3: What do you send?'),
+    unicode_paste: uniName.exit_code === 0 && uniName.screen.includes('Nothing was done.')
+      && cleanViews(uniName, 'Name of this computer'),
+    ...terminalAfter(visEdit),
+  }, visEdit);
+
+  const escMenu = await terminal(tokenHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r' },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
+    { text: "Recipient's account email:", send: '\x1b[A\x1b[Ba@b.c\x1b' },
+    { text: 'Step 1/3: How will they open it?', times: 2, send: '4\r' },
+    { text: '2) Enter their GitHub username', send: '2\r' },
+    { text: 'Their GitHub username:', send: '\x1b' },
+    { text: '2) Enter their GitHub username', times: 2, send: '\x1b' },
+    { text: 'Step 1/3: How will they open it?', times: 3, send: '3\r' },
+    { text: 'Step 2/3: What do you send?', send: '1\r' },
+    { text: 'Ctrl+D: finish typing. Esc: go back.', send: 'draft-discard-7391\x1b' },
+    { text: 'Step 2/3: What do you send?', times: 2, send: '3\r' },
+    { text: 'Path of the text file:', send: `${msgFile}\r` },
+    { text: 'Choose [n]:', send: 'o\r' },
+    { text: 'Choose [b]:', send: '5\r' },
+    { text: 'Path of a new file for the cancel code', send: '\x1b' },
+    { text: 'Choose [b]:', times: 2, send: 'b\r' },
+    { text: 'Choose [n]:', times: 2, send: 'b\r' },
+    { text: 'Step 2/3: What do you send?', times: 3, send: '\x1b' },
+    { text: 'Step 1/3: How will they open it?', times: 4, send: '\x1b' },
+    { text: 'q) Quit', times: 2, send: '3\r' },
+    { text: '3) API token', send: '3\r' },
+    { text: '1) Replace the saved token', send: '1\r' },
+    { text: 'API token for', send: '\x1b' },
+    { text: '1) Replace the saved token', times: 2, send: '\x1b' },
+    { text: '4) Re-connect with a setup code', times: 2, send: '4\r' },
+    { text: '2) Only send', send: '2\r' },
+    { text: 'Name of this computer', send: 'my-box\r' },
+    { text: 'Connect this computer now?', send: 'y\r' },
+    { text: 'Setup code (input is hidden):', send: '\x1b' },
+    { text: 'Connect this computer now?', times: 2, send: '\x1b' },
+    { text: 'Name of this computer', times: 2, send: '\x1b' },
+    { text: '2) Only send', times: 2, send: '\x1b' },
+    { text: '4) Re-connect with a setup code', times: 3, send: '\x1b' },
+    { text: 'q) Quit', times: 3, send: 'q\r' },
+  ], {}, { cwd: menuDir });
+  const escMenuReqs = requests.length;
+  const escItem = place({ text: 'esc-active-open-7391\n' });
+  const escActive = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '2\r' },
+    { text: '1) Open by ID or link', send: '1\r' },
+    { text: 'Paste the ID or share link', send: `${escItem.id}\r` },
+    { text: 'Where should the text go?', send: '1\r' },
+    { text: `Open ${escItem.id} now?`, send: 'y\r' },
+    { text: 'Extraction key or password (input is hidden):', send: `\x1b1\x08${escItem.password}\r` },
+  ], {}, { cwd: menuDir });
+  const escDirectHome = makeHome('it-direct-esc');
+  const escDirect = await terminal(escDirectHome, ['token', 'set'], [
+    { text: 'API token for', send: `\x1b${tokenA}\r` },
+  ], {}, { cwd: menuDir });
+  check('Esc goes back from menu screens, ignores arrows, and does not interrupt active actions', {
+    menu_ok: true, menu_requests: 0, github_note: true, active_open_ok: true, direct_cli_ignores_esc: true, ...terminalClean,
+  }, {
+    menu_ok: escMenu.exit_code === 0,
+    menu_requests: escMenuReqs,
+    github_note: escMenu.screen.includes('not by signing in to GitHub.'),
+    active_open_ok: escActive.exit_code === 0 && escActive.screen.includes('esc-active-open-7391'),
+    direct_cli_ignores_esc: escDirect.exit_code === 0 && storedFiles(escDirectHome).length === 1,
+    ...terminalAfter(escMenu),
+  }, escMenu);
+
+  const litB = await terminal(guestHome, ['-it'], [
+    { text: 'q) Quit', send: '1\r' },
+    { text: 'Step 1/3: How will they open it?', send: '1\r' },
+    { text: 'Step 2/3: What do you send?', send: '3\r' },
+    { text: 'Path of the text file:', send: 'b\r' },
+    { text: 'Choose [n]:', send: 'b\r' },
+    { text: 'Step 2/3: What do you send?', times: 2, send: 'b\r' },
+    { text: 'Step 1/3: How will they open it?', times: 2, send: '3\r' },
+    { text: '2) Enter their GitHub username', send: '2\r' },
+    { text: 'Their GitHub username:', send: 'b\r' },
+    { text: 'Step 2/3: What do you send?', times: 3, send: '\x1b' },
+    { text: '2) Enter their GitHub username', times: 2, send: 'b\r' },
+    { text: 'Step 1/3: How will they open it?', times: 3, send: 'b\r' },
+    { text: 'q) Quit', times: 2, send: '2\r' },
+    { text: '1) Open by ID or link', send: '1\r' },
+    { text: 'Paste the ID or share link', send: 'b\r' },
+    { text: 'This is not a complete secret ID or share link.', send: '\x1b' },
+    { text: '1) Open by ID or link', times: 2, send: 'b\r' },
+    { text: 'q) Quit', times: 3, send: '3\r' },
+    { text: '3) Create a local key pair', send: '3\r' },
+    { text: 'Create a key pair now? [y/N]:', send: 'b\r' },
+    { text: 'Press Enter to continue.', send: '\r' },
+    { text: 'q) Quit', times: 4, send: 'q\r' },
+  ], {}, { cwd: menuDir });
+  check('literal b in fields vs b goes back in lists', {
+    exit_code: 0, requests: [], file_b_reached_step3: true, hidden_b_validated: true, yn_b_declined: true, ...terminalClean,
+  }, {
+    ...sent(litB),
+    file_b_reached_step3: litB.screen.includes('Step 3/3: Check and confirm'),
+    hidden_b_validated: litB.screen.includes('This is not a complete secret ID or share link.'),
+    yn_b_declined: litB.screen.includes('Nothing was done.') && !existsSync(identityOf(guestHome)),
+    ...terminalAfter(litB),
+  }, litB);
+
+  if (linux) {
+    const dumb = await terminal(tokenHome, ['-it'], [
+      { text: 'q) Quit', send: '1\r' },
+      { text: 'Step 1/3: How will they open it?', send: '1\r' },
+      { text: "Recipient's account email:", send: '\r' },
+      { text: 'Step 1/3: How will they open it?', times: 2, send: '3\r' },
+      { text: 'Step 2/3: What do you send?', send: '3\r' },
+      { text: 'Path of the text file:', send: `${msgFile}X\x08\r` },
+      { text: 'Choose [n]:', send: 'o\r' },
+      { text: 'Choose [b]:', send: '2\r' },
+      { text: '2) Enter an email address', send: '2\r' },
+      { text: 'Email address:', send: 'other@example.com\r' },
+      { text: 'Choose [b]:', times: 2, send: '2\r' },
+      { text: '1) Keep: other@example.com', send: '3\r' },
+      { text: 'Choose [b]:', times: 3, send: '6\r' },
+      { text: '2) Enter a path', send: 'b\r' },
+      { text: 'Choose [b]:', times: 4, send: 'b\r' },
+      { text: 'Choose [n]:', times: 2, send: 'n\r' },
+      { text: 'Press Enter to continue.', send: '\r' },
+      { text: 'q) Quit', times: 2, send: '3\r' },
+      { text: '4) Re-connect with a setup code', send: '4\r' },
+      { text: '2) Only send', send: '2\r' },
+      { text: '1) Keep: chosen by the server', send: 'b\r' },
+      { text: '2) Only send', times: 2, send: 'b\r' },
+      { text: '4) Re-connect with a setup code', times: 2, send: 'b\r' },
+      { text: 'q) Quit', times: 3, send: 'q\r' },
+    ], { TERM: 'dumb' }, { cwd: menuDir, stty: ['erase', '^?'] });
+    check('TERM=dumb fallback: Enter goes back, optional submenus, and cooked backspace', {
+      exit_code: 0, requests: [], enter_hint: true, optional_submenus: true, cooked_bs_ok: true, ...terminalClean,
+    }, {
+      ...sent(dumb),
+      enter_hint: dumb.screen.includes('Enter alone goes back.'),
+      optional_submenus: dumb.screen.includes('1) Keep: no')
+        && dumb.screen.includes('1) Keep: other@example.com')
+        && dumb.screen.includes('3) None')
+        && dumb.screen.includes('1) Keep: chosen by the server')
+        && dumb.screen.includes('3) Let the server choose'),
+      cooked_bs_ok: dumb.screen.includes('Step 3/3: Check and confirm'),
+      ...terminalAfter(dumb),
+    }, dumb);
+  }
 }
 
 async function versionShown() {
