@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -48,8 +49,6 @@ type menu struct {
 	closed bool // whether origin is the closed-source server, the only one with accounts
 	// ruleSet says that SECREX_OIDC_RULE was set. The menu does not use it.
 	ruleSet bool
-	// noEditor means that text cannot be typed in this terminal.
-	noEditor bool
 	// changed says that something was saved or deleted before the menu ended.
 	changed bool
 	// code is the exit code of the command that ends the menu.
@@ -85,10 +84,10 @@ func (a *App) runInteractive(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	a.menu = true
+	a.menu, a.plainInput = true, os.Getenv("TERM") == "dumb"
 	m := &menu{
 		a: a, ctx: ctx, in: in, w: a.stderr(), env: takeSecretEnv(), origin: origin,
-		closed: origin == protocol.DefaultOrigin, ruleSet: os.Getenv(oidcRuleEnv) != "", noEditor: os.Getenv("TERM") == "dumb",
+		closed: origin == protocol.DefaultOrigin, ruleSet: os.Getenv(oidcRuleEnv) != "",
 	}
 	// The rule is for GitHub Actions. Without it, every command uses the credential that the menu shows.
 	_ = os.Unsetenv(oidcRuleEnv)
@@ -115,7 +114,11 @@ func (m *menu) main() error {
 	for {
 		m.refresh()
 		fmt.Fprintf(m.w, "\nSecrex %s - %s\n%s\n\n", version, hostOf(m.origin), m.mode)
-		fmt.Fprint(m.w, "  1) Send      Text, a file, or a folder\n"+
+		send := "With a password, a short code, or a public key"
+		if m.full {
+			send = "To an account, a short code, a password, or a public key"
+		}
+		fmt.Fprint(m.w, "  1) Send      "+send+"\n"+
 			"  2) Receive   Open a secret, or wait for one\n"+
 			"  3) Account   Status, API token, and keys\n"+
 			"  4) More      Cancel a secret, or close a reading session\n"+
@@ -139,7 +142,7 @@ func (m *menu) main() error {
 		case !errors.Is(err, errStay):
 			return err
 		}
-		if _, err := m.ask("\nPress Enter to continue. "); err != nil && !errors.Is(err, errBack) {
+		if _, err := m.line("\nPress Enter to continue. "); err != nil && !errors.Is(err, errBack) {
 			return err
 		}
 	}
@@ -282,16 +285,25 @@ func (m *menu) moreMenu() error {
 		menuItem{"Close a saved reading session", "", m.end})
 }
 
-// run executes the command and keeps its exit code.
-func (m *menu) run(command func() error) {
+// run executes the command and keeps its exit code. It fails only with errBack, and nothing was done then.
+func (m *menu) run(command func() error) error {
 	fmt.Fprintln(m.w)
-	m.code = m.a.handleResult(command())
+	err := command()
+	if errors.Is(err, errBack) {
+		return errBack
+	}
+	m.code = m.a.handleResult(err)
+	return nil
 }
 
-// stay runs a command after which the menu goes on. Its result does not become the exit code of the menu.
+// stay runs a command after which the menu goes on. Its result does not become the exit code of the menu. It fails with
+// errBack if the user went back from something that the command asked for.
 func (m *menu) stay(command func() error) error {
 	fmt.Fprintln(m.w)
 	err := command()
+	if errors.Is(err, errBack) {
+		return errBack
+	}
 	m.observe(err)
 	if errors.Is(err, ttyinput.ErrCanceled) {
 		return errStopped
@@ -336,9 +348,48 @@ func walk(screens ...func() error) error {
 	return nil
 }
 
-// ask reads one visible line. It fails with errBack for a single b.
-func (m *menu) ask(prompt string) (string, error) {
-	raw, err := ttyinput.ReadLine(m.in, m.w, prompt)
+// What the menu says above a field, and in place of it if the terminal does not pass on single keys.
+const (
+	fieldHint = "Backspace: delete a character. Esc: go back. Enter: continue."
+	plainHint = "Enter alone goes back."
+)
+
+// showHint says how to leave the next field.
+func (a *App) showHint() {
+	hint := fieldHint
+	if a.plainInput {
+		hint = plainHint
+	}
+	fmt.Fprintln(a.stderr(), hint)
+}
+
+// promptLine reads one line in the menu. It fails with errBack after Esc. If the terminal does not pass on single keys,
+// it sets plainInput. In a field, only Enter then does the same as Esc.
+func (a *App) promptLine(in *os.File, prompt string, hidden, field bool) ([]byte, error) {
+	raw, err := ttyinput.Prompt(in, a.stderr(), prompt, ttyinput.LineOptions{Hidden: hidden, Esc: !a.plainInput})
+	if errors.Is(err, ttyinput.ErrNoTextInput) {
+		a.plainInput = true
+		if field {
+			a.showHint()
+		}
+		raw, err = ttyinput.Prompt(in, a.stderr(), prompt, ttyinput.LineOptions{Hidden: hidden})
+	}
+	if errors.Is(err, ttyinput.ErrBack) || err == nil && field && a.plainInput && len(bytes.TrimSpace(raw)) == 0 {
+		return nil, errBack
+	}
+	return raw, err
+}
+
+// line reads one visible line. It fails with errBack after Esc.
+func (m *menu) line(prompt string) (string, error) {
+	raw, err := m.a.promptLine(m.in, prompt, false, false)
+	return m.answer(raw, err)
+}
+
+// field reads one visible value, in which b is a letter like any other. It returns "" for only Enter, unless that goes
+// back. The caller shows the hint before.
+func (m *menu) field(prompt string) (string, error) {
+	raw, err := m.a.promptLine(m.in, prompt, false, true)
 	return m.answer(raw, err)
 }
 
@@ -346,20 +397,38 @@ func (m *menu) ask(prompt string) (string, error) {
 func (m *menu) answer(raw []byte, err error) (string, error) {
 	defer crypto.Wipe(raw)
 	switch {
+	case err == nil:
+		return strings.TrimSpace(string(raw)), nil
+	case errors.Is(err, errBack):
+		return "", errBack
 	case errors.Is(err, ttyinput.ErrCanceled):
 		return "", errStopped
 	case errors.Is(err, ttyinput.ErrInputEnded):
 		return "", m.inputEnded(err)
 	case errors.Is(err, ttyinput.ErrLineTooLong):
 		return "", &Error{Code: ExitUsage, Message: err.Error() + "; " + m.nothingDone(), Err: err}
-	case err != nil:
-		return "", &Error{Code: ExitFile, Message: "failed to read the input; " + m.nothingDone(), Err: err}
 	}
-	answer := strings.TrimSpace(string(raw))
-	if strings.EqualFold(answer, "b") {
-		return "", errBack
+	return "", &Error{Code: ExitFile, Message: "failed to read the input; " + m.nothingDone(), Err: err}
+}
+
+// optional asks for a value that can be left out, where Enter alone in a field goes back. keep shows the current value.
+func (m *menu) optional(title, keep, enter, none, current string, ask func() (string, error)) (string, error) {
+	for {
+		fmt.Fprintf(m.w, "\n%s\n  1) Keep: %s\n  2) %s\n  3) %s\n  b) Back\n", title, keep, enter, none)
+		choice, err := m.choose("1", "123", "")
+		switch {
+		case err != nil:
+			return "", err
+		case choice == "1":
+			return current, nil
+		case choice == "3":
+			return "", nil
+		}
+		fmt.Fprintln(m.w)
+		if value, err := ask(); !errors.Is(err, errBack) {
+			return value, err
+		}
 	}
-	return answer, nil
 }
 
 func (m *menu) inputEnded(err error) error {
@@ -370,7 +439,7 @@ func (m *menu) inputEnded(err error) error {
 // Enter selects the default, which can be b.
 func (m *menu) choose(standard, choices, off string) (string, error) {
 	for {
-		answer, err := m.ask("Choose [" + standard + "]: ")
+		answer, err := m.line("Choose [" + standard + "]: ")
 		if err != nil {
 			return "", err
 		}
@@ -391,16 +460,24 @@ func (m *menu) choose(standard, choices, off string) (string, error) {
 	}
 }
 
-// confirm goes on only after y. b leads to the screen before, and everything else to the main menu.
-func (m *menu) confirm(question string) error {
-	answer, err := m.ask(question + " [y/N]: ")
-	if err != nil {
-		return err
+// yes asks a question. Every answer except y means no. Esc fails with errBack.
+func (m *menu) yes(question string) (bool, error) {
+	fmt.Fprintln(m.w)
+	if !m.a.plainInput {
+		fmt.Fprintln(m.w, "Esc: go back.")
 	}
-	if answer = strings.ToLower(answer); answer != "y" && answer != "yes" {
+	answer, err := m.line(question + " [y/N]: ")
+	answer = strings.ToLower(answer)
+	return answer == "y" || answer == "yes", err
+}
+
+// confirm goes on only after y. Esc leads to the screen before, and everything else to the main menu.
+func (m *menu) confirm(question string) error {
+	yes, err := m.yes(question)
+	if err == nil && !yes {
 		return errDeclined
 	}
-	return nil
+	return err
 }
 
 // path makes a typed path absolute, and keeps it so that no later message shows it. A shell would have replaced ~ and
@@ -424,8 +501,9 @@ func (m *menu) path(typed string) string {
 
 // existing asks for the path of a file, or also of a folder, that exists. With optional, only Enter returns "".
 func (m *menu) existing(prompt string, folders, optional bool) (string, error) {
+	m.a.showHint()
 	for {
-		answer, err := m.ask(prompt)
+		answer, err := m.field(prompt)
 		if err != nil {
 			return "", err
 		}
@@ -450,8 +528,9 @@ func (m *menu) existing(prompt string, folders, optional bool) (string, error) {
 
 // newFile asks for the path of a file that does not exist yet and is not other. With optional, only Enter returns "".
 func (m *menu) newFile(prompt, other string, optional bool) (string, error) {
+	m.a.showHint()
 	for {
-		answer, err := m.ask(prompt)
+		answer, err := m.field(prompt)
 		if err != nil {
 			return "", err
 		}
@@ -498,21 +577,29 @@ func (a *App) hidePaths(text string) string {
 	return text
 }
 
-// readHidden is ttyinput.ReadHidden. In the menu, it asks for a file with the value if the terminal cannot hide it.
-func (a *App) readHidden(f *os.File, prompt, value string) ([]byte, error) {
-	raw, err := ttyinput.ReadHidden(f, a.stderr(), prompt)
-	if !a.menu || !errors.Is(err, ttyinput.ErrNoHiddenInput) {
-		return raw, err
+// readHidden is ttyinput.ReadHidden. In the menu, it asks for a file with the value if the terminal cannot hide it. If
+// nothing has been done yet, back is set, and the user can go back from the menu, which fails with errBack.
+func (a *App) readHidden(f *os.File, prompt, value string, back bool) ([]byte, error) {
+	read := func(prompt string, hidden bool) ([]byte, error) {
+		return ttyinput.Prompt(f, a.stderr(), prompt, ttyinput.LineOptions{Hidden: hidden})
 	}
-	typed, err := ttyinput.ReadLine(f, a.stderr(), "This terminal cannot hide what you type. Path of a file with "+value+": ")
+	if a.menu && back {
+		a.showHint()
+		read = func(prompt string, hidden bool) ([]byte, error) { return a.promptLine(f, prompt, hidden, true) }
+	}
+	raw, err := read(prompt, true)
+	inFile := a.menu && errors.Is(err, ttyinput.ErrNoHiddenInput)
+	if inFile {
+		raw, err = read("This terminal cannot hide what you type.\nPath of a file with "+value+": ", false)
+	}
 	if errors.Is(err, ttyinput.ErrInputEnded) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
+	if err != nil || !inFile {
+		return raw, err
 	}
 	m := &menu{a: a}
-	raw, err = filesafe.ReadLimitedInput(m.path(strings.TrimSpace(string(typed))), nil, maxControlFileBytes)
+	raw, err = filesafe.ReadLimitedInput(m.path(strings.TrimSpace(string(raw))), nil, maxControlFileBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +630,7 @@ func (m *menu) setToken() error {
 }
 
 func (m *menu) deleteToken() error {
-	if err := m.confirm("\nDelete the saved API token from this computer?"); err != nil {
+	if err := m.confirm("Delete the saved API token from this computer?"); err != nil {
 		return err
 	}
 	return m.changeToken(func() error { return m.a.tokenDelete(m.origin) })
@@ -561,15 +648,12 @@ func (m *menu) init() error {
 		sendOnly = choice == "2"
 		return err
 	}, func() (err error) {
-		name, err = m.keyName("Name of this computer (Enter: chosen by the server): ")
+		name, err = m.keyName("Name of this computer", name)
 		return err
 	}, func() error {
 		question := "Connect this computer now? You type the setup code next."
 		if m.env.setupCode.set {
 			question = "Connect this computer now, with the setup code from " + setupCodeEnv + "?"
-		}
-		if err := m.confirm(question); err != nil {
-			return err
 		}
 		args := m.hostArgs()
 		if sendOnly {
@@ -578,8 +662,11 @@ func (m *menu) init() error {
 		if name != "" {
 			args = append(args, "--name="+name)
 		}
-		return m.changeToken(func() error {
+		connect := func() error {
 			err := m.a.runInit(m.ctx, args, m.env)
+			if errors.Is(err, errBack) {
+				return err
+			}
 			// A setup code works only once, so the next one is typed.
 			m.env.setupCode = envValue{}
 			var cliErr *Error
@@ -591,14 +678,38 @@ func (m *menu) init() error {
 				m.sendOnly = m.credential
 			}
 			return err
-		})
+		}
+		for {
+			if err := m.confirm(question); err != nil {
+				return err
+			}
+			if err := m.changeToken(connect); !errors.Is(err, errBack) {
+				return err
+			}
+		}
 	})
 }
 
-// keyName asks for a name that the server accepts, or returns "" for only Enter.
-func (m *menu) keyName(prompt string) (string, error) {
+// keyName asks for a name that the server accepts, or returns "" if the server is to choose one.
+func (m *menu) keyName(title, current string) (string, error) {
+	const byServer = "chosen by the server"
+	if !m.a.plainInput {
+		fmt.Fprintln(m.w)
+		return m.typedName(title + " (Enter: " + byServer + "): ")
+	}
+	keep := current
+	if keep == "" {
+		keep = byServer
+	}
+	return m.optional(title, keep, "Enter a name", "Let the server choose", current, func() (string, error) {
+		return m.typedName(title + ": ")
+	})
+}
+
+func (m *menu) typedName(prompt string) (string, error) {
+	m.a.showHint()
 	for {
-		answer, err := m.ask(prompt)
+		answer, err := m.field(prompt)
 		if err != nil || answer == "" {
 			return "", err
 		}
@@ -622,24 +733,22 @@ func (m *menu) keys() error {
 func (m *menu) keygen() error {
 	publish := false
 	name := ""
-	return walk(func() error {
+	return walk(func() (err error) {
 		if !m.full || m.canOnlySend() {
 			return errSkip
 		}
-		answer, err := m.ask("\nAlso publish the public key for your account? [y/N]: ")
-		answer = strings.ToLower(answer)
-		publish = answer == "y" || answer == "yes"
+		publish, err = m.yes("Also publish the public key for your account?")
 		return err
 	}, func() (err error) {
 		if !publish {
 			return errSkip
 		}
-		name, err = m.keyName("Name of the key (Enter: chosen by the server): ")
+		name, err = m.keyName("Name of the key", name)
 		return err
 	}, func() error {
-		question := "\nCreate a key pair now?"
+		question := "Create a key pair now?"
 		if publish {
-			question = "\nCreate a key pair and publish its public key now?"
+			question = "Create a key pair and publish its public key now?"
 		}
 		if err := m.confirm(question); err != nil {
 			return err
@@ -651,8 +760,7 @@ func (m *menu) keygen() error {
 				args = append(args, "--name="+name)
 			}
 		}
-		m.run(func() error { return m.a.runKeygen(m.ctx, args, m.env) })
-		return nil
+		return m.run(func() error { return m.a.runKeygen(m.ctx, args, m.env) })
 	})
 }
 
@@ -664,7 +772,7 @@ func (m *menu) publishKey() error {
 	name := ""
 	return walk(func() (err error) {
 		fmt.Fprintf(m.w, "\nPublish the public key of secrex/%s for your account\n", identityFileName)
-		name, err = m.keyName("Name of the key (Enter: chosen by the server): ")
+		name, err = m.keyName("Name of the key", name)
 		return err
 	}, func() error {
 		if err := m.confirm("Publish it now?"); err != nil {
@@ -674,8 +782,7 @@ func (m *menu) publishKey() error {
 		if name != "" {
 			args = append(args, "--name="+name)
 		}
-		m.run(func() error { return m.a.runKey(m.ctx, args, m.env) })
-		return nil
+		return m.run(func() error { return m.a.runKey(m.ctx, args, m.env) })
 	})
 }
 
@@ -725,18 +832,20 @@ func (m *menu) deleteKey() error {
 	if err != nil {
 		return err
 	}
-	m.run(func() error {
+	return m.run(func() error {
 		return m.a.runKey(m.ctx, append(append([]string{"delete"}, m.hostArgs()...), chosen.ID), m.env)
 	})
-	return nil
 }
 
-// number asks for the number of a row and returns its index.
+// number asks for the number of a row and returns its index. b goes back.
 func (m *menu) number(prompt string, rows int) (int, error) {
 	for {
-		answer, err := m.ask(prompt)
+		answer, err := m.line(prompt)
 		if err != nil {
 			return 0, err
+		}
+		if strings.EqualFold(answer, "b") {
+			return 0, errBack
 		}
 		if n, err := strconv.Atoi(answer); err == nil && n >= 1 && n <= rows {
 			return n - 1, nil
@@ -755,7 +864,9 @@ func (m *menu) end() error {
 		if err := m.confirm("Close this session? The server deletes the secret."); err != nil {
 			return err
 		}
-		m.run(func() error { return m.a.runEnd(m.ctx, append(m.hostArgs(), "--session-file="+path)) })
+		if err := m.run(func() error { return m.a.runEnd(m.ctx, append(m.hostArgs(), "--session-file="+path)) }); err != nil {
+			return err
+		}
 		if m.code == ExitOK {
 			m.template("Template", "end --session-file FILE")
 		}
@@ -773,7 +884,9 @@ func (m *menu) revoke() error {
 		if err := m.confirm("Cancel it? Nobody can open it afterwards."); err != nil {
 			return err
 		}
-		m.run(func() error { return m.a.runRevoke(m.ctx, append(m.hostArgs(), "--revoke-file="+path)) })
+		if err := m.run(func() error { return m.a.runRevoke(m.ctx, append(m.hostArgs(), "--revoke-file="+path)) }); err != nil {
+			return err
+		}
 		if m.code == ExitOK {
 			m.template("Template", "revoke --revoke-file REVOKE_FILE")
 		}
@@ -811,7 +924,7 @@ func (m *menu) receive() error {
 // askTarget reads the ID or link without showing it, because a link can contain the password.
 func (m *menu) askTarget() (secretTarget, error) {
 	for {
-		raw, err := m.a.readHidden(m.in, "Paste the ID or share link (input is hidden): ", "the ID or share link")
+		raw, err := m.a.readHidden(m.in, "Paste the ID or share link (input is hidden): ", "the ID or share link", true)
 		if err == nil && raw == nil {
 			return secretTarget{}, m.inputEnded(nil)
 		}
@@ -827,7 +940,7 @@ func (m *menu) askTarget() (secretTarget, error) {
 		case err != nil:
 			fmt.Fprintln(m.w, "This is not a complete secret ID or share link.")
 		case link.Origin != m.origin:
-			fmt.Fprintln(m.w, "This link belongs to another server. For that one, start the menu with: secrex -it --host HOST")
+			fmt.Fprintln(m.w, "This link belongs to another server. For that one, start the menu with:\n  secrex -it --host HOST")
 		default:
 			return secretTarget{id: link.ID, password: []byte(link.FragmentPassword)}, nil
 		}
@@ -845,6 +958,7 @@ func (m *menu) destination() (string, error) {
 		if err != nil || choice == "1" {
 			return "", err
 		}
+		fmt.Fprintln(m.w)
 		path, err := m.newFile("Path of the new file: ", "", false)
 		if !errors.Is(err, errBack) {
 			return path, err
@@ -854,7 +968,7 @@ func (m *menu) destination() (string, error) {
 
 // open confirms and opens one secret.
 func (m *menu) open(target secretTarget, out string) error {
-	if err := m.confirm("\nOpen " + target.id + " now? It can be opened only once."); err != nil {
+	if err := m.confirm("Open " + target.id + " now? It can be opened only once."); err != nil {
 		return err
 	}
 	args, words := m.hostArgs(), []string{"receive SECREX_ID"}
@@ -865,7 +979,9 @@ func (m *menu) open(target secretTarget, out string) error {
 	if len(target.password) > 0 {
 		env.key, env.identity = envValue{}, envValue{} // the link has everything
 	}
-	m.run(func() error { return m.a.receive(m.ctx, append(args, "--", target.id), env, target.password) })
+	if err := m.run(func() error { return m.a.receive(m.ctx, append(args, "--", target.id), env, target.password) }); err != nil {
+		return err
+	}
 	if m.code == ExitOK {
 		m.template("Template", words...)
 	}
@@ -887,7 +1003,7 @@ func (m *menu) wait() error {
 		out, err = m.destination()
 		return err
 	}, func() error {
-		if err := m.confirm("\nShow the code and wait?"); err != nil {
+		if err := m.confirm("Show the code and wait?"); err != nil {
 			return err
 		}
 		args, words := append(m.hostArgs(), waitFlag, "--expires="+expires), []string{"receive --wait --expires " + expires}
@@ -897,7 +1013,9 @@ func (m *menu) wait() error {
 		// The command creates its own key for the new secret.
 		env := m.env
 		env.key, env.identity = envValue{}, envValue{}
-		m.run(func() error { return m.a.receive(m.ctx, args, env, nil) })
+		if err := m.run(func() error { return m.a.receive(m.ctx, args, env, nil) }); err != nil {
+			return err
+		}
 		if m.code == ExitOK {
 			m.template("Template", words...)
 		}
@@ -962,7 +1080,7 @@ func (a *App) printInteractiveHelp(w io.Writer) {
   secrex -it [--host <host>]
 
 Opens a menu for people at a terminal:
-  1 Send     Text, a file, or a folder
+  1 Send     To an account, a short code, a password, or a public key
   2 Receive  Open a secret, browse the inbox, or wait with a short code
   3 Account  Status, API token, and keys
   4 More     Cancel an unread secret, or close a saved reading session
@@ -975,8 +1093,8 @@ Examples:
   secrex -it --host HOST
 
 Basic and full mode:
-  Basic  Without an API token, or with your own server. Send with a new
-         password, a short code, or a public key. Open and wait for secrets
+  Basic  Without an API token, or with your own server. Send with a password,
+         a short code, or a public key. Open and wait for secrets
   Full   With an API token for secrex.scaletag.top. Also send by email
          address, browse the inbox, and manage public keys
 
@@ -985,7 +1103,9 @@ Basic and full mode:
   setup code. The menu then goes on in full mode.
 
 Sending in 3 steps:
-  1  Who opens it?
+  1  How will they open it? By email address (full mode), with a code from
+     someone waiting now, with a password, or with their public key or GitHub
+     username
   2  What do you send?
   3  Check and confirm: y sends, o changes options, b goes back
   The options are email, expiry, an attachment, and files for the cancel code
@@ -994,9 +1114,16 @@ Sending in 3 steps:
 
 In the menu:
   Number, then Enter   Choose. Enter alone takes the choice in [brackets]
-  b                    Go back one screen
+  b                    Go back, in a numbered list. In a field, b is a letter
+  Esc                  Go back one screen, also from a field and typed text
+  Backspace            Delete the last character of a field or of the line
   y                    Go on at [y/N]. Any other answer does nothing
   Ctrl+C               Stop
+
+  With TERM=dumb, or if the terminal does not pass on single keys, Esc has no
+  function. Enter alone then goes back from a field, and text comes from a
+  file. A value that can be left out starts with a numbered list.
+  While a secret is opened or waited for, Esc does not go back. Ctrl+C stops.
 
 After an action:
   The menu goes on after: status, the list of keys, the inbox if nothing is

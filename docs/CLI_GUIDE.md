@@ -55,7 +55,7 @@ secrex -it --host secrex.example.com
 Secrex 1.2.3 - secrex.scaletag.top
 Mode: full - saved API token (checked when used)
 
-  1) Send      Text, a file, or a folder
+  1) Send      To an account, a short code, a password, or a public key
   2) Receive   Open a secret, or wait for one
   3) Account   Status, API token, and keys
   4) More      Cancel a secret, or close a reading session
@@ -65,9 +65,15 @@ Choose [1]:
 ```
 
 - Type a number and press Enter. Enter alone takes the choice in brackets.
-- `b` goes back one screen, and `q` in the main menu quits.
+- Esc goes back one screen. In a numbered list, `b` does the same. In a field, such as an email address or a path, `b` is a letter like any other.
+- Backspace deletes a character in a field. Ctrl+U deletes the whole field, and Ctrl+W the last word.
+- `q` in the main menu quits.
 - At `[y/N]`, `y` goes on. Any other answer does nothing and leads to the main menu.
 - Ctrl+C stops with exit code `130`.
+
+While a secret is being opened or waited for, Esc does not go back. This includes the prompt for its key or password.
+
+With `TERM=dumb`, or if the terminal does not pass on single keys, Esc has no function. The menu then says `Enter alone goes back.` above a field, and a value that can be left out starts with a numbered list. Text cannot be typed in step 2, only sent from a file.
 
 ### Basic and full mode
 
@@ -75,7 +81,7 @@ The second line shows the mode and the reason. The menu finds it out on this com
 
 | Mode | When | What the menu can do |
 | --- | --- | --- |
-| Basic | No API token that can be used, or your own server | Send with a new password, a short code, or a public key. Open secrets and wait for them. Create a key pair |
+| Basic | No API token that can be used, or your own server | Send with a password, a short code, or a public key. Open secrets and wait for them. Create a key pair |
 | Full | `secrex.scaletag.top` with an [API token](#api-token), saved or in `SECREX_TOKEN` | Also send by email address, email the ID, browse the inbox, and manage public keys |
 
 To go from basic to full mode, choose `3` (Account) and then:
@@ -91,7 +97,7 @@ If the server says that a token can only send, the inbox and the public keys are
 
 | Group | Basic | Full |
 | --- | --- | --- |
-| 1 Send | With a new password · Someone ready now (short code) · By public key / GitHub user | By email address (emails the ID) · Someone ready now (short code) · With a new password · By public key / GitHub user |
+| 1 Send | Give them a password · Use a code from someone waiting now · Use their public key or GitHub username | Send by email address · Use a code from someone waiting now · Give them a password · Use their public key or GitHub username |
 | 2 Receive | Open by ID or link · Wait with a short code | Browse inbox · Open by ID or link · Wait with a short code |
 | 3 Account | Enter an API token · Connect with a setup code · Create a local key pair · Check status. With your own server: only the last two | Check status · Manage public keys · API token (replace or delete) · Re-connect with a setup code |
 | 4 More | Cancel an unread secret · Close a saved reading session | The same |
@@ -100,7 +106,7 @@ If the server says that a token can only send, the inbox and the public keys are
 
 In this example, a file goes to someone with an account. Choose `1` (Send).
 
-1. **Who opens it?** Choose `1` and type the email address of the account.
+1. **How will they open it?** Choose `1` and type the email address of the account.
 2. **What do you send?** Choose `2` and type the path of the file.
 3. **Check and confirm.** The menu shows what it will do:
 
@@ -229,7 +235,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--email` | Together with `--to`: emails the ID and instructions to the same address. Works only with the closed-source server and needs an API token or `--oidc-rule`. |
 | `--key-file key.txt` | Encrypts with the [preset key](#use-a-preset-key) in this file instead of a new random password. `-` reads it from stdin. Works only with the closed-source server. |
 | `--to-key recipient.txt` | Encrypts for the [public key](#public-keys) given here, or for all public keys in this file, instead of using a password. Can be used more than once. |
-| `--to-github octocat` | Encrypts for the public SSH keys of this GitHub user instead of using a password. Can be used more than once. |
+| `--to-github octocat` | Encrypts for the `ssh-ed25519` and `ssh-rsa` keys of this GitHub user instead of using a password. Can be used more than once. |
 | `--to-code ABCD-EFGH-2345` | Encrypts for the recipient who waits with this [code](#send-with-a-code) instead of using a password. |
 | `--to sam@example.com` | Encrypts for the [public keys of the account](#public-keys-of-an-account) with this email address instead of using a password. Works only with the closed-source server and needs no token. With a token, your account's [confirmed key](#deliver-a-public-key-without-an-account) for this address comes first. |
 | `--oidc-rule sxg_...` | Signs in with a GitHub Actions rule instead of an API token. See [Use Secrex in CI](CI.md). |

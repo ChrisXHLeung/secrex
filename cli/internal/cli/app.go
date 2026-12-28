@@ -36,6 +36,9 @@ type App struct {
 
 	// menu says that the command was started from the menu of 'secrex -it'.
 	menu bool
+	// plainInput says that the menu cannot read single keys from the terminal. Esc then has no function, and text cannot
+	// be typed.
+	plainInput bool
 	// typedPaths are the paths that the user typed in the menu. They are never shown.
 	typedPaths []string
 	// sendOnlySeen says that 'secrex status' found a token that can only send.
@@ -508,7 +511,7 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 		}
 	}
 	if typedInput != nil {
-		textBytes, err = a.readTypedText(typedInput, textPrompt)
+		textBytes, err = a.readTypedText(typedInput, textPrompt, false)
 		if err != nil {
 			return err
 		}
@@ -1230,10 +1233,11 @@ Usage:
   open-source server, add --host HOST to each command.
 
 Menu modes:
-  Basic  Without an API token, or with --host HOST. Send with a new
-         password, a short code, or a public key. Open and wait for secrets
+  Basic  Without an API token, or with --host HOST. Send with a password,
+         a short code, or a public key. Open and wait for secrets
   Full   With an API token for secrex.scaletag.top. Also send by email
          address, browse the inbox, and manage public keys
+  Esc goes back one screen. b does the same in a numbered list
 
 Examples (replace the words in capitals):
   secrex send --to EMAIL --email --message-file FILE
@@ -1282,7 +1286,7 @@ Recipient mode (choose one):
   --to <email>            Public keys of the account with this address
                           (secrex.scaletag.top only; at most 1d)
   --to-key <key|path>     A public key, or a file with one per line
-  --to-github <user name> The public SSH keys of a GitHub user
+  --to-github <user name> Their ssh-ed25519 and ssh-rsa keys on GitHub
                           --to-key and --to-github can be combined and
                           repeated
   --to-code <code>        The recipient waiting with this code

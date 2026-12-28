@@ -8,8 +8,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
@@ -41,6 +43,17 @@ const (
 	utf8CodePage = 65001
 	// widthLifetime is how long the width of a Git Bash terminal is taken to be the same.
 	widthLifetime = 3 * time.Second
+
+	keyEvent = 1 // the type of an inputRecord
+	// Virtual key codes.
+	altKey     = 0x12
+	escKey     = 0x1b
+	numpadZero = 0x60
+	numpadNine = 0x69
+	// leftAltPressed is a bit of inputRecord.controlKeys.
+	leftAltPressed = 0x0002
+	// keyWaitMillis is how long a wait for a key lasts until it checks whether the reading was given up.
+	keyWaitMillis = 100
 )
 
 // resumeSignals is empty, because Windows does not suspend processes.
@@ -54,6 +67,7 @@ var (
 	procSetConsoleCursorPosition     = kernel32.NewProc("SetConsoleCursorPosition")
 	procGetNumberOfConsoleInputs     = kernel32.NewProc("GetNumberOfConsoleInputEvents")
 	procFlushConsoleInputBuffer      = kernel32.NewProc("FlushConsoleInputBuffer")
+	procReadConsoleInput             = kernel32.NewProc("ReadConsoleInputW")
 	procPeekNamedPipe                = kernel32.NewProc("PeekNamedPipe")
 	procGetConsoleCP                 = kernel32.NewProc("GetConsoleCP")
 	procSetConsoleCP                 = kernel32.NewProc("SetConsoleCP")
@@ -118,6 +132,30 @@ func suspend(<-chan os.Signal) bool {
 	return false
 }
 
+// timedReads: stty cannot limit how long a native program waits for the pipe behind a Git Bash terminal.
+const timedReads = false
+
+// keyGoesOn reports whether more input arrives within sequenceGap in the pipe behind a Git Bash terminal.
+func keyGoesOn(in *os.File) bool {
+	for start := time.Now(); ; time.Sleep(sequenceGap / 10) {
+		var available uint32
+		ok, _, _ := procPeekNamedPipe.Call(in.Fd(), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
+		if ok == 0 || available > 0 {
+			return true // if the terminal was closed, the read reports it
+		}
+		if time.Since(start) >= sequenceGap {
+			return false
+		}
+	}
+}
+
+// sharesScreen reports whether out goes to the terminal of in. A Windows console does not need to know.
+func sharesScreen(in *os.File, out io.Writer) bool {
+	f, ok := out.(*os.File)
+	terminal := msysTerminal(in, fromMaster)
+	return ok && terminal != "" && msysTerminal(f, toMaster) == terminal
+}
+
 // openScreen returns the output that goes to the Git Bash terminal of in.
 func openScreen(in *os.File, out io.Writer) (*os.File, error) {
 	terminal := msysTerminal(in, fromMaster)
@@ -178,15 +216,15 @@ func disableEcho(in *os.File) (func(), error) {
 	return restore, nil
 }
 
-func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, error) {
+func openTextTerminal(in *os.File, out io.Writer, options inputOptions) (*textTerminal, error) {
 	handle := syscall.Handle(in.Fd())
 	var saved uint32
 	if syscall.GetConsoleMode(handle, &saved) != nil {
-		return openMsysText(in, out, maxBytes)
+		return openMsysText(in, out, options)
 	}
 	for _, proc := range []*syscall.LazyProc{
 		procGetConsoleScreenBufferInfo, procSetConsoleCursorPosition,
-		procGetNumberOfConsoleInputs, procFlushConsoleInputBuffer,
+		procGetNumberOfConsoleInputs, procFlushConsoleInputBuffer, procReadConsoleInput,
 	} {
 		if err := proc.Find(); err != nil {
 			return nil, err
@@ -214,6 +252,10 @@ func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, 
 		if err := setConsoleMode(handle, mode); err != nil {
 			return err
 		}
+		var now uint32
+		if options.hidden && (syscall.GetConsoleMode(handle, &now) != nil || now&enableEchoInput != 0) {
+			return ErrNoHiddenInput
+		}
 		return setConsoleMode(screen, screenMode)
 	}
 	restore := func() error {
@@ -226,10 +268,22 @@ func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, 
 	c := &console{
 		in:       handle,
 		screen:   screen,
-		maxBytes: maxBytes,
-		buf:      make([]uint16, consoleReadUnits),
-		line:     make([]typedChar, 0, maxBytes+1),
+		maxBytes: options.maxBytes,
+		esc:      options.esc,
+		line:     make([]typedChar, 0, options.maxBytes+1),
 	}
+	if options.single {
+		c.hidden = options.hidden
+		return &textTerminal{
+			apply:   apply,
+			restore: restore,
+			read:    c.readLine,
+			screen:  out,
+			show:    func() {}, // never needed without resumeSignals
+			close:   func() { c.closed.Store(true) },
+		}, nil
+	}
+	c.buf = make([]uint16, consoleReadUnits)
 	return &textTerminal{
 		apply:   apply,
 		restore: restore,
@@ -243,7 +297,7 @@ func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, 
 
 // openMsysText sets up a Git Bash terminal. Git Bash converts the text for native programs to and from the code pages
 // of a hidden console, so these must be UTF-8. They usually are, unless a program has changed them.
-func openMsysText(in *os.File, out io.Writer, maxBytes int) (*textTerminal, error) {
+func openMsysText(in *os.File, out io.Writer, options inputOptions) (*textTerminal, error) {
 	pages := []struct {
 		get, set *syscall.LazyProc
 		saved    uintptr
@@ -266,8 +320,13 @@ func openMsysText(in *os.File, out io.Writer, maxBytes int) (*textTerminal, erro
 			_, _, _ = p.set.Call(page)
 		}
 	}
+	if options.esc {
+		if err := procPeekNamedPipe.Find(); err != nil {
+			return nil, err
+		}
+	}
 	setPages(false)
-	t, err := openSttyText(in, out, maxBytes)
+	t, err := openSttyText(in, out, options)
 	if err != nil {
 		setPages(true)
 		return nil, err
@@ -287,6 +346,7 @@ type console struct {
 	in       syscall.Handle
 	screen   syscall.Handle
 	maxBytes int
+	esc      bool // Esc fails with ErrBack
 	buf      []uint16
 	rest     []uint16 // the part of buf that is not processed yet
 	afterCR  bool     // the last character was a carriage return
@@ -294,6 +354,10 @@ type console struct {
 	// is refused.
 	line []typedChar
 	size int // the length of line in UTF-8
+
+	// For a single line, see readLine.
+	hidden bool // nothing is echoed
+	closed atomic.Bool
 }
 
 type typedChar struct {
@@ -325,7 +389,7 @@ func (c *console) read() (piece, error) {
 			}
 		}
 		n := 0
-		for n < len(c.rest) && !isEditingKey(c.rest[n]) {
+		for n < len(c.rest) && !isEditingKey(c.rest[n]) && (!c.esc || c.rest[n] != escapeKey) {
 			n++
 		}
 		all := n == len(c.rest)
@@ -348,6 +412,10 @@ func (c *console) read() (piece, error) {
 		key := c.rest[0]
 		c.take(1)
 		switch {
+		case key == escapeKey:
+			c.take(len(c.rest))
+			c.reset()
+			return piece{}, ErrBack
 		case isBackspace(key):
 			pressed = false
 			c.deleteLast()
@@ -364,6 +432,130 @@ func (c *console) read() (piece, error) {
 			return p, nil
 		}
 	}
+}
+
+// inputRecord is an INPUT_RECORD with a KEY_EVENT_RECORD.
+type inputRecord struct {
+	eventType   uint16
+	_           uint16
+	keyDown     int32
+	repeat      uint16
+	virtualKey  uint16
+	scanCode    uint16
+	char        uint16
+	controlKeys uint32
+}
+
+// typed returns the character of a key, or 0 for everything else. Esc has its character even if the terminal leaves it
+// out.
+func (r *inputRecord) typed() uint16 {
+	switch {
+	case r.eventType != keyEvent:
+		return 0
+	case r.keyDown == 0:
+		if r.virtualKey == altKey {
+			return r.char // Alt with a number, which is also how the console pastes characters without a key
+		}
+		return 0
+	case r.controlKeys&leftAltPressed != 0 && r.virtualKey >= numpadZero && r.virtualKey <= numpadNine:
+		return 0 // a digit of that number
+	case r.virtualKey == escKey && r.char == 0:
+		return escapeKey
+	case r.virtualKey != escKey && r.char == escapeKey:
+		return 0
+	}
+	return r.char
+}
+
+// readLine reads a single line key by key, and leaves everything after it in the console.
+func (c *console) readLine() (piece, error) {
+	defer func() {
+		if c.closed.Load() {
+			c.reset()
+		}
+	}()
+	var high uint16 // the first half of a surrogate pair
+	for {
+		var record inputRecord
+		if err := c.nextRecord(&record); err != nil {
+			return piece{}, err
+		}
+		key := record.typed()
+		for range max(record.repeat, 1) {
+			first := high
+			high = 0
+			switch {
+			case key == 0:
+				high = first
+			case key == escapeKey:
+				if c.esc {
+					c.reset()
+					return piece{}, ErrBack
+				}
+			case key == '\r', key == '\n':
+				// Ctrl+Z at the start of the line ends the input, as in every Windows console.
+				if len(c.line) > 0 && c.line[0].char == suspendKey {
+					c.reset()
+					return piece{end: textEnd}, nil
+				}
+				c.write([]rune("\r\n"))
+				p := piece{text: c.text(), end: lineEnd}
+				c.reset()
+				return p, nil
+			case key == endKey:
+				if len(c.line) == 0 || c.hidden {
+					p := piece{text: c.text(), end: textEnd}
+					c.reset()
+					return p, nil
+				}
+			case isBackspace(key):
+				c.deleteLast()
+			case key == lineKey:
+				for c.deleteLast() {
+				}
+			case key == wordKey:
+				for c.endsWithSpace(true) && c.deleteLast() {
+				}
+				for c.endsWithSpace(false) && c.deleteLast() {
+				}
+			case key >= 0xd800 && key < 0xdc00:
+				high = key
+			case key >= 0xdc00 && key < 0xe000:
+				c.add([]rune{utf16.DecodeRune(rune(first), rune(key))}, true)
+			default:
+				c.add([]rune{rune(key)}, true)
+			}
+		}
+	}
+}
+
+// nextRecord waits for the next input event of any kind. It fails with io.EOF once the reading was given up.
+func (c *console) nextRecord(record *inputRecord) error {
+	for {
+		event, err := syscall.WaitForSingleObject(c.in, keyWaitMillis)
+		if c.closed.Load() {
+			return io.EOF
+		}
+		if event == syscall.WAIT_TIMEOUT {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var n uint32
+		ok, _, err := procReadConsoleInput.Call(uintptr(c.in), uintptr(unsafe.Pointer(record)), 1, uintptr(unsafe.Pointer(&n)))
+		if ok == 0 {
+			return err
+		}
+		if n > 0 {
+			return nil
+		}
+	}
+}
+
+// endsWithSpace reports whether the line has a last character, and whether that is a space or not.
+func (c *console) endsWithSpace(space bool) bool {
+	return len(c.line) > 0 && unicode.IsSpace(c.line[len(c.line)-1].char) == space
 }
 
 func isEditingKey(u uint16) bool {
@@ -421,7 +613,9 @@ func (c *console) add(chars []rune, measure bool) {
 		c.size += utf8.RuneLen(char)
 	}
 	clear(chars)
-	c.echo(c.line[start:], measure)
+	if !c.hidden {
+		c.echo(c.line[start:], measure)
+	}
 }
 
 // echo writes characters to the screen, control characters as ^X. The console decides how wide a character
@@ -465,10 +659,10 @@ func (i screenBufferInfo) position() int {
 	return int(i.cursor.y)*int(i.size.x) + int(i.cursor.x)
 }
 
-// deleteLast deletes the last character of the line, but never a line break.
-func (c *console) deleteLast() {
+// deleteLast deletes the last character of the line, but never a line break or the prompt. It reports whether it did.
+func (c *console) deleteLast() bool {
 	if len(c.line) == 0 || c.size > c.maxBytes {
-		return
+		return false
 	}
 	last := &c.line[len(c.line)-1]
 	cells := last.cells
@@ -477,8 +671,8 @@ func (c *console) deleteLast() {
 	c.line = c.line[:len(c.line)-1]
 
 	info, ok := c.screenInfo()
-	if !ok {
-		return
+	if !ok || cells == 0 {
+		return true
 	}
 	end := info.position()
 	start := max(end-cells, 0) // the start of a long line can have left the screen buffer
@@ -488,6 +682,7 @@ func (c *console) deleteLast() {
 		c.write([]rune(strings.Repeat(" ", end-start)))
 		c.moveCursor(cursor)
 	}
+	return true
 }
 
 func (c *console) screenInfo() (info screenBufferInfo, ok bool) {

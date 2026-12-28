@@ -165,7 +165,7 @@ func (a *App) runToken(args []string) error {
 
 func (a *App) readToken(origin string) ([]byte, error) {
 	if f, ok := a.stdin().(*os.File); ok && ttyinput.IsTerminal(f) {
-		raw, err := a.readHidden(f, fmt.Sprintf("API token for %s (input is hidden): ", hostOf(origin)), "the API token")
+		raw, err := a.readHidden(f, fmt.Sprintf("API token for %s (input is hidden): ", hostOf(origin)), "the API token", true)
 		if err != nil {
 			return nil, hiddenInputError(err,
 				fmt.Sprintf("cannot hide typed input in this terminal; pass the token through stdin instead, for example: secrex token set%s < token.txt", hostArg(origin)),

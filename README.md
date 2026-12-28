@@ -60,7 +60,7 @@ secrex -it --host secrex.example.com
 Secrex 1.2.3 - secrex.example.com
 Mode: basic - accounts exist only on secrex.scaletag.top
 
-  1) Send      Text, a file, or a folder
+  1) Send      With a password, a short code, or a public key
   2) Receive   Open a secret, or wait for one
   3) Account   Status, API token, and keys
   4) More      Cancel a secret, or close a reading session
@@ -71,11 +71,13 @@ Choose [1]:
 
 For example, to send a text with a password, choose `1` (Send) and then go through 3 steps:
 
-1. **Who opens it?** Choose `1` (With a new password).
+1. **How will they open it?** Choose `1` (Give them a password).
 2. **What do you send?** Choose `1`, type the text, and press Ctrl+D twice.
 3. **Check and confirm.** Type `y` to send. `o` opens the options, for example when the secret expires.
 
 The menu then shows the ID, the password (once), and the command for the recipient.
+
+Esc goes back one screen, also while you type. Backspace deletes a character. In a numbered list, `b` goes back as well.
 
 With an API token for the [closed-source service](#the-closed-source-service-secrexscaletagtop), the menu can do more. Details: [Use the menu](docs/CLI_GUIDE.md#use-the-menu).
 

@@ -28,8 +28,21 @@ func isInteractive(f *os.File) bool {
 	return err == nil
 }
 
-func openTextTerminal(in *os.File, out io.Writer, maxBytes int) (*textTerminal, error) {
-	return openSttyText(in, out, maxBytes)
+func openTextTerminal(in *os.File, out io.Writer, options inputOptions) (*textTerminal, error) {
+	return openSttyText(in, out, options)
+}
+
+// timedReads: stty can limit how long a read waits.
+const timedReads = true
+
+// keyGoesOn is not needed with timedReads.
+func keyGoesOn(*os.File) bool { return true }
+
+// sharesScreen reports whether out is a terminal, and not a file or a device without a screen.
+func sharesScreen(_ *os.File, out io.Writer) bool {
+	f, ok := out.(*os.File)
+	var size struct{ rows, columns, x, y uint16 }
+	return ok && ioctl(f, syscall.TIOCGWINSZ, unsafe.Pointer(&size)) == nil
 }
 
 // canSuspend: Ctrl+Z works in terminals that stty sets up.

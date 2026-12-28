@@ -15,7 +15,9 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/ttyinput"
 )
 
-const menuTextPrompt = "\nType or paste the text, then press Ctrl+D to finish (twice if not on a new\nline) or Ctrl+C to cancel. Nothing is sent until you confirm.\n"
+const menuTextPrompt = "\nType or paste the text. Nothing is sent until you confirm.\n" +
+	"Press Ctrl+D twice if the cursor is not on a new line.\n" +
+	"Ctrl+D: finish typing. Esc: go back.\n"
 
 // recipientMode is a way to choose who can open a secret.
 type recipientMode int
@@ -29,8 +31,9 @@ const (
 
 // sendPlan is what the user chose to send. A path is empty if it was not given.
 type sendPlan struct {
-	m    *menu
-	mode recipientMode
+	m       *menu
+	mode    recipientMode
+	started bool // whether mode is set
 
 	email     string // for toAccount
 	code      string // for toCode
@@ -44,43 +47,77 @@ type sendPlan struct {
 	emailID      bool   // --email
 	emailTo      string // --email-to
 	expires      string
+	expirySet    bool // whether the user chose expires
 	revokeFile   string
 	passwordFile string // for toPassword
 }
 
-// sendMenu is the first of the three steps.
+// sendMenu is the first of the three steps. Going back to it keeps what the user has chosen, as far as it still applies.
 func (m *menu) sendMenu() error {
+	p := &sendPlan{m: m}
+	defer func() { crypto.Wipe(p.text) }()
 	to := func(mode recipientMode) func() error {
-		return func() error { return m.send(mode) }
+		return func() error { return p.start(mode) }
 	}
-	password := menuItem{"With a new password", "", to(toPassword)}
-	code := menuItem{"Someone ready now (short code)", "", to(toCode)}
-	keys := menuItem{"By public key / GitHub user", "", to(toKeys)}
-	const title = "Step 1/3: Who opens it?"
+	password := menuItem{"Give them a password\n" +
+		"     Secrex makes a password for you to share with them. No account needed.", "", to(toPassword)}
+	code := menuItem{"Use a code from someone waiting now\n" +
+		"     They run 'secrex receive --wait' and give you the code on their screen.", "", to(toCode)}
+	keys := menuItem{"Use their public key or GitHub username\n" +
+		"     Opens with their own private key (age or SSH). No account needed.", "", to(toKeys)}
+	const title = "Step 1/3: How will they open it?"
 	if !m.full {
 		return m.pick(title, password, code, keys)
 	}
-	return m.pick(title, menuItem{"By email address (emails the ID)", "", to(toAccount)}, code, password, keys)
+	return m.pick(title, menuItem{"Send by email address (Secrex account or saved contact)\n" +
+		"     Opens with their matching private key. Email sends them the ID.", "", to(toAccount)}, code, password, keys)
 }
 
-func (m *menu) send(mode recipientMode) error {
+func (p *sendPlan) start(mode recipientMode) error {
+	m := p.m
 	if err := m.env.checkRemoved(); err != nil {
 		return err
 	}
-	p := &sendPlan{m: m, mode: mode, expires: "7d"}
-	if mode == toAccount {
-		p.emailID, p.expires = true, "1d"
+	if !p.started || p.mode != mode {
+		p.switchTo(mode)
 	}
-	defer func() { crypto.Wipe(p.text) }()
+	if mode == toPassword {
+		fmt.Fprint(m.w, "\nSend with a new password\n"+
+			"A new password is made when you send. It is shown once after sending,\n"+
+			"or saved to a file (Options). Give the recipient the ID and the password.\n")
+	}
 	return walk(p.askRecipient, p.askContent, p.check)
 }
 
+// switchTo clears the recipient, and the options that do not apply to the new way to send.
+func (p *sendPlan) switchTo(mode recipientMode) {
+	p.started, p.mode = true, mode
+	p.email, p.code, p.publicKey, p.github = "", "", "", ""
+	p.emailID = mode == toAccount
+	if mode == toAccount || mode == toCode {
+		p.emailTo = ""
+	}
+	if mode != toPassword {
+		p.passwordFile = ""
+	}
+	switch {
+	case mode == toAccount && (!p.expirySet || p.expires == "7d"): // 1 day is the longest for an account
+		p.expires = "1d"
+	case !p.expirySet:
+		p.expires = "7d"
+	}
+}
+
 func (p *sendPlan) askRecipient() (err error) {
+	m := p.m
 	switch p.mode {
 	case toAccount:
-		p.email, err = p.m.address("Email address of the account: ", false)
+		fmt.Fprintf(m.w, "\nSend by email address (%s)\n"+
+			"For a Secrex account or a saved contact. They open it with their matching\n"+
+			"private key. Email sends them the ID.\n", hostOf(m.origin))
+		p.email, err = m.address("Recipient's account email: ", false)
 	case toCode:
-		p.code, err = p.m.waitCode()
+		p.code, err = m.waitCode()
 	case toKeys:
 		err = p.askKeys()
 	default:
@@ -93,7 +130,7 @@ func (p *sendPlan) askContent() error {
 	m := p.m
 	for {
 		note, standard, off := "", "1", ""
-		if m.noEditor {
+		if m.a.plainInput {
 			note, standard, off = "  (not available in this terminal)", "3", "1"
 		}
 		fmt.Fprintf(m.w, "\nStep 2/3: What do you send?\n"+
@@ -109,17 +146,19 @@ func (p *sendPlan) askContent() error {
 		p.text, p.textFile, p.attachment = nil, "", ""
 		switch choice {
 		case "1":
-			p.text, err = m.a.readTypedText(m.in, menuTextPrompt)
+			p.text, err = m.a.readTypedText(m.in, menuTextPrompt, true)
 			var cliErr *Error
 			switch {
 			case err == nil:
 				return nil
+			case errors.Is(err, errBack):
+				continue
 			case errors.Is(err, ttyinput.ErrCanceled):
 				return errStopped
 			case errors.Is(err, ttyinput.ErrInputEnded):
 				return m.inputEnded(err)
 			case errors.Is(err, ttyinput.ErrNoTextInput):
-				m.noEditor = true
+				m.a.plainInput = true
 				continue
 			case errors.As(err, &cliErr) && cliErr.Code == ExitUsage: // no text, or too much
 				fmt.Fprintf(m.w, "%s\n", err)
@@ -127,8 +166,10 @@ func (p *sendPlan) askContent() error {
 			}
 			return err
 		case "2":
+			fmt.Fprintln(m.w)
 			p.attachment, err = m.existing("Path of the file or folder (one; put several files in a folder): ", true, false)
 		default:
+			fmt.Fprintln(m.w)
 			p.textFile, err = m.existing("Path of the text file: ", false, false)
 		}
 		if !errors.Is(err, errBack) {
@@ -141,8 +182,9 @@ func (p *sendPlan) hasText() bool { return p.text != nil || p.textFile != "" }
 
 // address asks for one email address. With optional, only Enter returns "".
 func (m *menu) address(prompt string, optional bool) (string, error) {
+	m.a.showHint()
 	for {
-		answer, err := m.ask(prompt)
+		answer, err := m.field(prompt)
 		if err != nil || answer == "" && optional {
 			return "", err
 		}
@@ -154,8 +196,12 @@ func (m *menu) address(prompt string, optional bool) (string, error) {
 }
 
 func (m *menu) waitCode() (string, error) {
+	fmt.Fprintf(m.w, "\nSend to someone ready now\n"+
+		"They run this command and give you the code on their screen:\n"+
+		"  secrex receive --wait%s\n", hostArg(m.origin))
+	m.a.showHint()
 	for {
-		answer, err := m.ask("Code shown by the recipient (for example ABCD-EFGH-2345): ")
+		answer, err := m.field("Code from their screen: ")
 		if err != nil {
 			return "", err
 		}
@@ -170,8 +216,9 @@ func (m *menu) waitCode() (string, error) {
 func (p *sendPlan) askKeys() error {
 	m := p.m
 	for {
-		fmt.Fprint(m.w, "\n  1) Public key or key file\n"+
-			"  2) GitHub user name\n"+
+		fmt.Fprint(m.w, "\nUse their public key or GitHub username\n"+
+			"  1) Enter their public key or choose a public-key file\n"+
+			"  2) Enter their GitHub username to use their public SSH keys\n"+
 			"  b) Back\n")
 		choice, err := m.choose("1", "12", "")
 		if err != nil {
@@ -190,8 +237,10 @@ func (p *sendPlan) askKeys() error {
 }
 
 func (m *menu) publicKeyOrFile() (string, error) {
+	fmt.Fprintln(m.w, "\nThey open it with the matching private key. No Secrex account needed.")
+	m.a.showHint()
 	for {
-		answer, err := m.ask("Public key (age1..., ssh-ed25519 ...) or path of a key file: ")
+		answer, err := m.field("Their public key, or a file with one public key per line: ")
 		if err != nil {
 			return "", err
 		}
@@ -212,15 +261,18 @@ func (m *menu) publicKeyOrFile() (string, error) {
 }
 
 func (m *menu) githubUser() (string, error) {
+	fmt.Fprintln(m.w, "\nSecrex uses their public Ed25519 or RSA SSH keys from GitHub.\n"+
+		"They open it with a matching private key, not by signing in to GitHub.")
+	m.a.showHint()
 	for {
-		answer, err := m.ask("GitHub user name: ")
+		answer, err := m.field("Their GitHub username: ")
 		if err != nil {
 			return "", err
 		}
 		if transport.IsValidGitHubUsername(answer) {
 			return answer, nil
 		}
-		fmt.Fprintln(m.w, "A GitHub user name has at most 39 letters, digits, hyphens, and underscores.")
+		fmt.Fprintln(m.w, "A GitHub username has at most 39 letters, digits, hyphens, and underscores.")
 	}
 }
 
@@ -229,7 +281,7 @@ func (p *sendPlan) check() error {
 	m := p.m
 	for {
 		p.show()
-		answer, err := m.ask("Choose [n]: ")
+		answer, err := m.line("Choose [n]: ")
 		if err != nil {
 			return err
 		}
@@ -240,6 +292,8 @@ func (p *sendPlan) check() error {
 			if err := p.options(); err != nil {
 				return err
 			}
+		case "b":
+			return errBack
 		case "", "n", "no", "q":
 			fmt.Fprintln(m.w, "Nothing was sent.")
 			return errStay
@@ -327,23 +381,17 @@ func (p *sendPlan) options() error {
 			}
 			fmt.Fprintf(m.w, "  %s) %-32s %s\n", number, label, value)
 		}
-		yes := func(on bool) string {
-			if on {
-				return "yes"
-			}
-			return "no"
-		}
 		other := "no"
 		if p.emailTo != "" {
 			other = p.emailTo
 		}
 		fmt.Fprintln(m.w, "\nOptions")
-		row("1", "Email the ID to the account", yes(p.emailID), emailID)
+		row("1", "Email the ID to the account", yesNo(p.emailID), emailID)
 		row("2", "Email the ID to another address", other, emailTo)
 		row("3", "When it expires", p.expires, "")
-		row("4", "Attach a file or folder", yes(p.hasText() && p.attachment != ""), attachment)
-		row("5", "Save a cancel code to a file", yes(p.revokeFile != ""), "")
-		row("6", "Save the password to a file", yes(p.passwordFile != ""), password)
+		row("4", "Attach a file or folder", yesNo(p.hasText() && p.attachment != ""), attachment)
+		row("5", "Save a cancel code to a file", yesNo(p.revokeFile != ""), "")
+		row("6", "Save the password to a file", yesNo(p.passwordFile != ""), password)
 		fmt.Fprintln(m.w, "  b) Back to the check")
 		choice, err := m.choose("b", "123456", off)
 		if errors.Is(err, errBack) {
@@ -358,9 +406,25 @@ func (p *sendPlan) options() error {
 	}
 }
 
+// yesNo shows whether an option is on.
+func yesNo(on bool) string {
+	if on {
+		return "yes"
+	}
+	return "no"
+}
+
 // change asks for the new value of one option. With errBack, the option stays as it was.
 func (p *sendPlan) change(option string) error {
 	m := p.m
+	// value asks for a value with a prompt, or first with a list where only Enter goes back.
+	value := func(title, prompt, enter, keep, current string, ask func(prompt string) (string, error)) (string, error) {
+		if m.a.plainInput {
+			return m.optional(title, keep, enter, "None", current, func() (string, error) { return ask(prompt + ": ") })
+		}
+		fmt.Fprintln(m.w)
+		return ask(prompt + " (Enter for none): ")
+	}
 	switch option {
 	case "1":
 		p.emailID = !p.emailID
@@ -369,7 +433,12 @@ func (p *sendPlan) change(option string) error {
 			fmt.Fprintln(m.w, "Option 2 is now off. Only one address gets the ID.")
 		}
 	case "2":
-		address, err := m.address("Email address (Enter for none): ", true)
+		keep := p.emailTo
+		if keep == "" {
+			keep = "no"
+		}
+		address, err := value("Email the ID to another address", "Email address", "Enter an email address", keep, p.emailTo,
+			func(prompt string) (string, error) { return m.address(prompt, true) })
 		if err != nil {
 			return err
 		}
@@ -381,19 +450,22 @@ func (p *sendPlan) change(option string) error {
 	case "3":
 		return p.askExpiry()
 	case "4":
-		path, err := m.existing("Path of the file or folder (Enter for none): ", true, true)
+		path, err := value("Attach a file or folder", "Path of the file or folder", "Enter a path", yesNo(p.attachment != ""), p.attachment,
+			func(prompt string) (string, error) { return m.existing(prompt, true, true) })
 		if err != nil {
 			return err
 		}
 		p.attachment = path
 	case "5":
-		path, err := m.newFile("Path of a new file for the cancel code (Enter for none): ", p.passwordFile, true)
+		path, err := value("Save a cancel code to a file", "Path of a new file for the cancel code", "Enter a path", yesNo(p.revokeFile != ""), p.revokeFile,
+			func(prompt string) (string, error) { return m.newFile(prompt, p.passwordFile, true) })
 		if err != nil {
 			return err
 		}
 		p.revokeFile = path
 	default:
-		path, err := m.newFile("Path of a new file for the password (Enter for none): ", p.revokeFile, true)
+		path, err := value("Save the password to a file", "Path of a new file for the password", "Enter a path", yesNo(p.passwordFile != ""), p.passwordFile,
+			func(prompt string) (string, error) { return m.newFile(prompt, p.revokeFile, true) })
 		if err != nil {
 			return err
 		}
@@ -414,7 +486,7 @@ func (p *sendPlan) askExpiry() error {
 	fmt.Fprintln(p.m.w, "  b) Back")
 	choice, err := p.m.choose("1", "1234"[:len(values)], "")
 	if err == nil {
-		p.expires = values[choice[0]-'1']
+		p.expires, p.expirySet = values[choice[0]-'1'], true
 	}
 	return err
 }
@@ -425,7 +497,9 @@ func (p *sendPlan) send() error {
 	env := m.env
 	env.key = envValue{} // the user chose how the secret is encrypted
 	env.guest = !m.full
-	m.run(func() error { return m.a.send(m.ctx, args, env, p.text) })
+	if err := m.run(func() error { return m.a.send(m.ctx, args, env, p.text) }); err != nil {
+		return err
+	}
 	switch m.code {
 	case ExitOK:
 		m.template("Template for the same send", words...)

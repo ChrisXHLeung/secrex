@@ -24,6 +24,8 @@ const (
 	sequenceGap = 100 * time.Millisecond
 	// narrowest is a width that no terminal is expected to be below. Shorter lines never wrap.
 	narrowest = 20
+	// closedReads is how many reads in a row have to return nothing at once until the terminal counts as closed.
+	closedReads = 10
 )
 
 // The part of an escape sequence that has arrived.
@@ -41,7 +43,7 @@ const (
 // openSttyText sets a terminal up with the system stty, which also understands Git Bash terminals. The terminal then
 // passes every key on at once and shows nothing, because terminals erase only half of a wide character. An editor
 // shows what is typed.
-func openSttyText(in *os.File, out io.Writer, maxBytes int) (*textTerminal, error) {
+func openSttyText(in *os.File, out io.Writer, options inputOptions) (*textTerminal, error) {
 	screen, err := openScreen(in, out)
 	if err != nil {
 		return nil, err
@@ -51,9 +53,16 @@ func openSttyText(in *os.File, out io.Writer, maxBytes int) (*textTerminal, erro
 	if err != nil || saved == "" {
 		return nil, ErrNoTextInput
 	}
+	// Where Esc has a function, a read returns nothing after sequenceGap without input (stty counts in tenths of a
+	// second). Otherwise, it waits.
+	timed := options.esc && timedReads
+	least, pause := "1", "0"
+	if timed {
+		least, pause = "0", "1"
+	}
 	apply := func() error {
 		// Line breaks must arrive as they are, because a pasted CRLF is only one.
-		if _, err := runStty(in, "-icanon", "-echo", "isig", "min", "1", "time", "0", "-icrnl", "-inlcr", "-igncr"); err != nil {
+		if _, err := runStty(in, "-icanon", "-echo", "isig", "min", least, "time", pause, "-icrnl", "-inlcr", "-igncr"); err != nil {
 			return err
 		}
 		// Not every stty knows these, and typing works without them. Without quit, Ctrl+\ would end the process and
@@ -68,6 +77,9 @@ func openSttyText(in *os.File, out io.Writer, maxBytes int) (*textTerminal, erro
 			for _, setting := range optional {
 				_, _ = runStty(in, setting...)
 			}
+		}
+		if options.hidden && !echoIsOff(in) {
+			return ErrNoHiddenInput
 		}
 		return nil
 	}
@@ -87,16 +99,25 @@ func openSttyText(in *os.File, out io.Writer, maxBytes int) (*textTerminal, erro
 	if os.Getenv("TERM") == "dumb" {
 		width = func(bool) int { return 0 } // the cursor cannot be moved to another row
 	}
+	size := textReadBytes
+	if options.single {
+		size = utf8.UTFMax
+	}
 	e := &editor{
 		in:       in,
 		screen:   screen,
 		width:    width,
-		maxBytes: maxBytes,
-		buf:      make([]byte, textReadBytes),
-		line:     make([]byte, 0, maxBytes+utf8.UTFMax),
+		maxBytes: options.maxBytes,
+		single:   options.single,
+		hidden:   options.hidden,
+		esc:      options.esc,
+		timed:    timed,
+		buf:      make([]byte, size),
+		line:     make([]byte, 0, len(options.prompt)+options.maxBytes+utf8.UTFMax),
 		at:       drawing{out: make([]byte, 0, screenBytes)},
 	}
 	e.at.width = width(true)
+	e.startAfter(options.prompt)
 	return &textTerminal{
 		apply:   apply,
 		restore: restore,
@@ -116,6 +137,10 @@ type editor struct {
 	// only if the exact width matters.
 	width    func(exact bool) int
 	maxBytes int
+	single   bool // for a single line, only as much is read as belongs to it
+	hidden   bool // only the prompt is shown
+	esc      bool // Esc alone fails with ErrBack
+	timed    bool // a read returns nothing after sequenceGap without input
 	closed   atomic.Bool
 
 	mu      sync.Mutex // held except while waiting for input
@@ -125,10 +150,14 @@ type editor struct {
 	pressed bool   // Ctrl+D was the last key
 	escape  escapeState
 	arrived time.Time // when the last input arrived
+	empty   int       // how many reads in a row returned nothing at once
 
 	// line is the unfinished line. Once it is longer than maxBytes, it no longer changes, so that the text is refused.
 	line    []byte
 	symbols []int // where each symbol starts in line, see joins
+	// The first symbols of a single line are the prompt. They are never deleted or returned.
+	promptSymbols int
+	promptBytes   int
 
 	// at is the cursor after the first drawn symbols, and the output that is not written yet. The first kept of them
 	// are still the same in line.
@@ -153,7 +182,7 @@ func (e *editor) read() (piece, error) {
 			if p.end == unfinished {
 				continue
 			}
-			if p.end != lineEnd {
+			if p.end != lineEnd || e.single {
 				if err := e.flush(); err != nil {
 					clear(p.text)
 					return piece{}, err
@@ -177,12 +206,40 @@ func (e *editor) fill() error {
 	kept := copy(e.buf, e.rest)
 	clear(e.buf[kept:])
 	e.rest = e.buf[:kept]
+	free := e.buf[kept:]
+	if e.single {
+		free = free[:1]
+	}
+	afterEsc := e.esc && e.escape == escapeOnly && kept == 0
 	e.mu.Unlock()
-	n, err := e.in.Read(e.buf[kept:])
+	started := time.Now()
+	alone := afterEsc && !e.timed && !keyGoesOn(e.in)
+	n, err := 0, error(nil)
+	if !alone {
+		n, err = e.in.Read(free)
+	}
 	e.mu.Lock()
 	if e.closed.Load() {
 		return io.EOF
 	}
+	if alone {
+		return ErrBack
+	}
+	if n == 0 && e.timed && (err == nil || err == io.EOF) {
+		// Nothing was typed in time. Only a closed terminal returns nothing again and again without waiting.
+		if time.Since(started) >= sequenceGap/2 {
+			e.empty = 0
+			if afterEsc {
+				return ErrBack
+			}
+			return nil
+		}
+		if e.empty++; e.empty < closedReads {
+			return nil
+		}
+		return io.EOF
+	}
+	e.empty = 0
 	if n == 0 {
 		if err == nil {
 			err = io.EOF
@@ -216,10 +273,13 @@ func (e *editor) key() piece {
 		e.afterCR = char == '\r'
 		return e.finish(lineEnd)
 	case endKey:
-		if len(e.line) == 0 || pressed {
+		empty := len(e.symbols) == e.promptSymbols
+		switch {
+		case empty || pressed || e.single && e.hidden:
 			return e.finish(textEnd)
+		case !e.single:
+			e.pressed = true
 		}
-		e.pressed = true
 	case suspendKey:
 		if canSuspend {
 			e.draw()
@@ -228,13 +288,13 @@ func (e *editor) key() piece {
 	case '\b', 0x7f:
 		e.delete(len(e.symbols) - 1)
 	case lineKey:
-		e.delete(0)
+		e.delete(e.promptSymbols)
 	case wordKey:
 		n := len(e.symbols)
-		for n > 0 && e.isSpace(n-1) {
+		for n > e.promptSymbols && e.isSpace(n-1) {
 			n--
 		}
-		for n > 0 && !e.isSpace(n-1) {
+		for n > e.promptSymbols && !e.isSpace(n-1) {
 			n--
 		}
 		e.delete(n)
@@ -278,7 +338,7 @@ func (e *editor) finish(end pieceEnd) piece {
 	if end == lineEnd {
 		e.at.write([]byte("\r\n"))
 	}
-	p := piece{text: bytes.Clone(e.line), end: end}
+	p := piece{text: bytes.Clone(e.line[e.promptBytes:]), end: end}
 	e.reset()
 	return p
 }
@@ -288,7 +348,19 @@ func (e *editor) reset() {
 	clear(e.line)
 	e.line = e.line[:0]
 	e.symbols = e.symbols[:0]
+	e.promptSymbols, e.promptBytes = 0, 0
 	e.restart()
+}
+
+// startAfter starts the line after the prompt, which the caller prints in the first column.
+func (e *editor) startAfter(prompt string) {
+	for _, char := range prompt {
+		e.add(char, utf8.AppendRune(nil, char))
+	}
+	e.promptSymbols, e.promptBytes = len(e.symbols), len(e.line)
+	d := e.layout(e.promptSymbols, e.at.width)
+	e.at.row, e.at.col, e.at.unsure = d.row, d.col, d.unsure
+	e.drawn, e.kept = e.promptSymbols, e.promptSymbols
 }
 
 // restart forgets what has been drawn.
@@ -310,11 +382,11 @@ func (e *editor) isSpace(i int) bool {
 }
 
 func (e *editor) add(char rune, raw []byte) {
-	if len(e.line) > e.maxBytes {
+	if e.tooLong() {
 		return
 	}
 	valid := char != utf8.RuneError || len(raw) > 1
-	if last := len(e.symbols) - 1; last >= 0 && valid && joins(e.symbol(last), char) {
+	if last := len(e.symbols) - 1; last >= e.promptSymbols && valid && joins(e.symbol(last), char) {
 		e.change(last)
 	} else {
 		e.symbols = append(e.symbols, len(e.line))
@@ -322,9 +394,14 @@ func (e *editor) add(char rune, raw []byte) {
 	e.line = append(e.line, raw...)
 }
 
-// delete deletes all symbols from the given one on, but never a line break.
+// tooLong reports whether the line no longer changes.
+func (e *editor) tooLong() bool {
+	return len(e.line)-e.promptBytes > e.maxBytes
+}
+
+// delete deletes all symbols from the given one on, but never a line break or the prompt.
 func (e *editor) delete(from int) {
-	if from < 0 || from >= len(e.symbols) || len(e.line) > e.maxBytes {
+	if from < e.promptSymbols || from >= len(e.symbols) || e.tooLong() {
 		return
 	}
 	e.change(from)
@@ -368,16 +445,19 @@ func (e *editor) layout(n, width int) drawing {
 
 // draw brings the screen up to date with the line.
 func (e *editor) draw() {
+	n := len(e.symbols)
+	if e.hidden {
+		n = e.promptSymbols
+	}
 	if e.kept < e.drawn {
 		e.redraw()
-	} else if e.drawn < len(e.symbols) {
+	} else if e.drawn < n {
 		e.resize(false)
 	}
-	for i := e.drawn; i < len(e.symbols); i++ {
+	for i := e.drawn; i < n; i++ {
 		e.at.symbol(e.symbol(i))
 	}
-	e.drawn = len(e.symbols)
-	e.kept = e.drawn
+	e.drawn, e.kept = n, n
 }
 
 // redraw goes back to the end of the kept symbols. It writes their last row again instead of only moving the cursor,

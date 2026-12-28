@@ -23,7 +23,7 @@ func (a *App) readTypedKey(consequence string) ([]byte, error) {
 	if !ok || !ttyinput.IsTerminal(f) {
 		return nil, &Error{Code: ExitUsage, Message: fmt.Sprintf("cannot ask for the key because stdin is not a terminal; use %s <path|-> or %s", keyFlag, keyEnv)}
 	}
-	raw, err := a.readHidden(f, "Extraction key or password (input is hidden): ", "the key or password")
+	raw, err := a.readHidden(f, "Extraction key or password (input is hidden): ", "the key or password", false)
 	if err != nil {
 		return nil, hiddenInputError(err,
 			fmt.Sprintf("cannot hide typed input in this terminal; use %s <path> or %s instead", keyFlag, keyEnv),
@@ -33,8 +33,7 @@ func (a *App) readTypedKey(consequence string) ([]byte, error) {
 	if raw == nil {
 		return nil, &Error{Code: ExitUsage, Message: "input ended" + consequence}
 	}
-	// A Windows console ends a line with CRLF, of which only the LF is removed.
-	return bytes.TrimSuffix(raw, []byte("\r")), nil
+	return raw, nil
 }
 
 // askKey passes typed keys to try until one is accepted. After a failure, try returns a hint if typing the
@@ -61,6 +60,8 @@ func (a *App) askKey(consequence string, try func(key []byte) (hint string, err 
 // hiddenInputError maps a ttyinput error to a CLI error.
 func hiddenInputError(err error, notHidden, consequence, readFailed string) error {
 	switch {
+	case errors.Is(err, errBack):
+		return err
 	case errors.Is(err, ttyinput.ErrNoHiddenInput):
 		return &Error{Code: ExitUsage, Message: notHidden, Err: err}
 	case errors.Is(err, ttyinput.ErrCanceled), errors.Is(err, ttyinput.ErrLineTooLong):
@@ -84,11 +85,13 @@ func (a *App) interactiveOutput() bool {
 	return isTerminalWriter(a.stdout()) && isTerminalWriter(a.stderr())
 }
 
-// readTypedText asks for the text of a new secret.
-func (a *App) readTypedText(in *os.File, prompt string) ([]byte, error) {
-	text, err := ttyinput.ReadText(in, a.stderr(), prompt, crypto.MaxTextBytes)
+// readTypedText asks for the text of a new secret. With back, Esc fails with errBack.
+func (a *App) readTypedText(in *os.File, prompt string, back bool) ([]byte, error) {
+	text, err := ttyinput.ReadText(in, a.stderr(), prompt, crypto.MaxTextBytes, back)
 	switch {
 	case err == nil:
+	case errors.Is(err, ttyinput.ErrBack):
+		return nil, errBack
 	case errors.Is(err, ttyinput.ErrNoTextInput):
 		return nil, &Error{Code: ExitUsage, Message: err.Error() + "; save the text in a file and use --message-file <path>" + nothingCreated, Err: err}
 	case errors.Is(err, ttyinput.ErrTextTooLong):

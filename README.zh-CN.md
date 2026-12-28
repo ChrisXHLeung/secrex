@@ -60,7 +60,7 @@ secrex -it --host secrex.example.com
 Secrex 1.2.3 - secrex.example.com
 Mode: basic - accounts exist only on secrex.scaletag.top
 
-  1) Send      Text, a file, or a folder
+  1) Send      With a password, a short code, or a public key
   2) Receive   Open a secret, or wait for one
   3) Account   Status, API token, and keys
   4) More      Cancel a secret, or close a reading session
@@ -71,11 +71,13 @@ Choose [1]:
 
 例如用密码发送一段文字：先选 `1`（Send，发送），再走 3 步：
 
-1. **谁来打开（Who opens it?）**：选 `1`（With a new password，随机生成的新密码）。
+1. **对方怎样打开（How will they open it?）**：选 `1`（Give them a password，给对方一个密码，由 Secrex 随机生成）。
 2. **发送什么（What do you send?）**：选 `1`，输入文字，再按两次 Ctrl+D。
 3. **核对并确认（Check and confirm）**：输入 `y` 发送。输入 `o` 可以改选项，例如有效期。
 
 发送后，菜单会显示 ID、密码（只显示一次）和收件人要运行的命令。
+
+按 Esc 返回上一屏，正在输入时也可以。按退格键删除一个字符。在带编号的列表里，输入 `b` 也能返回。
 
 如果有[闭源服务](#闭源服务-secrexscaletagtop)的 API token，菜单里还有更多功能。详细说明见[使用菜单](docs/CLI_GUIDE.zh-CN.md#使用菜单)。
 

@@ -87,7 +87,7 @@ func (a *App) passphraseFor(name string) recipient.AskPassphrase {
 			return nil, &Error{Code: ExitUsage, Message: name + " opens this secret, but it has a passphrase, which cannot be asked for because stdin is not a terminal" + notOpened}
 		}
 		for left := keyTries - 1; ; left-- {
-			passphrase, err := a.readHidden(f, "Passphrase for "+name+" (input is hidden): ", "the passphrase")
+			passphrase, err := a.readHidden(f, "Passphrase for "+name+" (input is hidden): ", "the passphrase", false)
 			if err != nil {
 				return nil, hiddenInputError(err,
 					"cannot hide typed input in this terminal, so the passphrase for "+name+" cannot be asked for"+notOpened,
@@ -96,10 +96,6 @@ func (a *App) passphraseFor(name string) recipient.AskPassphrase {
 			}
 			if passphrase == nil {
 				return nil, &Error{Code: ExitUsage, Message: "input ended" + notOpened}
-			}
-			// A Windows console ends a line with CRLF, of which only the LF is removed.
-			if n := len(passphrase); n > 0 && passphrase[n-1] == '\r' {
-				passphrase = passphrase[:n-1]
 			}
 			err = check(passphrase)
 			if err == nil {

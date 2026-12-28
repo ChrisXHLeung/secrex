@@ -55,7 +55,7 @@ secrex -it --host secrex.example.com
 Secrex 1.2.3 - secrex.scaletag.top
 Mode: full - saved API token (checked when used)
 
-  1) Send      Text, a file, or a folder
+  1) Send      To an account, a short code, a password, or a public key
   2) Receive   Open a secret, or wait for one
   3) Account   Status, API token, and keys
   4) More      Cancel a secret, or close a reading session
@@ -65,9 +65,15 @@ Choose [1]:
 ```
 
 - 输入数字再按 Enter。直接按 Enter 会选方括号里的那一项。
-- `b` 返回上一屏，在主菜单里输入 `q` 退出。
+- 按 Esc 返回上一屏。在带编号的列表里，输入 `b` 也能返回。在邮箱、路径等输入框里，`b` 只是普通字母。
+- 在输入框里，退格键删除一个字符，Ctrl+U 删掉全部内容，Ctrl+W 删掉最后一个词。
+- 在主菜单里输入 `q` 退出。
 - 看到 `[y/N]` 时，输入 `y` 继续。其他回答都不会执行，而是回到主菜单。
 - Ctrl+C 停止，退出码是 `130`。
+
+正在打开或等待密信时，Esc 不能返回，包括询问 key 或密码的时候。
+
+设置了 `TERM=dumb`，或者终端不能逐键传送输入时，Esc 没有作用。这时输入框上方会显示 `Enter alone goes back.`，表示直接按 Enter 返回。可以留空的内容会先显示带编号的列表。第 2 步不能直接输入文字，只能从文件发送。
 
 ### 基础模式和完整模式
 
@@ -75,7 +81,7 @@ Choose [1]:
 
 | 模式 | 什么时候 | 菜单能做什么 |
 | --- | --- | --- |
-| 基础（basic） | 没有可用的 API token，或者使用自己的 Server | 用新密码、短码或公钥发送，打开和等待密信，生成密钥对 |
+| 基础（basic） | 没有可用的 API token，或者使用自己的 Server | 用密码、短码或公钥发送，打开和等待密信，生成密钥对 |
 | 完整（full） | 使用 `secrex.scaletag.top`，并且有 [API token](#api-token)（已保存，或在 `SECREX_TOKEN` 里） | 还能按邮箱发送、用邮件发送 ID、查看收件箱、管理公钥 |
 
 要从基础模式换到完整模式，选 `3`（Account，账户），然后选：
@@ -91,7 +97,7 @@ Choose [1]:
 
 | 分组 | 基础模式 | 完整模式 |
 | --- | --- | --- |
-| 1 Send（发送） | 用新密码 · 对方正在等（短码） · 用公钥或 GitHub 用户名 | 按邮箱（用邮件发送 ID） · 对方正在等（短码） · 用新密码 · 用公钥或 GitHub 用户名 |
+| 1 Send（发送） | 给对方一个密码 · 用正在等待的人给的短码 · 用对方的公钥或 GitHub 用户名 | 按邮箱发送 · 用正在等待的人给的短码 · 给对方一个密码 · 用对方的公钥或 GitHub 用户名 |
 | 2 Receive（接收） | 用 ID 或链接打开 · 用短码等待 | 查看收件箱 · 用 ID 或链接打开 · 用短码等待 |
 | 3 Account（账户） | 输入 API token · 用接入码连接 · 在本机生成密钥对 · 检查状态。使用自己的 Server 时只有后两项 | 检查状态 · 管理公钥 · API token（替换或删除） · 用接入码重新连接 |
 | 4 More（更多） | 撤回没人打开过的密信 · 关闭保存的读取会话 | 相同 |
@@ -100,7 +106,7 @@ Choose [1]:
 
 这个例子把一个文件发给有账户的人。先选 `1`（Send）。
 
-1. **谁来打开（Who opens it?）**：选 `1`，输入对方账户的邮箱。
+1. **对方怎样打开（How will they open it?）**：选 `1`，输入对方账户的邮箱。
 2. **发送什么（What do you send?）**：选 `2`，输入文件路径。
 3. **核对并确认（Check and confirm）**：菜单会显示将要做什么：
 
@@ -229,7 +235,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--email` | 和 `--to` 一起用：把 ID 和打开方法发到同一个邮箱。只能用闭源 Server，并且需要 API token 或 `--oidc-rule`。 |
 | `--key-file key.txt` | 用这个文件里的[预设 key](#使用预设-key) 加密，不随机生成密码。写 `-` 则从 stdin 读取。只能用闭源 Server。 |
 | `--to-key recipient.txt` | 用这里写的[公钥](#公钥)，或这个文件里的全部公钥加密，不使用密码。可以写多次。 |
-| `--to-github octocat` | 用这个 GitHub 用户的 SSH 公钥加密，不使用密码。可以写多次。 |
+| `--to-github octocat` | 用这个 GitHub 用户的 `ssh-ed25519` 和 `ssh-rsa` 公钥加密，不使用密码。可以写多次。 |
 | `--to-code ABCD-EFGH-2345` | 发给正在用这个[短码](#用短码发送)等待的收件人，不使用密码。 |
 | `--to sam@example.com` | 用这个邮箱对应[账户的公钥](#账户的公钥)加密，不使用密码。只能用闭源 Server，不需要 token。使用 token 时，优先用你的账户为这个邮箱[确认过的公钥](#没有账户时投递公钥)。 |
 | `--oidc-rule sxg_...` | 用 GitHub Actions 规则登录，代替 API token。见[在 CI 里使用 Secrex](CI.zh-CN.md)。 |

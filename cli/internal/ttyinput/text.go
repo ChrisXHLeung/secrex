@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -53,9 +54,9 @@ type textTerminal struct {
 	apply func() error
 	// restore puts the previous settings back.
 	restore func() error
-	// read waits for the next piece. It fails with io.EOF if the terminal was closed.
+	// read waits for the next piece. It fails with io.EOF if the terminal was closed, and with ErrBack after Esc.
 	read func() (piece, error)
-	// screen gets the line break after the last line.
+	// screen gets the line break after the last line, or after a line that ends without Enter.
 	screen io.Writer
 	// show writes the unfinished line to the screen again after the process was suspended.
 	show func()
@@ -66,131 +67,246 @@ type textTerminal struct {
 	discard func(atLeast time.Duration) bool
 }
 
-// ReadText prints the prompt and reads text from terminal in, with echo, until Ctrl+D is pressed: once on an
-// empty line, twice in a row otherwise. Lines are returned with LF endings. An unfinished last line gets none.
-//
-// The text is returned only if the terminal is still open afterwards. It is never written to out, which may be
-// redirected to a file.
-func ReadText(in *os.File, out io.Writer, prompt string, maxBytes int) ([]byte, error) {
+// inputOptions says what openTextTerminal reads.
+type inputOptions struct {
+	maxBytes int
+	esc      bool // Esc fails with ErrBack
+	// single reads one line, and leaves everything after it in the terminal.
+	single bool
+	hidden bool // for a single line: nothing of it is shown
+	// prompt is what is in front of a single line on the screen. It is drawn again with the line, but never deleted.
+	prompt string
+}
+
+// session reads pieces from a terminal, and puts its settings back in the end.
+type session struct {
+	term     *textTerminal
+	sigs     chan os.Signal
+	resumed  chan os.Signal
+	requests chan struct{}
+	results  chan pieceResult
+	restored bool
+	// unusable is the error if the terminal cannot be set up.
+	unusable error
+}
+
+type pieceResult struct {
+	piece piece
+	err   error
+}
+
+// openSession sets the terminal up. The caller prints the prompt afterwards, and has to call close.
+func openSession(in *os.File, out io.Writer, options inputOptions) (*session, error) {
 	// Catch signals before touching the terminal so that its settings are always restored. They stay caught
-	// after a failure, so that another one cannot kill the process before the caller reports it.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	resumed := make(chan os.Signal, 1)
+	// after most failures, so that another one cannot kill the process before the caller reports it.
+	s := &session{
+		sigs: make(chan os.Signal, 1), resumed: make(chan os.Signal, 1),
+		requests: make(chan struct{}, 1), results: make(chan pieceResult, 1),
+		unusable: ErrNoTextInput,
+	}
+	if options.hidden {
+		s.unusable = ErrNoHiddenInput
+	}
+	signal.Notify(s.sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	if len(resumeSignals) > 0 {
-		signal.Notify(resumed, resumeSignals...)
-		defer signal.Stop(resumed)
+		signal.Notify(s.resumed, resumeSignals...)
 	}
-
-	// unlessCanceled tells a failure from Ctrl+C, which also ends a running stty and a read from a Windows
-	// console. The interrupt itself may arrive a little later.
-	unlessCanceled := func(err error) error {
-		select {
-		case <-sigs:
-			return ErrCanceled
-		case <-time.After(interruptGrace):
-			return err
-		}
-	}
-
-	term, err := openTextTerminal(in, out, maxBytes)
+	term, err := openTextTerminal(in, out, options)
 	if err != nil {
-		return nil, unlessCanceled(ErrNoTextInput)
-	}
-	restored := false
-	restore := func() error {
-		restored = true
-		return term.restore()
-	}
-	defer func() {
-		term.close()
-		if !restored { // after a panic, too
-			_ = term.restore()
+		signal.Stop(s.resumed)
+		err = s.unlessCanceled(s.unusable)
+		if !errors.Is(err, ErrCanceled) {
+			signal.Stop(s.sigs) // the caller can still ask in another way
 		}
-	}()
-	if _, err := io.WriteString(out, prompt); err != nil {
 		return nil, err
 	}
-
-	type result struct {
-		piece piece
-		err   error
-	}
-	requests := make(chan struct{}, 1)
-	defer close(requests)
-	results := make(chan result, 1)
+	s.term = term
 	go func() {
 		// A panic here would end the process before the settings are restored. Its message is left out, because it
 		// could contain a part of the text.
 		defer func() {
 			if p := recover(); p != nil {
-				results <- result{err: fmt.Errorf("internal error (%T)", p)}
+				s.results <- pieceResult{err: fmt.Errorf("internal error (%T)", p)}
 			}
 		}()
-		for range requests {
+		for range s.requests {
 			p, err := term.read()
-			results <- result{p, err}
+			s.results <- pieceResult{p, err}
 		}
 	}()
+	return s, nil
+}
 
-	text := make([]byte, 0, maxBytes)
-	fail := func(err error) ([]byte, error) {
-		term.close()
-		_ = restore()
-		_, _ = io.WriteString(term.screen, "\n")
-		clear(text)
-		return nil, err
+// close ends the session, after a panic, too.
+func (s *session) close() {
+	s.term.close()
+	if !s.restored {
+		_ = s.term.restore()
 	}
-	// resume sets the terminal up again, because the shell has changed the settings in the meantime.
-	resume := func() error {
-		if term.apply() != nil {
-			return unlessCanceled(ErrNoTextInput)
-		}
-		select {
-		case <-resumed: // it was suspended once more before that
-		default:
-		}
-		term.show()
-		return nil
+	signal.Stop(s.resumed)
+	close(s.requests)
+}
+
+func (s *session) restore() error {
+	s.restored = true
+	return s.term.restore()
+}
+
+// fail puts the settings back and moves on to the next row.
+func (s *session) fail(err error) error {
+	s.term.close()
+	_ = s.restore()
+	_, _ = io.WriteString(s.term.screen, "\n")
+	return err
+}
+
+// unlessCanceled tells a failure from Ctrl+C, which also ends a running stty and a read from a Windows
+// console. The interrupt itself may arrive a little later.
+func (s *session) unlessCanceled(err error) error {
+	select {
+	case <-s.sigs:
+		return ErrCanceled
+	case <-time.After(interruptGrace):
+		return err
 	}
-	// After a problem, the rest is still read, so that pasted lines do not end up in the shell.
-	var problem error
+}
+
+// canceled reports whether Ctrl+C was pressed at almost the same time as the key that ended the input.
+func (s *session) canceled() bool {
+	select {
+	case <-s.sigs:
+		return true
+	default:
+		return false
+	}
+}
+
+// resume sets the terminal up again, because the shell has changed the settings in the meantime.
+func (s *session) resume() error {
+	if s.term.apply() != nil {
+		return s.unlessCanceled(s.unusable)
+	}
+	select {
+	case <-s.resumed: // it was suspended once more before that
+	default:
+	}
+	s.term.show()
+	return nil
+}
+
+// next waits for the next piece. It handles Ctrl+Z by itself.
+func (s *session) next() (piece, error) {
 	for {
-		requests <- struct{}{}
-		var r result
+		s.requests <- struct{}{}
+		var r pieceResult
 		for waiting := true; waiting; {
 			select {
-			case <-sigs:
-				return fail(ErrCanceled)
-			case <-resumed:
-				if err := resume(); err != nil {
-					return fail(err)
+			case <-s.sigs:
+				return piece{}, ErrCanceled
+			case <-s.resumed:
+				if err := s.resume(); err != nil {
+					return piece{}, err
 				}
-			case r = <-results:
+			case r = <-s.results:
 				waiting = false
 			}
 		}
 		if r.err == io.EOF || errors.Is(r.err, syscall.EIO) { // EIO also comes from a closed Unix terminal
-			return fail(unlessCanceled(ErrInputEnded))
+			return piece{}, s.unlessCanceled(ErrInputEnded)
 		}
-		if r.err != nil {
-			return fail(r.err)
+		if r.err != nil || r.piece.end != suspended {
+			return r.piece, r.err
 		}
+		if err := s.restore(); err != nil {
+			return piece{}, s.unlessCanceled(s.unusable)
+		}
+		s.restored = false // it is set up again below
+		if suspend(s.resumed) {
+			if err := s.resume(); err != nil {
+				return piece{}, err
+			}
+		} else if s.term.apply() != nil {
+			return piece{}, s.unlessCanceled(s.unusable)
+		}
+	}
+}
 
-		p := r.piece
-		if p.end == suspended {
-			if err := restore(); err != nil {
-				return fail(unlessCanceled(ErrNoTextInput))
-			}
-			restored = false // it is set up again below
-			if suspend(resumed) {
-				if err := resume(); err != nil {
-					return fail(err)
-				}
-			} else if term.apply() != nil {
-				return fail(unlessCanceled(ErrNoTextInput))
-			}
-			continue
+// readKeys reads one line key by key. It fails with ErrNoTextInput or ErrNoHiddenInput, usually before prompting, if the
+// terminal cannot be set up for that.
+func readKeys(in *os.File, out io.Writer, prompt string, options LineOptions) ([]byte, error) {
+	shown := prompt[strings.LastIndexByte(prompt, '\n')+1:]
+	if !sharesScreen(in, out) {
+		shown = ""
+	}
+	s, err := openSession(in, out, inputOptions{
+		maxBytes: maxLineBytes, single: true, hidden: options.Hidden, esc: options.Esc, prompt: shown,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	if _, err := io.WriteString(out, prompt); err != nil {
+		return nil, err
+	}
+	p, err := s.next()
+	fail := func(err error) ([]byte, error) {
+		clear(p.text)
+		if errors.Is(err, ErrBack) || errors.Is(err, ErrLineTooLong) {
+			signal.Stop(s.sigs) // the caller goes on
+		}
+		return nil, s.fail(err)
+	}
+	switch {
+	case err != nil:
+		return fail(err)
+	case p.end == textEnd && len(p.text) == 0:
+		return fail(ErrInputEnded)
+	case len(p.text) > maxLineBytes:
+		return fail(ErrLineTooLong)
+	}
+	if s.restore() != nil {
+		return fail(s.unlessCanceled(ErrInputEnded))
+	}
+	signal.Stop(s.sigs)
+	if s.canceled() {
+		return fail(ErrCanceled)
+	}
+	if p.end == textEnd {
+		_, _ = io.WriteString(s.term.screen, "\n")
+	}
+	return p.text, nil
+}
+
+// ReadText prints the prompt and reads text from terminal in, with echo, until Ctrl+D is pressed: once on an
+// empty line, twice in a row otherwise. Lines are returned with LF endings. An unfinished last line gets none.
+// With esc, Esc fails with ErrBack. Without it, Esc has no function.
+//
+// The text is returned only if the terminal is still open afterwards. It is never written to out, which may be
+// redirected to a file.
+func ReadText(in *os.File, out io.Writer, prompt string, maxBytes int, esc bool) ([]byte, error) {
+	s, err := openSession(in, out, inputOptions{maxBytes: maxBytes, esc: esc})
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	if _, err := io.WriteString(out, prompt); err != nil {
+		return nil, err
+	}
+
+	text := make([]byte, 0, maxBytes)
+	fail := func(err error) ([]byte, error) {
+		clear(text)
+		if errors.Is(err, ErrBack) {
+			signal.Stop(s.sigs) // the caller goes on
+		}
+		return nil, s.fail(err)
+	}
+	// After a problem, the rest is still read, so that pasted lines do not end up in the shell.
+	var problem error
+	for {
+		p, err := s.next()
+		if err != nil {
+			return fail(err)
 		}
 		unfinishedLine := p.end == textEnd && len(p.text) > 0
 		size := len(p.text)
@@ -216,22 +332,19 @@ func ReadText(in *os.File, out io.Writer, prompt string, maxBytes int) ([]byte, 
 		if !unfinishedLine {
 			quiet = heldKeyDelay
 		}
-		open := term.discard(quiet)
+		open := s.term.discard(quiet)
 		if problem != nil {
 			return fail(problem)
 		}
-		if restore() != nil || !open {
-			return fail(unlessCanceled(ErrInputEnded))
+		if s.restore() != nil || !open {
+			return fail(s.unlessCanceled(ErrInputEnded))
 		}
-		signal.Stop(sigs)
-		// Ctrl+C wins if it was pressed at almost the same time.
-		select {
-		case <-sigs:
+		signal.Stop(s.sigs)
+		if s.canceled() {
 			return fail(ErrCanceled)
-		default:
 		}
 		if unfinishedLine {
-			_, _ = io.WriteString(term.screen, "\n")
+			_, _ = io.WriteString(s.term.screen, "\n")
 		}
 		return text, nil
 	}

@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -27,6 +29,8 @@ var (
 	ErrCanceled = errors.New("input canceled")
 	// ErrLineTooLong indicates the typed line exceeded the size limit.
 	ErrLineTooLong = errors.New("input line is too long")
+	// ErrBack indicates that Esc was pressed where that goes back.
+	ErrBack = errors.New("went back with Esc")
 )
 
 // IsTerminal reports whether f is interactive: a Unix terminal, a Windows console, or the pipe that
@@ -45,25 +49,106 @@ func IsInteractive(f *os.File) bool {
 // the input ended without one, and empty but not nil if the user only pressed Enter.
 // It fails with ErrNoHiddenInput, before prompting, unless echo is confirmed to be off.
 func ReadHidden(in *os.File, out io.Writer, prompt string) ([]byte, error) {
+	line, err := Prompt(in, out, prompt, LineOptions{Hidden: true})
+	if errors.Is(err, ErrInputEnded) {
+		return nil, nil
+	}
+	return line, err
+}
+
+// ReadLine prints prompt and reads one visible line from terminal in. See Prompt.
+func ReadLine(in *os.File, out io.Writer, prompt string) ([]byte, error) {
+	return Prompt(in, out, prompt, LineOptions{})
+}
+
+// LineOptions says how Prompt reads a line.
+type LineOptions struct {
+	// Hidden shows nothing of what is typed. Prompt fails with ErrNoHiddenInput if the terminal cannot do that.
+	Hidden bool
+	// Esc makes Prompt fail with ErrBack when Esc is pressed. Without it, Esc is ignored. Prompt fails with
+	// ErrNoTextInput, before prompting, if single keys cannot be read from the terminal.
+	Esc bool
+}
+
+// Prompt prints prompt and reads one line from terminal in. Backspace works with both characters that terminals send for
+// it. The line has no line break, and is empty if the user only pressed Enter. Prompt fails with ErrInputEnded if the
+// input ends before that, and with ErrCanceled after an interrupt. What was typed after the line stays in the terminal.
+//
+// If single keys cannot be read, the terminal edits the line by itself, and characters for Backspace that it left in the
+// line are applied afterwards.
+func Prompt(in *os.File, out io.Writer, prompt string, options LineOptions) ([]byte, error) {
+	if options.Hidden || os.Getenv("TERM") != "dumb" { // a line cannot be drawn again on a dumb terminal
+		line, err := readKeys(in, out, prompt, options)
+		if !errors.Is(err, ErrNoTextInput) && !errors.Is(err, ErrNoHiddenInput) {
+			return line, err
+		}
+	}
+	if options.Esc {
+		return nil, ErrNoTextInput
+	}
+	var line []byte
+	var complete bool
+	var err error
+	if options.Hidden {
+		line, complete, err = readHiddenLine(in, out, prompt)
+	} else {
+		line, complete, err = readVisibleLine(in, out, prompt)
+	}
+	switch {
+	case err != nil:
+		return nil, err
+	case !complete && (!options.Hidden || len(line) == 0):
+		clear(line)
+		return nil, ErrInputEnded
+	}
+	if runtime.GOOS == "windows" {
+		line = bytes.TrimSuffix(line, []byte("\r")) // a console ends a line with CRLF
+	}
+	return applyBackspace(line), nil
+}
+
+// applyBackspace deletes the character before each one that a terminal sends for Backspace, and wipes the rest of line.
+func applyBackspace(line []byte) []byte {
+	kept := line[:0]
+	var symbols []int // where each symbol starts in kept, see joins
+	for at := 0; at < len(line); {
+		char, size := utf8.DecodeRune(line[at:])
+		raw := line[at : at+size]
+		at += size
+		last := len(symbols) - 1
+		if char == '\b' || char == 0x7f {
+			if last >= 0 {
+				kept, symbols = kept[:symbols[last]], symbols[:last]
+			}
+			continue
+		}
+		if last < 0 || char == utf8.RuneError && size == 1 || !joins(kept[symbols[last]:], char) {
+			symbols = append(symbols, len(kept))
+		}
+		kept = append(kept, raw...)
+	}
+	clear(line[len(kept):])
+	return kept
+}
+
+// readHiddenLine reads a line that the terminal edits by itself, without echo.
+func readHiddenLine(in *os.File, out io.Writer, prompt string) (line []byte, complete bool, err error) {
 	// Catch interrupts before touching the terminal so that echo is always restored.
 	sigs := catchInterrupts()
 	restore, err := disableEcho(in)
 	if err != nil {
 		signal.Stop(sigs)
-		return nil, ErrNoHiddenInput
+		return nil, false, ErrNoHiddenInput
 	}
-	line, _, err := readPrompted(in, out, prompt, sigs, func(bool) {
+	return readPrompted(in, out, prompt, sigs, func(bool) {
 		restore()
 		// The user's Enter is not echoed either.
 		_, _ = io.WriteString(out, "\n")
 	})
-	return line, err
 }
 
-// ReadLine prints prompt and reads one line from terminal in, with the echo and the editing of the terminal. The line is
-// empty if the user only pressed Enter. It fails with ErrInputEnded if the input ends before Enter is pressed, and with
-// ErrCanceled after an interrupt.
-func ReadLine(in *os.File, out io.Writer, prompt string) ([]byte, error) {
+// readVisibleLine reads a line with the echo and the editing of the terminal.
+func readVisibleLine(in *os.File, out io.Writer, prompt string) (line []byte, complete bool, err error) {
 	// Catch interrupts before touching the terminal so that its settings are always restored.
 	sigs := catchInterrupts()
 	restore := func() {}
@@ -73,27 +158,23 @@ func ReadLine(in *os.File, out io.Writer, prompt string) ([]byte, error) {
 			eraseWholeCharacters(in)
 		}
 	}
-	line, complete, err := readPrompted(in, out, prompt, sigs, func(complete bool) {
+	line, complete, err = readPrompted(in, out, prompt, sigs, func(complete bool) {
 		restore()
 		if !complete {
 			_, _ = io.WriteString(out, "\n")
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// Ctrl+C wins if it was pressed at almost the same time.
 	select {
 	case <-sigs:
 		clear(line)
-		return nil, ErrCanceled
+		return nil, false, ErrCanceled
 	default:
 	}
-	if !complete {
-		clear(line)
-		return nil, ErrInputEnded
-	}
-	return line, nil
+	return line, complete, nil
 }
 
 func catchInterrupts() chan os.Signal {
@@ -205,17 +286,18 @@ func disableEchoStty(in *os.File) (func(), error) {
 		restore()
 		return nil, ErrNoHiddenInput
 	}
-	state, err := runStty(in, "-a")
-	if err == nil {
-		for _, word := range strings.FieldsFunc(state, func(r rune) bool {
-			return r == ' ' || r == ';' || r == '\t' || r == '\r' || r == '\n'
-		}) {
-			if word == "-echo" {
-				eraseWholeCharacters(in)
-				return restore, nil
-			}
-		}
+	if !echoIsOff(in) {
+		restore()
+		return nil, ErrNoHiddenInput
 	}
-	restore()
-	return nil, ErrNoHiddenInput
+	eraseWholeCharacters(in)
+	return restore, nil
+}
+
+// echoIsOff asks stty whether the terminal shows nothing of what is typed.
+func echoIsOff(in *os.File) bool {
+	state, err := runStty(in, "-a")
+	return err == nil && slices.Contains(strings.FieldsFunc(state, func(r rune) bool {
+		return r == ' ' || r == ';' || r == '\t' || r == '\r' || r == '\n'
+	}), "-echo")
 }

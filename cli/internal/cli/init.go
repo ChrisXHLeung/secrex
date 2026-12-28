@@ -123,7 +123,11 @@ func (a *App) readSetupCode(env envValue) ([]byte, error) {
 
 func (a *App) readSetupCodeInput() ([]byte, error) {
 	if f, ok := a.stdin().(*os.File); ok && ttyinput.IsTerminal(f) {
-		raw, err := a.readHidden(f, "Setup code (input hidden): ", "the setup code")
+		prompt := "Setup code (input hidden): "
+		if a.menu {
+			prompt = "Setup code (input is hidden): "
+		}
+		raw, err := a.readHidden(f, prompt, "the setup code", true)
 		if err != nil {
 			return nil, hiddenInputError(err,
 				"cannot hide typed input in this terminal; pass the setup code through stdin or "+setupCodeEnv+" instead"+nothingSaved,
