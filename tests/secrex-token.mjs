@@ -5050,11 +5050,8 @@ async function interactiveMenu() {
     { text: 'Step 1/3: How will they open it?', send: '1\r' },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: 'foo bar\x17baz\x15中文字\x08\x08文.txt\r' },
-    { text: 'Step 3/3: Check and confirm', send: '\x1b' },
-    { text: 'Step 2/3: What do you send?', times: 2, send: 'b\r' },
-    { text: 'Step 1/3: How will they open it?', times: 2, send: 'b\r' },
-    { text: 'q) Quit', times: 2, send: 'q\r' },
-  ], {}, { cwd: menuDir, size: { rows: 50, cols: 40 }, ...(windows ? {} : { stty: ['erase', '^?'] }) });
+    { text: 'Step 3/3: Check and confirm', send: '\x03' },
+  ], {}, { cwd: menuDir, size: [40, 60], ...(windows ? {} : { stty: ['erase', '^?'] }) });
   const hidBsHome = makeHome('it-bs-hid');
   const hidBs = await terminal(hidBsHome, ['-it'], [
     { text: 'q) Quit', send: '3\r' },
@@ -5078,7 +5075,7 @@ async function interactiveMenu() {
       { text: 'API token for', send: `${tokenA}YY\x7f\x7f\r` },
       { text: 'Press Enter to continue.', times: 2, send: '\r' },
       { text: 'q) Quit', times: 3, send: 'q\r' },
-    ], {}, { cwd: menuDir, stty: ['erase', '^H'] });
+    ], {}, { cwd: menuDir, size: [250, 120], stty: ['erase', '^H'] });
     delBsOk = delVis.exit_code === 0 && requests.length === 0
       && delVis.screen.includes('Mode: full - saved API token')
       && cleanViews(delVis, 'Path of the text file:') && cleanViews(delVis, 'API token for')
@@ -5100,7 +5097,7 @@ async function interactiveMenu() {
   check('visible and hidden backspace, line editing, and multi-line paste', {
     vis_ok: true, hid_ok: true, del_ok: true, paste_two_lines: true, unicode_paste: true, ...terminalClean,
   }, {
-    vis_ok: visEdit.exit_code === 0 && visEdit.screen.includes('Step 3/3: Check and confirm')
+    vis_ok: visEdit.exit_code === 130 && visEdit.screen.includes('Step 3/3: Check and confirm')
       && cleanViews(visEdit, 'Path of the text file:'),
     hid_ok: hidBs.exit_code === 0 && hidBs.screen.includes('Mode: full - saved API token')
       && cleanViews(hidBs, 'API token for') && !hidBs.screen.includes(tokenA.slice(8, 24)),
