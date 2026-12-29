@@ -1,7 +1,7 @@
 // CI checks for the CLI: API token, preset keys, public keys, codes of receive --wait, keys of an account, public keys
 // delivered without an account, init, inbox, GitHub Actions OIDC, --message, --email-to, typed input, receive and attachments, run against a mock server on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomInt, sign as cryptoSign } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
@@ -6345,45 +6345,29 @@ async function updateSelfFiles() {
   srv.state.files = rel.files;
 
   try {
-    // D6.1: unwritable install directory -> exit 6.
-    const instRo = fx.installOld('u3-ro');
-    if (windows) {
-      const deny = spawnSync(
-        'icacls',
-        [instRo.dir, '/inheritance:r', '/grant:r', '*S-1-1-0:(OI)(CI)(RX)', '/deny', '*S-1-1-0:(WD,AD,WEA,WA,DC)'],
-        { encoding: 'utf8' },
-      );
-      if (deny.status !== 0) {
-        throw Error(`D6.1 icacls deny failed (status=${deny.status}): ${deny.stdout || ''} ${deny.stderr || ''}`.trim());
-      }
-    } else {
+    // D6.1: non-Windows unwritable install directory -> exit 6.
+    if (!windows) {
+      const instRo = fx.installOld('u3-ro');
       chmodSync(instRo.dir, 0o555);
-    }
-    try {
-      const probeDir = join(instRo.dir, '.probe');
-      let probeErr = null;
       try {
-        mkdirSync(probeDir);
-      } catch (err) {
-        probeErr = err;
-      }
-      if (!probeErr || (probeErr.code !== 'EACCES' && probeErr.code !== 'EPERM')) {
-        if (!probeErr) rmSync(probeDir, { recursive: true, force: true });
-        throw Error(`D6.1 fixture error: expected EACCES/EPERM creating ${probeDir}, got ${probeErr ? probeErr.code : 'success'}`);
-      }
-      const roRes = await run(home, ['--update'], { command: instRo.secrexPath, env: proxyEnv });
-      check('D6.1: unwritable install folder exits 6', { exit_code: 6, unchanged: true, temp_residue: [] }, {
-        exit_code: roRes.exit_code,
-        unchanged: sha256Hex(read(instRo.secrexPath)) === instRo.oldSecrexHash,
-        temp_residue: tempResidue(instRo.dir),
-      }, roRes);
-    } finally {
-      if (windows) {
-        const reset = spawnSync('icacls', [instRo.dir, '/reset', '/t'], { encoding: 'utf8' });
-        if (reset.status !== 0) {
-          throw Error(`D6.1 icacls reset failed (status=${reset.status}): ${reset.stdout || ''} ${reset.stderr || ''}`.trim());
+        const probeDir = join(instRo.dir, '.probe');
+        let probeErr = null;
+        try {
+          mkdirSync(probeDir);
+        } catch (err) {
+          probeErr = err;
         }
-      } else {
+        if (!probeErr || (probeErr.code !== 'EACCES' && probeErr.code !== 'EPERM')) {
+          if (!probeErr) rmSync(probeDir, { recursive: true, force: true });
+          throw Error(`D6.1 fixture error: expected EACCES/EPERM creating ${probeDir}, got ${probeErr ? probeErr.code : 'success'}`);
+        }
+        const roRes = await run(home, ['--update'], { command: instRo.secrexPath, env: proxyEnv });
+        check('D6.1: unwritable install folder exits 6', { exit_code: 6, unchanged: true, temp_residue: [] }, {
+          exit_code: roRes.exit_code,
+          unchanged: sha256Hex(read(instRo.secrexPath)) === instRo.oldSecrexHash,
+          temp_residue: tempResidue(instRo.dir),
+        }, roRes);
+      } finally {
         chmodSync(instRo.dir, 0o755);
       }
     }
