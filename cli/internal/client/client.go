@@ -184,7 +184,7 @@ func defaultStatusMessage(statusCode int) string {
 	case 400:
 		return "invalid Secrex request"
 	case 401:
-		return "API token is missing, invalid, or revoked"
+		return "API token is missing, invalid, expired, or revoked"
 	case 403:
 		return "the server refused the request"
 	case 404:
@@ -210,10 +210,8 @@ func defaultStatusMessage(statusCode int) string {
 var codeMessages = map[string]string{
 	"preset_key_limit": "too many attempts with a key that is not one of your preset keys; check the key, wait a while, and try again",
 
-	"public_key_exists": "this public key is already published for your account",
-	"public_key_count":  "your account already has 5 public keys, which is the most it can have",
-	"public_key_limit":  "too many requests for public keys; try again later",
-	"token_scope":       "this token can only send secrets",
+	"public_key_limit": "too many requests for public keys; try again later",
+	"token_scope":      "this token can only send secrets",
 }
 
 // isErrorCode reports whether an error text is a machine-readable code, such as "not_found".
@@ -279,14 +277,14 @@ func (c *Client) Send(ctx context.Context, in SendInput) (SendResult, error) {
 	if in.RecipientEmail != "" && (in.APIToken == "" || !recipientMode || in.WaitCode != "") {
 		return SendResult{}, fmt.Errorf("%w: a recipient address needs a token and a recipient envelope", crypto.ErrInvalidInput)
 	}
-	if recipientMode && (in.Key != nil || in.KeyCheck != "" ||
+	if recipientMode && (in.Key != nil || in.Master == nil || in.KeyCheck != "" ||
 		len(in.RecipientEnvelope) == 0 || len(in.RecipientEnvelope) > crypto.MaxRecipientEnvelopeBytes) {
 		return SendResult{}, fmt.Errorf("%w: invalid recipient envelope", crypto.ErrInvalidInput)
 	}
 	bundle := crypto.BundleInput{Title: in.Title, Text: in.Text, Archive: in.Archive}
 	var sealed crypto.SealedSecret
 	if recipientMode {
-		sealed, err = crypto.EncryptSecretBundleWithMaster(bundle, in.Master)
+		sealed, err = crypto.EncryptSecretBundleWithMaster(bundle, in.Master, in.RecipientEnvelope)
 	} else {
 		sealed, err = crypto.EncryptSecretBundle(bundle, in.Key)
 	}
@@ -419,8 +417,14 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 		return ReceiveResult{}, fmt.Errorf("%w: invalid session token", protocol.ErrInvalidSessionRecord)
 	}
 
+	// The content is bound to the envelope, so one without the other can only be a mistake.
+	if (in.Master != nil) != (len(in.RecipientEnvelope) > 0) {
+		return ReceiveResult{}, fmt.Errorf("%w: invalid recipient envelope", crypto.ErrInvalidInput)
+	}
 	var keys crypto.SecretKeys
+	var envelope []byte
 	if in.Master != nil {
+		envelope = in.RecipientEnvelope
 		keys, err = crypto.DeriveMasterKeys(in.Master)
 	} else {
 		keys, err = crypto.DeriveSecretKeys(in.ID, in.Key)
@@ -465,7 +469,7 @@ func (c *Client) Receive(ctx context.Context, in ReceiveInput) (ReceiveResult, e
 		return ReceiveResult{}, &ServerError{StatusCode: 404, Message: "reading session has expired"}
 	}
 
-	bundle, err := crypto.DecryptSecretBundle(in.ID, keys, crypto.EncryptedPayload{
+	bundle, err := crypto.DecryptSecretBundle(in.ID, keys, envelope, crypto.EncryptedPayload{
 		ID:        in.ID,
 		Body:      claimResp.Body,
 		BodyNonce: claimResp.BodyNonce,

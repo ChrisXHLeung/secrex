@@ -11,9 +11,6 @@ import (
 
 const maxKeysResponseBytes = 65536
 
-// ErrNoAccountKey indicates that the account has no public key with the given ID.
-var ErrNoAccountKey = errors.New("your account has no public key with this ID")
-
 func accountKeyError(resp transport.Response) error {
 	err := parseServerError(resp)
 	if err.StatusCode == 404 {
@@ -67,28 +64,6 @@ func (c *Client) LookupPublicKeys(ctx context.Context, origin, apiToken, email s
 	return answer.PublicKeys, nil
 }
 
-// PublishKey adds a public key to the account that apiToken belongs to. name can be empty.
-func (c *Client) PublishKey(ctx context.Context, origin, apiToken, publicKey, name string) (protocol.AccountKey, error) {
-	body, err := json.Marshal(protocol.PublishKeyRequest{PublicKey: publicKey, Name: name})
-	if err != nil {
-		return protocol.AccountKey{}, errors.New("failed to encode the public key")
-	}
-	resp, err := c.transport().Do(ctx, transport.Request{
-		Origin: origin, Path: protocol.AccountKeysPath, Body: body, APIToken: apiToken, MaxResponseBytes: maxKeysResponseBytes,
-	})
-	if err != nil {
-		return protocol.AccountKey{}, err
-	}
-	if resp.StatusCode != 201 {
-		return protocol.AccountKey{}, accountKeyError(resp)
-	}
-	var key protocol.AccountKey
-	if json.Unmarshal(resp.Body, &key) != nil || !key.IsValid() || key.Fingerprint != protocol.Fingerprint(publicKey) {
-		return protocol.AccountKey{}, &transport.Error{Message: "invalid response from server to the published key"}
-	}
-	return key, nil
-}
-
 // ListAccountKeys returns the public keys of the account that apiToken belongs to.
 func (c *Client) ListAccountKeys(ctx context.Context, origin, apiToken string) ([]protocol.AccountKey, error) {
 	resp, err := c.transport().Do(ctx, transport.Request{
@@ -111,22 +86,4 @@ func (c *Client) ListAccountKeys(ctx context.Context, origin, apiToken string) (
 		}
 	}
 	return list.Keys, nil
-}
-
-// DeleteAccountKey removes a public key from the account that apiToken belongs to.
-func (c *Client) DeleteAccountKey(ctx context.Context, origin, apiToken, id string) error {
-	resp, err := c.transport().Do(ctx, transport.Request{
-		Origin: origin, Path: protocol.AccountKeysPath + "/" + id, Delete: true, APIToken: apiToken,
-		MaxResponseBytes: maxKeysResponseBytes,
-	})
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode == 204 {
-		return nil
-	}
-	if serverErr := parseServerError(resp); serverErr.StatusCode == 404 && serverErr.Code == "not_found" {
-		return ErrNoAccountKey
-	}
-	return accountKeyError(resp)
 }

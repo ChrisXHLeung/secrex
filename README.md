@@ -32,10 +32,10 @@ secrex receive --wait --host secrex.example.com
 It shows a code:
 
 ```text
-Code: ABCD-EFGH-2345
+Code: ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 It works for one secret, until 2030-01-01T09:15:00Z. The sender runs:
 
-  secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
+  secrex send --to-code ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --host secrex.example.com
 
 Waiting for the secret. Press Ctrl+C to stop.
 ```
@@ -43,7 +43,7 @@ Waiting for the secret. Press Ctrl+C to stop.
 The recipient gives the code to the sender, who runs the command that is shown:
 
 ```sh
-secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
+secrex send --to-code ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --host secrex.example.com
 ```
 
 The sender types the text, and it appears in the recipient's terminal a few seconds later. There is no password and no ID to pass on. The code works for 15 minutes, or for 1 hour with `--expires 1h`. To send a file or folder, add `--attach certificates`. Details: [Send with a code](docs/CLI_GUIDE.md#send-with-a-code)
@@ -60,7 +60,7 @@ secrex -it --host secrex.example.com
 Secrex 1.2.3 - secrex.example.com
 Mode: basic - accounts exist only on secrex.scaletag.top
 
-  1) Send      With a password, a short code, or a public key
+  1) Send      With a password, a code, or a public key
   2) Receive   Open a secret, or wait for one
   3) Account   Status, API token, and keys
   4) More      Cancel a secret, or close a reading session
@@ -171,7 +171,7 @@ The output has a `Public keys:` line instead of a password. The recipient needs 
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-The keys from `secrex keygen` are post-quantum hybrid keys (ML-KEM-768 with X25519). Secrex encrypts only for keys of this type. Where it looks for the private key: [Public keys](docs/CLI_GUIDE.md#public-keys)
+The keys from `secrex keygen` are post-quantum hybrid keys (ML-KEM-768 with X25519). Secrex encrypts only for keys of this type. More: [Public keys](docs/CLI_GUIDE.md#public-keys)
 
 ## Cancel a secret
 
@@ -230,7 +230,7 @@ The CLI creates a random password and encrypts the content with it. The server s
 
 With `--to-key`, a random key takes the place of the password. The CLI encrypts it for the recipient's public keys, and the server passes it on in this form. Only a matching private key can decrypt it.
 
-With `--to-code`, the public key comes from the recipient's `secrex receive --wait` by way of the server. The server provides this key, and the CLI cannot check whose key it is. See [Security and privacy](docs/SECURITY_MODEL.md#who-provides-the-public-key).
+With `--to-code`, the public key comes from the recipient's `secrex receive --wait` by way of the server. The code contains the fingerprint of this key. The sender's CLI compares it with the key from the server, and sends nothing if they differ. See [Security and privacy](docs/SECURITY_MODEL.md#who-provides-the-public-key).
 
 The CLI connects only with TLS 1.3 and the post-quantum hybrid key exchange X25519MLKEM768. What this covers and what it does not: [Post-quantum cryptography](docs/SECURITY_MODEL.md#post-quantum-cryptography)
 
@@ -240,12 +240,12 @@ The CLI connects only with TLS 1.3 and the post-quantum hybrid key exchange X255
 
 - **Accounts and API tokens**, saved on a computer with [`secrex init`](docs/CLI_GUIDE.md#set-up-a-computer) or `secrex token set`. The website lists the sent secrets and shows whether each was read.
 - **[`secrex status`](docs/CLI_GUIDE.md#check-this-computer)**, which checks the token and the public key of a computer.
-- **[Published public keys](docs/CLI_GUIDE.md#public-keys-of-an-account)**, to send with only the email address of an account.
+- **[Published public keys](docs/CLI_GUIDE.md#public-keys-of-an-account)**, to send with only the email address of an account. The first time, the CLI shows the fingerprints of the keys and saves the ones you confirm.
 - **[Public keys from people without an account](docs/CLI_GUIDE.md#deliver-a-public-key-without-an-account)**, which the owner of an account confirms on the website.
 - **[Inbox](docs/CLI_GUIDE.md#inbox)**, a list of the unread secrets that were sent to an account.
 - **[Email](docs/CLI_GUIDE.md#send-by-email)** to the recipient with the ID, without the password.
 - **[Preset keys](docs/CLI_GUIDE.md#use-a-preset-key)**, to use one agreed key for many secrets.
-- **Website in 9 languages**, with optional two-factor authentication for signing in.
+- **Website in 9 languages**, with optional two-factor authentication for signing in and for changing the public keys of an account.
 
 How to register and use them: <https://secrex.scaletag.top/help>
 

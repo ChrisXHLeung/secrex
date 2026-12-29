@@ -169,13 +169,15 @@ func (a *App) receiveWait(ctx context.Context, origin string, minutes int, targe
 		return &Error{Code: ClassifyError(err), Message: "could not get a code: " + err.Error() + "; no secret can be received", Err: err}
 	}
 	deadline := time.Now().Add(time.Duration(minutes) * time.Minute)
+	// The fingerprint is that of the key made above, never of anything from the server.
+	address := protocol.WaitAddress{Code: wait.Code, Fingerprint: protocol.Fingerprint(publicKey)}
 	fmt.Fprintf(a.stderr(), "Code: %s\nIt works for one secret, until %s. The sender runs:\n\n  secrex send --to-code %s%s\n\nWaiting for the secret. Press Ctrl+C to stop.\n",
-		protocol.ShowWaitCode(wait.Code), formatExpiryISO(wait.ExpiresAt), protocol.ShowWaitCode(wait.Code), hostArg(origin))
+		address, formatExpiryISO(wait.ExpiresAt), address, hostArg(origin))
 
 	claimed := false // whether a claim was sent, with any result
 	res, err := a.receiveArrived(ctx, wait, key, session, deadline, &claimed)
 	if err != nil {
-		return a.abandonWait(wait, res, claimed, err)
+		return a.abandonWait(wait, address, res, claimed, err)
 	}
 	defer res.Bundle.Wipe()
 	a.printSender(res.From)
@@ -310,7 +312,7 @@ func (a *App) pollUntilReady(ctx context.Context, wait client.Wait, deadline tim
 
 // abandonWait makes the code useless after a failure or an interrupt, as far as that is possible in a short time.
 // If the secret was claimed or may have been, it also deletes the content, which nobody can read anymore.
-func (a *App) abandonWait(wait client.Wait, res client.ReceiveResult, claimed bool, cause error) error {
+func (a *App) abandonWait(wait client.Wait, address protocol.WaitAddress, res client.ReceiveResult, claimed bool, cause error) error {
 	var serverErr *client.ServerError
 	if !claimed && errors.As(cause, &serverErr) && serverErr.StatusCode == 404 && client.IsCodeUnavailable(serverErr) {
 		return cause // the server has no record of the code anymore
@@ -321,9 +323,9 @@ func (a *App) abandonWait(wait client.Wait, res client.ReceiveResult, claimed bo
 		_ = a.client().End(ctx, client.EndInput{Origin: wait.Origin, ID: res.ID, Session: res.Session})
 	}
 	if err := a.client().CancelWait(ctx, wait); err != nil {
-		fmt.Fprintf(a.stderr(), "Note: the code %s could not be cancelled: %v. It expires by itself.\n", protocol.ShowWaitCode(wait.Code), err)
+		fmt.Fprintf(a.stderr(), "Note: the code %s could not be cancelled: %v. It expires by itself.\n", address, err)
 	} else {
-		fmt.Fprintf(a.stderr(), "The code %s is no longer valid.\n", protocol.ShowWaitCode(wait.Code))
+		fmt.Fprintf(a.stderr(), "The code %s is no longer valid.\n", address)
 	}
 	return cause
 }

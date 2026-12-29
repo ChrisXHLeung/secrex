@@ -9,17 +9,15 @@ import (
 	"io"
 	"os"
 
-	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
 	"github.com/ChrisXHLeung/secrex/cli/internal/recipient"
-	"github.com/ChrisXHLeung/secrex/cli/internal/transport"
 )
 
 const notPublished = "; no public key was published"
 
-// accountToken returns the API token for a command that manages the public keys of an account.
+// accountToken returns the API token for a command that needs an account.
 func (a *App) accountToken(origin string, env secretEnv, command, consequence string) (sendToken, error) {
 	token, err := a.resolveToken(origin, env.token, consequence)
 	if err != nil {
@@ -39,35 +37,25 @@ func (a *App) accountToken(origin string, env secretEnv, command, consequence st
 	return token, nil
 }
 
-// accountKeyFailure describes a failed request. uncertain says what may have happened if the result is not known.
-func accountKeyFailure(err error, token sendToken, origin, consequence, uncertain string) error {
-	var transportErr *transport.Error
-	var serverErr *client.ServerError
-	switch {
-	case isRejectedToken(err):
+// accountKeyFailure describes a failed request. consequence ends the message.
+func accountKeyFailure(err error, token sendToken, consequence string) error {
+	if isRejectedToken(err) {
 		return &Error{
 			Code:    ExitServer,
-			Message: fmt.Sprintf("server error (HTTP 401): %s is invalid or has been revoked%s", token.name, consequence),
+			Message: fmt.Sprintf("server error (HTTP 401): %s is invalid, has expired, or has been revoked%s", token.name, consequence),
 			Err:     err,
-		}
-	case errors.As(err, &transportErr) && !transportErr.NotSent, errors.As(err, &serverErr) && serverErr.StatusCode >= 500:
-		if uncertain != "" {
-			return &Error{
-				Code:    ClassifyError(err),
-				Message: fmt.Sprintf("%v; %s; 'secrex key list%s' shows the published keys", err, uncertain, hostArg(origin)),
-				Err:     err,
-			}
 		}
 	}
 	return &Error{Code: ClassifyError(err), Message: err.Error() + consequence, Err: err}
 }
 
-func (a *App) publishKey(ctx context.Context, origin string, token sendToken, publicKey, name string) (protocol.AccountKey, error) {
-	key, err := a.client().PublishKey(ctx, origin, token.value, publicKey, name)
-	if err != nil {
-		return key, accountKeyFailure(err, token, origin, notPublished, "the public key may have been published")
+// onlyOnWebsite refuses to change the public keys of the user's own account, which needs the password of the account.
+func onlyOnWebsite(command, origin, consequence string) error {
+	return &Error{
+		Code: ExitUsage,
+		Message: fmt.Sprintf("%s does not change the public keys of your own account%s; add and delete them at %s/public-keys",
+			command, consequence, origin),
 	}
-	return key, nil
 }
 
 func parseKeyName(fs *flag.FlagSet, raw, consequence string) (string, error) {
@@ -98,11 +86,11 @@ func (a *App) runKey(ctx context.Context, args []string, env secretEnv) error {
 
 	fs := flag.NewFlagSet("key "+action, flag.ContinueOnError)
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
-	name, jsonOut := new(string), new(bool)
+	jsonOut := new(bool)
 	var toOther *deliveryFlags
 	switch action {
 	case "publish":
-		fs.StringVar(name, "name", "", "")
+		_ = fs.String("name", "", "") // refused below
 		toOther = addDeliveryFlags(fs)
 		if err := refuseMessageValue(fs, args[1:], notSubmitted); err != nil {
 			return err
@@ -132,55 +120,21 @@ func (a *App) runKey(ctx context.Context, args []string, env secretEnv) error {
 		if d != nil && d.withMessage {
 			return a.keyDeliver(ctx, d, positional)
 		}
-		if len(positional) > 1 {
-			consequence := notPublished
-			if d != nil {
-				consequence = notSubmitted
-			}
-			return &Error{Code: ExitUsage, Message: "key publish accepts only one public key or file" + consequence}
+		switch {
+		case d == nil:
+			return onlyOnWebsite("key publish without "+toFlag+" and "+fromFlag, origin, notPublished)
+		case len(positional) > 1:
+			return &Error{Code: ExitUsage, Message: "key publish accepts only one public key or file" + notSubmitted}
 		}
-		keyName, err := parseKeyName(fs, *name, notPublished)
-		if err != nil {
-			return err
-		}
-		if d != nil {
-			return a.keyDeliver(ctx, d, positional)
-		}
-		return a.keyPublish(ctx, origin, env, positional, keyName)
+		return a.keyDeliver(ctx, d, positional)
 	case "list":
 		if len(positional) > 0 {
 			return &Error{Code: ExitUsage, Message: "key list does not accept arguments"}
 		}
 		return a.keyList(ctx, origin, env, *jsonOut)
 	default:
-		if len(positional) != 1 || !protocol.IsValidAccountKeyID(positional[0]) {
-			return &Error{Code: ExitUsage, Message: "key delete requires one ID from 'secrex key list' (sxp_ followed by 16 hexadecimal digits); nothing was deleted"}
-		}
-		return a.keyDelete(ctx, origin, env, positional[0])
+		return onlyOnWebsite("key delete", origin, "; nothing was deleted")
 	}
-}
-
-func (a *App) keyPublish(ctx context.Context, origin string, env secretEnv, args []string, name string) error {
-	var publicKey string
-	var err error
-	if len(args) == 0 {
-		publicKey, err = a.defaultPublicKey(notPublished, "'secrex keygen --publish' creates and publishes a key, and 'secrex key publish <public key or file>' publishes another one")
-	} else {
-		publicKey, err = readPublicKey(args[0], notPublished)
-	}
-	if err != nil {
-		return err
-	}
-	token, err := a.accountToken(origin, env, "key publish", notPublished)
-	if err != nil {
-		return err
-	}
-	key, err := a.publishKey(ctx, origin, token, publicKey, name)
-	if err != nil {
-		return err
-	}
-	a.printAccountKey(a.stdout(), key)
-	return nil
 }
 
 // readPublicKey returns the public key that arg is, or that the file arg contains. No error repeats arg, which may be
@@ -232,7 +186,7 @@ func (a *App) defaultPublicKey(consequence, hint string) (string, error) {
 		return "", &Error{Code: ExitFile, Message: path + " cannot be read" + consequence, Err: err}
 	}
 	defer crypto.Wipe(data)
-	keys, err := recipient.ParsePrivateKeys(data, func() []byte { return nil }, a.passphraseFor(path))
+	keys, err := recipient.ParsePrivateKeys(data)
 	if err != nil {
 		return "", &Error{Code: ExitUsage, Message: fmt.Sprintf("%s cannot be used: %v%s", path, err, consequence), Err: err}
 	}
@@ -251,7 +205,7 @@ func (a *App) keyList(ctx context.Context, origin string, env secretEnv, jsonOut
 	}
 	keys, err := a.client().ListAccountKeys(ctx, origin, token.value)
 	if err != nil {
-		return accountKeyFailure(err, token, origin, "", "")
+		return accountKeyFailure(err, token, "")
 	}
 	if jsonOut {
 		enc := json.NewEncoder(a.stdout())
@@ -279,60 +233,40 @@ func (a *App) keyList(ctx context.Context, origin string, env secretEnv, jsonOut
 func (a *App) printAccountKey(w io.Writer, key protocol.AccountKey) {
 	name, _ := visibleText(key.Name)
 	fmt.Fprintf(w, "ID:          %s\nName:        %s\nFingerprint: %s\nCreated at:  %s\n",
-		key.ID, name, key.Fingerprint, formatExpiryISO(key.CreatedAt))
-}
-
-func (a *App) keyDelete(ctx context.Context, origin string, env secretEnv, id string) error {
-	const notDeleted = "; nothing was deleted"
-	token, err := a.accountToken(origin, env, "key delete", notDeleted)
-	if err != nil {
-		return err
-	}
-	err = a.client().DeleteAccountKey(ctx, origin, token.value, id)
-	if errors.Is(err, client.ErrNoAccountKey) {
-		return &Error{Code: ExitServer, Message: err.Error() + notDeleted, Err: err}
-	}
-	if err != nil {
-		return accountKeyFailure(err, token, origin, notDeleted, "the public key may have been deleted")
-	}
-	fmt.Fprintf(a.stdout(), "Public key %s deleted from your account on %s.\n", id, hostOf(origin))
-	return nil
+		key.ID, name, protocol.ShowFingerprint(key.Fingerprint), formatExpiryISO(key.CreatedAt))
 }
 
 func (a *App) printKeyHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
-  secrex key publish [<public key or file>] [--name <name>] [--host <host>]
+  secrex key list [--json] [--host <host>]
   secrex key publish [<public key or file>] --to <email> --from <your email>
                      [--message] [--host <host>]
-  secrex key list [--json] [--host <host>]
-  secrex key delete <key ID> [--host <host>]
 
-Publishes, lists, or deletes the public keys of your account
-(secrex.scaletag.top only, up to 5). 'secrex send --to' encrypts for all of
-them. Needs an API token from 'secrex init', 'secrex token set', or
-SECREX_TOKEN, except with --to and --from.
+Lists the public keys of your account (secrex.scaletag.top only, up to 5), or
+delivers a public key to the account of someone else. 'secrex send --to'
+encrypts for all keys of an account.
 
-Examples (replace KEY_ID with an ID from 'secrex key list'):
+The website adds and deletes the public keys of your own account:
+https://secrex.scaletag.top/public-keys. 'secrex init' also adds one. Without
+--to and --from, 'key publish' and 'key delete' change nothing.
+
+Examples:
   secrex key list
-  secrex key publish --name laptop
-  secrex key delete KEY_ID
+  secrex key publish --to EMAIL --from YOUR_EMAIL
 
 Commands:
-  publish  Publish a post-quantum public key (age1pq1...), given as the key
+  list     Show the ID, name, SHA-256 fingerprint, and creation time. Needs an
+           API token from 'secrex init', 'secrex token set', or SECREX_TOKEN
+  publish  Deliver a post-quantum public key (age1pq1...), given as the key
            or as a file that contains only this key. Without an argument,
            it is the one of secrex/identity.txt in your configuration
            folder (see 'secrex keygen --help')
-  list     Show the ID, name, SHA-256 fingerprint, and creation time
-  delete   Delete a published key by its ID. The private key on this
-           computer stays as it is
 
 Publish for someone else:
 `+deliveryHelp+`  - With --message, the argument of publish can only be the public key
     itself, not a file.
 
 Flags:
-  --name <name>   Name of the published key, 1 to 64 characters (only for
-                  publish, not with --to)
   --to <email>    Deliver the public key to this account (only for publish,
                   needs --from)
   --from <email>  Your own email address (only with --to)
@@ -345,7 +279,8 @@ Flags:
 
 Exit codes:
   0  Done
-  2  Wrong flags or input, or no API token that can be used
+  2  Wrong flags or input, a change that only the website makes, or no API
+     token that can be used
   3  Network error
   4  The server refused the request
   6  Local file error

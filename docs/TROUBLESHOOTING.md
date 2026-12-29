@@ -50,7 +50,8 @@ Details are under [Send with a code](CLI_GUIDE.md#send-with-a-code).
 
 | What you see | What it means and what to do |
 | --- | --- |
-| `invalid code: a code has 12 letters and digits` | Copy the whole code. No request was sent. |
+| `incomplete code: copy the whole code` | The code also has a dot and the 64 characters of the fingerprint after its first 12 letters and digits. Copy all of it. No request was sent. If the recipient sees only 12, their CLI is an earlier version. |
+| `does not belong to this code` | The server returned a public key that does not match the fingerprint in the code. Nothing was sent, and the exit code is `5`. |
 | `this code was already used or cancelled, or has expired, or it was never valid on this server` | No secret was created. The recipient runs `secrex receive --wait` again for a new code. If the recipient uses `--host`, use the same one. |
 | `this server does not support waiting for a secret with a code` | The server is an older version, and its operator can [update it](SELF_HOSTING.md#update). Nothing was created. |
 | `it is not known whether the secret was created` | The connection broke while sending. If the recipient's command shows the secret, it was sent. Otherwise, send it again with a new code. |
@@ -66,17 +67,17 @@ In all of these cases, nothing was sent, or the secret was not opened. Details a
 
 | What you see | What to do |
 | --- | --- |
-| `This server may be an older version that does not support --to-key` | The operator of the server must [update it](SELF_HOSTING.md#update). Sending with a password still works. |
+| `The recipient envelope is invalid or has an old format` | The CLI that sent the secret is an earlier version. Run the install command again and send the content again. Nothing was stored. |
 | `no file with this name can be read` | Check the path, or the start of the public key, which must be `age1pq1`. |
 | `this is a private key, not a public key` | Use the public key. For a key from `secrex keygen`, it is in the line that starts with `# public key:`. |
-| `only post-quantum public keys (age1pq1...) are accepted` | The recipient creates a key pair with `secrex keygen`. Keys that start with `age1` but not with `age1pq1`, and SSH keys, cannot be used to send anymore. Their private keys still open secrets that were sent to them earlier. |
-| `there are too many public keys` | Send several secrets, each for some of the keys. |
+| `only post-quantum public keys (age1pq1...) are accepted` | The recipient creates a key pair with `secrex keygen`. Keys that start with `age1` but not with `age1pq1`, and SSH keys, cannot be used to send anymore. |
+| `there are too many public keys` | One secret can be for up to 28 public keys. Send several secrets, each for some of the keys. |
 | `--to-github was removed` | The public keys on GitHub are SSH keys. Use `--to-key` with a public key that starts with `age1pq1`. |
 | `already exists and was not changed` after `secrex keygen` | There is a private key at this place already, with its public key in the line that starts with `# public key:`. For another key pair, use `--out`. |
-| `no private key for this secret was found` | Give the file with your private key with `--identity`. The lines above the message say what was tried. |
+| `no private key for this secret was found` | Give the file with your private key with `--identity`. The lines above the message show the default place and why its key was not used. |
 | `does not match any public key that this secret was sent to` | Use another private key, or ask the sender which public key was used. |
-| `there is no unread secret for a public key with this ID` | If the sender gave you a password, leave out `--identity` or unset `SECREX_IDENTITY`. Otherwise check the ID and `--host`. The secret may have been opened or cancelled, or has expired. |
-| `it has a passphrase, which cannot be asked for` | Run the command in a terminal, or use a private key without a passphrase. |
+| `only post-quantum private keys (AGE-SECRET-KEY-PQ-1...) are supported` | SSH private keys and those that start with `AGE-SECRET-KEY-1` no longer work. The recipient creates a key pair with `secrex keygen`, and the sender sends the content to the new public key. |
+| `this secret has the old format of public key encryption` | An earlier version of Secrex sent it. An earlier version opens it, or the sender sends the content again. The secret stays unread. |
 | `could not check how to open the secret` | The server could not be reached or gave an unexpected answer. Run the command again. |
 
 ## Public keys of an account
@@ -86,7 +87,7 @@ Only the closed-source server (`secrex.scaletag.top`) has these. Details are und
 | What you see | What it means and what to do |
 | --- | --- |
 | `no public key is published for` | The server returned an empty list of public keys for this email address. Nothing was sent, and the exit code is `4`. `secrex.scaletag.top` does not answer this way; see the next entry. |
-| `secrex send --to` succeeds, but nobody can open the secret | One possible cause: when the secret was sent, there was no account with this email address, or it had published no key, and no key that your account had confirmed for it was used. `secrex send` does not show this. The recipient first publishes a key with `secrex init`, `secrex keygen --publish`, or `secrex key publish`, or [delivers one to your account](CLI_GUIDE.md#deliver-a-public-key-without-an-account), which you confirm. Then send the content again. A confirmed key is used only if you send with a token of your account. |
+| `secrex send --to` succeeds, but nobody can open the secret | One possible cause: when the secret was sent, there was no account with this email address, or it had published no key, and no key that your account had confirmed for it was used. The fingerprint that was confirmed is then not one of the recipient. The recipient first publishes a key with `secrex init` or on the website, or [delivers one to your account](CLI_GUIDE.md#deliver-a-public-key-without-an-account), which you confirm. Then send the content again. A confirmed key is used only if you send with a token of your account. |
 | `secrex send --to` succeeds, but the private key of the recipient does not match | One possible cause: your account has confirmed a public key for this address, and the recipient uses a different private key. `secrex send` does not show this. Until the secret expires, the private key that belongs to the confirmed public key can still open it: `secrex receive <ID> --identity <path>`. If the recipient no longer has it, they [deliver a new public key](CLI_GUIDE.md#deliver-a-public-key-without-an-account) from the same address, you confirm it, and then you send the content again. Publishing a key only for their own account does not help, because your account gets only the confirmed key. |
 | `--expires can be at most 1d with --to` | Use `15m`, `1h`, or `1d`, or leave out `--expires`. |
 | `Choose one recipient mode` | Nothing was sent. Use only one of `--to`, `--to-key`, and `--to-code`. |
@@ -95,15 +96,17 @@ Only the closed-source server (`secrex.scaletag.top`) has these. Details are und
 | `so no secret was created` after `HTTP 401` | The server rejected the token, already when `secrex send --to` got the public keys. The message says how to replace the token. |
 | `this server does not accept this token for getting public keys` | Nothing was sent. The server is an older version. |
 | `this server does not support public keys of accounts` | You are using an open-source server or an older version. Use `--to-key` or `--to-code`. |
-| `The key pair was created, and the private key is saved in` | The public key was not published. `secrex key publish` publishes it. |
 | `This command submits the public key without creating a new pair` | The key pair is saved. The command shown submits its public key. |
 | `it is not known whether the public key was submitted` | The answer of the server did not arrive or was not valid, or the server had a problem. The command shown submits the same public key again. |
 | `this server does not support delivering public keys with --to and --from` | You are using an open-source server or an older version. Nothing was submitted. |
 | `--message does not accept a value` or `the only argument can be a public key` | Nothing was created or submitted. Write only `--message`; Secrex then asks for the text or reads it from stdin. |
-| `may have been published` or `may have been deleted` | The answer of the server did not arrive. `secrex key list` shows the published keys. |
-| `this public key is already published for your account` | `secrex key list` shows it. |
-| `your account already has 5 public keys` | `secrex key delete` with an ID from `secrex key list` deletes one. |
-| `your account has no public key with this ID` | Copy the ID from `secrex key list`. |
+| `does not change the public keys of your own account` | Public keys of an account are added and deleted at <https://secrex.scaletag.top/public-keys>. `secrex init` also adds one. |
+| `no fingerprint is saved for sam@example.com on this computer, and there is no terminal to confirm one` | Add `--expect-fingerprint` with the fingerprint from the recipient, once for each public key. Nothing was sent. |
+| `the fingerprints were not confirmed` | The answer was not `y`. Nothing was sent or saved. |
+| `does not match the saved fingerprints` | The recipient has a new public key, or the server returned a key that is not the recipient's. The fingerprint on the recipient's computer, in `secrex status`, shows which. `secrex pin delete sam@example.com` deletes the saved fingerprints; the next `secrex send --to` then asks again. Nothing was sent. |
+| `does not match --expect-fingerprint` | The server returned a key with another fingerprint than the one given. An account with several public keys needs the option once for each. Nothing was sent. |
+| `failed to read the fingerprints for sam@example.com` | The saved record is damaged or cannot be read. The message shows the command that deletes a damaged one. Nothing was sent. |
+| `HTTP 401`, and the message ends with `is invalid, has expired, or has been revoked` | The API token no longer works. The **API tokens** page of the website shows when each token expires. Create a new one there and save it with `secrex token set`. |
 
 ## Setting up a computer, and the inbox
 
@@ -117,7 +120,7 @@ Only the closed-source server (`secrex.scaletag.top`) has these. Details are und
 | `this server does not support 'secrex init'` or `this server does not support 'secrex inbox'` | You are using an open-source server or an older version. |
 | `It is not known whether the server accepted the setup code` | The answer of the server did not arrive, or the server had a problem. No token was saved. If the code no longer works, create a new one on the website. |
 | `the API token could not be saved` | The setup code is used up. The message says why the file could not be written. Create a new setup code on the website and run `secrex init` again. |
-| `NOT published: account limit 5/5` | The token and the private key are saved. Delete a public key on the public keys page of the website, then run `secrex key publish`. |
+| `NOT published: account limit 5/5` | The token and the private key are saved. On the public keys page of the website, delete a public key, and then add the one that the output shows. |
 | `identity.txt cannot be used and was not changed` | Nothing was sent. The file does not have exactly one post-quantum private key, which starts with `AGE-SECRET-KEY-PQ-1`. Move the file somewhere else to have a new key created, or use `--send-only`. |
 | `your account already has as many active API tokens as it can have` | Nothing was saved. Revoke a token on the **API tokens** page of the website. |
 | `No waiting items from authenticated senders` | No sender with an account has sent you a secret with `--to` that is still unread. If you have an ID, `secrex receive` opens the secret. |

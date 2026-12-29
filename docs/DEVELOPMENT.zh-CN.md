@@ -24,19 +24,21 @@ secrex/
 │       ├── database.js           # 用 DB_ENCRYPTION_KEY 打开 SQLCipher 数据库
 │       ├── encryption.js         # 校验 DB_ENCRYPTION_KEY 的格式
 │       └── errors.js             # AppError：结构化的 HTTP 错误类型
-├── cli/                          # Secrex_cli（Go 1.25+）
+├── cli/                          # Secrex_cli（Go 1.27.5+）
 │   ├── go.mod
 │   ├── go.sum                    # 依赖的校验和
 │   ├── README.md
 │   ├── cmd/secrex/main.go
 │   └── internal/
 │       ├── archive/              # 打包附件，安全地解压 tar.gz
-│       ├── cli/                  # 子命令（send、receive、end、revoke、keygen、key、token、status、version、help）和退出码
+│       ├── cli/                  # 子命令（send、receive、end、revoke、keygen、key、pin、inbox、init、token、verify-release、status、version、help）和退出码
 │       ├── client/               # Secrex v1 API 客户端
 │       ├── crypto/               # Argon2id 密钥派生、AES-256-GCM、预设 key 校验值、v2 和 v3 打包格式、内存擦除
 │       ├── filesafe/             # 0600 原子写入，防范符号链接和路径穿越
+│       ├── pinstore/             # 为 `send --to` 保存的公钥指纹，按服务器和邮箱区分
 │       ├── protocol/             # 校验 HTTPS 来源、域名、接口地址和分享链接，以及类型定义
-│       ├── recipient/            # 公钥和私钥：按 age 格式加密 master
+│       ├── recipient/            # 公钥和私钥：用 HPKE 加密 master
+│       ├── releaseverify/        # 核对发布文件的 ML-DSA-65 签名和 SHA-256
 │       ├── tokenstore/           # 在用户配置目录中按服务器保存 API token
 │       ├── transport/            # HTTPS 传输（TLS 1.3 加 X25519MLKEM768，拒绝跳转）和代理
 │       └── ttyinput/             # 终端输入：隐藏输入的 key 和直接输入的文字（Unix、Windows 控制台、Git Bash）
@@ -49,9 +51,11 @@ secrex/
 
 ## 加密与安全边界
 
-- **只在客户端加密和解密**：加密、密钥派生、压缩和解密都在 `Secrex_cli` 中完成（`secrex-v1` 线协议；密钥由密信编号和提取 key 经 Argon2id 与 HMAC-SHA-256 派生，内容用 AES-256-GCM 加密，带长度前缀的 AAD 绑定协议版本、密信编号和用途）。
-- **收件人公钥**：使用 `send --to-key` 时，用随机生成的 32 字节 master 代替 Argon2id 的输出。CLI 用公钥把它加密成一个 [age](https://age-encryption.org/v1) 文件，也就是 `recipientEnvelope`。其余部分和使用提取 key 时相同。
-- **短码**：`receive --wait` 在内存里生成一对 age 密钥（ML-KEM-768 加 X25519），通过 `POST /api/secrex/wait` 登记公钥和一个 32 字节的随机令牌。`send --to-code` 用短码取得公钥，创建带有 `recipientEnvelope` 和 `waitCode` 的密信。收件人用令牌轮询，解开 envelope，认领密信，然后结束会话。公钥由服务端提供，所以 CLI 无法核实它是谁的。
+- **只在客户端加密和解密**：加密、密钥派生、压缩和解密都在 `Secrex_cli` 中完成（`secrex-v1` 线协议；密钥由密信编号和提取 key 经 Argon2id 与 HMAC-SHA-256 派生，内容用 AES-256-GCM 加密，带长度前缀的 AAD 绑定协议版本、密信编号和用途；有 `recipientEnvelope` 时，还绑定它的 SHA-256 哈希）。
+- **收件人公钥**：使用 `send --to-key` 时，用随机生成的 32 字节 master 代替 Argon2id 的输出。CLI 用 HPKE（RFC 9180；KEM 为 MLKEM768-X25519，另用 HKDF-SHA256 和 AES-256-GCM）为每个公钥加密一次。`recipientEnvelope` 先是 9 字节的头：`SXPQ256`、字节 `0x01` 和公钥数量（1 到 28）；然后每个公钥占 1,168 字节，其中 1,120 字节是封装的密钥，48 字节是加密后的 master。头部作为 AAD，info 是 `secrex/recipient-envelope/pq256/v1`。其余部分和使用提取 key 时相同。
+- **短码**：`receive --wait` 在内存里生成一对密钥（ML-KEM-768 加 X25519），通过 `POST /api/secrex/wait` 登记公钥和一个 32 字节的随机令牌。`send --to-code` 用短码取得公钥，创建带有 `recipientEnvelope` 和 `waitCode` 的密信。收件人用令牌轮询，解开 envelope，认领密信，然后结束会话。`receive --wait` 显示的是服务端给的短码、一个点和自己公钥的 SHA-256 指纹。`send --to-code` 只把短码发给服务端，再用指纹核对返回的公钥；不一致时以退出码 `5` 结束。
+- **`--to` 的指纹**：`pinstore` 包为每个服务器和邮箱各保存一个文件（`0600`），放在配置文件夹的 `secrex/pins` 里，文件名是 SHA-256 哈希。服务端给出的每个公钥都在这个文件里，或由 `--expect-fingerprint` 给出时，`send --to` 才会加密。文件损坏时会报错。
+- **发布文件的签名**：`verify-release` 用 ML-DSA-65、context `secrex-release-v1` 和 `releaseverify` 包里的公钥，核对 `SHA256SUMS.txt` 和 `SHA256SUMS.txt.mldsa65.sig`（3,309 字节）。
 - **服务端永远收不到**：文字、标题和文件的原文，提取 key，私钥，master，数据加密密钥（DEK），以及 URL 中 `#` 后面的内容。
 - **服务端保存**：加密后的数据、经 Argon2id 哈希的认领凭证、会话的 SHA-256 哈希，以及撤回凭证的 SHA-256 校验值。加密附件存成文件（`0600`），文件名随机，放在 `attachments` 目录（`0700`）里，数据库只记录它的文件名、nonce 和大小。`secrex_recipient` 表保存未读密信的 recipientEnvelope，在第一次认领、end、撤回或过期时删除。`secrex_wait` 表保存短码：短码、等待令牌文字的 SHA-256 哈希、公钥、过期时间，以及密信到达后它的编号。短码被取消或过期，以及对应的密信第一次认领、撤回、end 或过期时，会删除这条记录。删除数据后，`secrex_history` 表仍保留每封密信的编号、创建时间、状态和结束时间。
 - **数据库加密**：SQLite 数据库用 SQLCipher 加密（`better-sqlite3-multiple-ciphers`，`PRAGMA secure_delete=ON`），密钥 `DB_ENCRYPTION_KEY` 只从进程环境变量读取。密钥缺失或格式不对时，服务端无法启动；密钥不会写入日志。
@@ -104,7 +108,7 @@ secrex/
 
 | 方法和路径 | 请求 | 成功响应 | 说明 |
 | --- | --- | --- | --- |
-| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, attachment?, attachmentNonce?, recipientEnvelope?, waitCode?, expiresInMinutes? }`，可选请求头 `X-Secrex-Revoke-Verifier`（32 B） | `201 Created` `{ id, revocable?, expiresAt? }` | `id`：16 B；`claim`：32 B；`body`：17 到 65,536 B；`attachment`：17 到 5,500,000 B；各个 nonce：12 B；`wrapped`：48 B。`attachment` 和 `attachmentNonce` 必须同时提供。`body` 或 `attachment` 超过上限时返回 `413`。`recipientEnvelope`：1 到 32,768 B，不符合时返回 `400`；同一个请求带有请求头 `X-Secrex-Key-Check` 时也返回 `400`。`waitCode` 是等待中的收件人的短码，必须和 `recipientEnvelope` 一起提供，否则返回 `400`。短码不可用时，返回和下面相同的 `404`，不保存任何内容。第一封用这个短码创建的密信会在同一个事务里用掉它。`expiresInMinutes` 只能是 `15`、`60`、`1440` 或 `10080`。JSON 请求体上限 8,000,000 字节。 |
+| `POST /api/secrex/` | JSON `{ id, claim, body, bodyNonce, wrapped, wrapNonce, attachment?, attachmentNonce?, recipientEnvelope?, waitCode?, expiresInMinutes? }`，可选请求头 `X-Secrex-Revoke-Verifier`（32 B） | `201 Created` `{ id, revocable?, expiresAt? }` | `id`：16 B；`claim`：32 B；`body`：17 到 65,536 B；`attachment`：17 到 5,500,000 B；各个 nonce：12 B；`wrapped`：48 B。`attachment` 和 `attachmentNonce` 必须同时提供。`body` 或 `attachment` 超过上限时返回 `413`。`recipientEnvelope`：1,177 到 32,713 B，格式见[上文](#加密与安全边界)；不符合时返回 `400`，例如旧版 CLI 的 age 文件；同一个请求带有请求头 `X-Secrex-Key-Check` 时也返回 `400`。`waitCode` 是等待中的收件人的短码，必须和 `recipientEnvelope` 一起提供，否则返回 `400`。短码不可用时，返回和下面相同的 `404`，不保存任何内容。第一封用这个短码创建的密信会在同一个事务里用掉它。`expiresInMinutes` 只能是 `15`、`60`、`1440` 或 `10080`。JSON 请求体上限 8,000,000 字节。 |
 | `POST /api/secrex/wait` | JSON `{ publicKey, waitToken, expiresInMinutes? }` | `201 Created` `{ code, expiresAt }` | `publicKey`：后量子 age 公钥（`age1pq1...`，1,959 个字符）；`waitToken`：32 B；`expiresInMinutes`：`15`（默认）或 `60`。短码有 12 个字符，取自 `23456789ABCDEFGHJKMNPQRSTUVWXYZ`，写成 `XXXX-XXXX-XXXX`。 |
 | `GET /api/secrex/wait/:code` | — | `200 OK` `{ publicKey, expiresAt }` | 在各个路径和 `waitCode` 里，短码的大小写和连字符没有影响。格式不对、不存在、已用过、已取消或已过期的短码，都得到 `404` `{ error: "This code is not available." }`。 |
 | `POST /api/secrex/wait/:code/poll` | JSON `{ waitToken }` | `200 OK` `{ status: "waiting" }` 或 `{ status: "ready", secretId }` | 短码不可用或令牌不对时，得到同样的 `404`。密信到达后一直返回 `ready`，直到密信被打开、撤回或过期，或者短码过期。短码在密信到达后至少还有 5 分钟才过期。 |
@@ -135,15 +139,15 @@ secrex/
 
 ## CLI（`cli/`）
 
-`Secrex_cli` 构建时需要 Go 1.25 或更高版本。它不使用 `curl`。除 Go 标准库外，它只使用 `golang.org/x/crypto`（Argon2id、PBKDF2 和 SSH 密钥）、`filippo.io/age`（公钥和私钥），以及它们需要的 `filippo.io/edwards25519`、`filippo.io/hpke` 和 `golang.org/x/sys`。构建时会下载这些模块，并按 `go.sum` 校验。CLI 用 `net/http` 和 `crypto/tls` 通过 `443` 端口走 HTTPS：只用 TLS 1.3，密钥交换只用 X25519MLKEM768，校验证书，拒绝跳转。握手完成后会再核对一次协议版本和密钥交换算法。每个请求都新建一个 HTTP/1.1 连接。
+`Secrex_cli` 构建时需要 Go 1.27.5 或更高版本。它不使用 `curl`。除 Go 标准库外，它只使用 `golang.org/x/crypto`（Argon2id 和 PBKDF2）、`filippo.io/age`（公钥和私钥的文字格式）、`filippo.io/hpke`（使用 MLKEM768-X25519 的 HPKE），以及它们需要的 `golang.org/x/sys`。ML-DSA-65 来自标准库。构建时会下载这些模块，并按 `go.sum` 校验。CLI 用 `net/http` 和 `crypto/tls` 通过 `443` 端口走 HTTPS：只用 TLS 1.3，密钥交换只用 X25519MLKEM768，校验证书，拒绝跳转。握手完成后会再核对一次协议版本和密钥交换算法。每个请求都新建一个 HTTP/1.1 连接。
 
 - **限制**：建立连接（包括 TLS 握手）最多 15 秒，整个请求最多 120 秒，响应最多 9,437,184 字节。
 - **证书**：使用系统信任的证书。在 Linux 上，可以用 `SSL_CERT_FILE` 和 `SSL_CERT_DIR` 指定其他证书。`CURL_CA_BUNDLE` 不起作用。
 - **代理**：先看 `HTTPS_PROXY`，再看 `ALL_PROXY`，也都支持小写。支持 `http://`、`https://`、`socks5://` 和 `socks5h://`，没有写类型时按 `http://` 处理。地址无效或类型不支持时会报错，不会改为直接连接。连接 `https://` 代理时，TLS 要求相同。`NO_PROXY` 列出直接连接的域名，用逗号或空格分隔，也包括它们的子域名；`*` 表示全部。
 - **默认服务器**：`https://secrex.scaletag.top`（闭源）。使用自己部署的服务器时，加上 `--host <your-https-domain>`。
-- **敏感输入**：文字、标题、提取 key、分享链接、会话令牌和撤回码从本地文件或 stdin（`-`）读取。在终端里，`send` 还可以询问文字，`receive` 会用隐藏输入询问提取 key。API token 和 `init` 的接入码来自隐藏输入或 stdin；`init` 还会读取 `SECREX_SETUP_TOKEN`，`send` 还会读取 `SECREX_TOKEN`，这两个变量都会从子进程的环境里去掉。提取 key 来自 `--key-file`、`SECREX_KEY`（同样会从环境里去掉）、隐藏输入（`receive`）或随机生成（`send`）。私钥来自 `--identity`、`SECREX_IDENTITY`（同样会从环境里去掉）或默认位置的文件。!!X从环境里去掉。这些内容都不能写成参数，例外是 `send --message` 可以接受文字，`send --to-key` 和 `key publish` 可以接受公钥，`send --to-code` 可以接受短码，`send --to`，以及 `key publish` 和 `keygen --publish` 的 `--to` 和 `--from` 可以接受邮箱地址，`receive` 可以接受密信的 ID，或不带 `#` 部分的分享链接。
+- **敏感输入**：文字、标题、提取 key、分享链接、会话令牌和撤回码从本地文件或 stdin（`-`）读取。在终端里，`send` 还可以询问文字，`receive` 会用隐藏输入询问提取 key。API token 和 `init` 的接入码来自隐藏输入或 stdin；`init` 还会读取 `SECREX_SETUP_TOKEN`，`send` 还会读取 `SECREX_TOKEN`，这两个变量都会从子进程的环境里去掉。提取 key 来自 `--key-file`、`SECREX_KEY`（同样会从环境里去掉）、隐藏输入（`receive`）或随机生成（`send`）。私钥来自 `--identity`、`SECREX_IDENTITY`（同样会从环境里去掉）或默认位置的文件。这些内容都不能写成参数，例外是 `send --message` 可以接受文字，`send --to-key` 和 `key publish --to` 可以接受公钥，`send --to-code` 可以接受短码，`send --expect-fingerprint` 可以接受指纹，`send --to`，以及 `key publish` 和 `keygen --publish` 的 `--to` 和 `--from` 可以接受邮箱地址，`receive` 可以接受密信的 ID，或不带 `#` 部分的分享链接。
 - **输出文件**用 `O_CREATE|O_EXCL|O_WRONLY` 创建，权限为 `0600`，不会覆盖已有文件，也不会跟随符号链接。
-- **API token**：`secrex token set|status|delete` 为每个服务器管理一个 token。`secrex init` 用接入码换取 token，也会保存一个。只有 `send`、`inbox`、`key` 和 `keygen --publish` 会使用它，而且只用于保存时对应的那个服务器。`key publish` 和 `keygen --publish` 使用 `--to` 和 `--from` 时，既不读取也不发送 token。`protocol` 里的 `CheckEndpoint` 列出了 CLI 能请求的全部方法和路径，以及哪些可以带 token。`SECREX_TOKEN` 优先，但只用于默认服务器，或 `SECREX_TOKEN_HOST` 指定的服务器。token、预设 key（请求头 `X-Secrex-Key-Check`）、账户的公钥（`key`、`keygen --publish` 和 `send --to`）、`init`、`inbox` 和发邮件是闭源 Server 的功能。本仓库的服务端会忽略 token，也没有其余功能的接口，这时 CLI 会报错。其他功能两种 Server 都能用。
+- **API token**：`secrex token set|status|delete` 为每个服务器管理一个 token。`secrex init` 用接入码换取 token，也会保存一个。只有 `send`、`inbox`、`key list` 和 `status` 会使用它，而且只用于保存时对应的那个服务器。`key publish` 和 `keygen --publish` 必须带 `--to` 和 `--from`，既不读取也不发送 token。`protocol` 里的 `CheckEndpoint` 列出了 CLI 能请求的全部方法和路径，以及哪些可以带 token。`SECREX_TOKEN` 优先，但只用于默认服务器，或 `SECREX_TOKEN_HOST` 指定的服务器。token、预设 key（请求头 `X-Secrex-Key-Check`）、账户的公钥（`key list`、带 `--to` 和 `--from` 的 `key publish` 与 `keygen --publish`，以及 `send --to`）、`init`、`inbox` 和发邮件是闭源 Server 的功能。本仓库的服务端会忽略 token，也没有其余功能的接口，这时 CLI 会报错。其他功能两种 Server 都能用。
 
 在仓库根目录开始构建：
 

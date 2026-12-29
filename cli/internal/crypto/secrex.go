@@ -42,7 +42,7 @@ const (
 	MaxAttachmentBytes = 5242880
 	// maxAttachmentCiphertextBytes is the limit of the servers.
 	maxAttachmentCiphertextBytes = 5500000
-	// MaxRecipientEnvelopeBytes limits the master secret encrypted for the recipient's keys.
+	// MaxRecipientEnvelopeBytes limits the master secret encrypted for the recipient's keys. See recipient.NewEnvelope.
 	MaxRecipientEnvelopeBytes = 32768
 
 	MaxTextBytes               = 12000
@@ -317,12 +317,21 @@ func ComputeRevokeVerifier(id, secret string) string {
 	return EncodeBase64URL(sum)
 }
 
-// BuildAAD constructs the length-prefixed big-endian AAD binding protocol version, secret ID, and purpose.
-func BuildAAD(id, purpose string) []byte {
-	parts := [3][]byte{
+// envelopeLabel names the hash of the recipient envelope in the AAD.
+const envelopeLabel = "recipient-envelope-sha256"
+
+// BuildAAD constructs the length-prefixed big-endian AAD binding protocol version, secret ID, and purpose. For a secret
+// with a recipient envelope, it also binds the SHA-256 of the bytes of the envelope. envelope is nil for a secret with a
+// password or preset key.
+func BuildAAD(id, purpose string, envelope []byte) []byte {
+	parts := [][]byte{
 		[]byte(ProtocolVersion),
 		[]byte(id),
 		[]byte(purpose),
+	}
+	if envelope != nil {
+		sum := sha256.Sum256(envelope)
+		parts = append(parts, []byte(envelopeLabel), sum[:])
 	}
 	total := 0
 	for _, p := range parts {
@@ -390,7 +399,8 @@ func fromKey(key []byte) deriveFunc {
 	}
 }
 
-func encryptPlaintextBytes(plaintext, archive []byte, derive deriveFunc) (SealedSecret, error) {
+// encryptPlaintextBytes encrypts the content. envelope is the recipient envelope, or nil if there is none.
+func encryptPlaintextBytes(plaintext, archive, envelope []byte, derive deriveFunc) (SealedSecret, error) {
 	id, err := generateID()
 	if err != nil {
 		return SealedSecret{}, err
@@ -420,7 +430,7 @@ func encryptPlaintextBytes(plaintext, archive []byte, derive deriveFunc) (Sealed
 	}
 	defer keys.Wipe()
 
-	bodyCiphertext, err := aesGCMEncrypt(dekBytes, bodyNonceBytes, plaintext, BuildAAD(id, "body"))
+	bodyCiphertext, err := aesGCMEncrypt(dekBytes, bodyNonceBytes, plaintext, BuildAAD(id, "body", envelope))
 	if err != nil {
 		return SealedSecret{}, err
 	}
@@ -428,7 +438,7 @@ func encryptPlaintextBytes(plaintext, archive []byte, derive deriveFunc) (Sealed
 		return SealedSecret{}, fmt.Errorf("%w: encrypted payload exceeds maximum allowed size", ErrInvalidInput)
 	}
 
-	wrappedCiphertext, err := aesGCMEncrypt(keys.wrapKey, wrapNonceBytes, dekBytes, BuildAAD(id, "wrap"))
+	wrappedCiphertext, err := aesGCMEncrypt(keys.wrapKey, wrapNonceBytes, dekBytes, BuildAAD(id, "wrap", envelope))
 	if err != nil {
 		return SealedSecret{}, err
 	}
@@ -452,7 +462,7 @@ func encryptPlaintextBytes(plaintext, archive []byte, derive deriveFunc) (Sealed
 		}
 		attachmentKey := deriveLabeled(dekBytes, labelAttachment)
 		defer Wipe(attachmentKey)
-		ciphertext, err := aesGCMEncrypt(attachmentKey, nonce, archive, BuildAAD(id, "attachment"))
+		ciphertext, err := aesGCMEncrypt(attachmentKey, nonce, archive, BuildAAD(id, "attachment", envelope))
 		if err != nil {
 			return SealedSecret{}, err
 		}
@@ -463,7 +473,7 @@ func encryptPlaintextBytes(plaintext, archive []byte, derive deriveFunc) (Sealed
 }
 
 // decryptPlaintextBytes returns the content of the body and the data encryption key.
-func decryptPlaintextBytes(id string, keys SecretKeys, payload EncryptedPayload) (plaintext, dekBytes []byte, err error) {
+func decryptPlaintextBytes(id string, keys SecretKeys, envelope []byte, payload EncryptedPayload) (plaintext, dekBytes []byte, err error) {
 	bodyNonceBytes, err := DecodeBase64URLExact(payload.BodyNonce, NonceBytes)
 	if err != nil {
 		return nil, nil, ErrAuthFailed
@@ -488,7 +498,7 @@ func decryptPlaintextBytes(id string, keys SecretKeys, payload EncryptedPayload)
 	}
 	defer Wipe(bodyBytes)
 
-	dekBytes, err = aesGCMDecrypt(keys.wrapKey, wrapNonceBytes, wrappedBytes, BuildAAD(id, "wrap"))
+	dekBytes, err = aesGCMDecrypt(keys.wrapKey, wrapNonceBytes, wrappedBytes, BuildAAD(id, "wrap", envelope))
 	if err != nil {
 		return nil, nil, ErrAuthFailed
 	}
@@ -497,7 +507,7 @@ func decryptPlaintextBytes(id string, keys SecretKeys, payload EncryptedPayload)
 		return nil, nil, ErrAuthFailed
 	}
 
-	plaintext, err = aesGCMDecrypt(dekBytes, bodyNonceBytes, bodyBytes, BuildAAD(id, "body"))
+	plaintext, err = aesGCMDecrypt(dekBytes, bodyNonceBytes, bodyBytes, BuildAAD(id, "body", envelope))
 	if err != nil {
 		Wipe(dekBytes)
 		return nil, nil, ErrAuthFailed
@@ -506,7 +516,7 @@ func decryptPlaintextBytes(id string, keys SecretKeys, payload EncryptedPayload)
 }
 
 // decryptAttachment returns the tar.gz if it is the one with the size and SHA-256 given in the body.
-func decryptAttachment(id string, dekBytes []byte, payload EncryptedPayload, size int, sum []byte) ([]byte, error) {
+func decryptAttachment(id string, dekBytes, envelope []byte, payload EncryptedPayload, size int, sum []byte) ([]byte, error) {
 	if payload.Attachment == "" && payload.AttachmentNonce == "" {
 		return nil, fmt.Errorf("%w: the server did not return it", ErrAttachment)
 	}
@@ -521,7 +531,7 @@ func decryptAttachment(id string, dekBytes []byte, payload EncryptedPayload, siz
 	}
 	key := deriveLabeled(dekBytes, labelAttachment)
 	defer Wipe(key)
-	archive, err := aesGCMDecrypt(key, nonce, ciphertext, BuildAAD(id, "attachment"))
+	archive, err := aesGCMDecrypt(key, nonce, ciphertext, BuildAAD(id, "attachment", envelope))
 	if err != nil {
 		return nil, damaged
 	}
@@ -716,18 +726,22 @@ func NormalizeTitle(title string) (string, error) {
 // EncryptSecretBundle encrypts a secret with key, or with a new random key if it is nil. A secret without an
 // attachment is a v2 bundle, which older versions can receive, and one with an attachment is a v3 bundle.
 func EncryptSecretBundle(input BundleInput, key []byte) (SealedSecret, error) {
-	return encryptBundle(input, fromKey(key))
+	return encryptBundle(input, nil, fromKey(key))
 }
 
-// EncryptSecretBundleWithMaster is EncryptSecretBundle with a master secret instead of an extraction key.
-func EncryptSecretBundleWithMaster(input BundleInput, master []byte) (SealedSecret, error) {
-	return encryptBundle(input, func(string) (SecretKeys, string, error) {
+// EncryptSecretBundleWithMaster is EncryptSecretBundle with a master secret instead of an extraction key. envelope is that
+// master secret encrypted for the recipients. Everything is bound to it, so the content does not open with another one.
+func EncryptSecretBundleWithMaster(input BundleInput, master, envelope []byte) (SealedSecret, error) {
+	if len(envelope) == 0 {
+		return SealedSecret{}, fmt.Errorf("%w: a master secret needs a recipient envelope", ErrInvalidInput)
+	}
+	return encryptBundle(input, envelope, func(string) (SecretKeys, string, error) {
 		keys, err := DeriveMasterKeys(master)
 		return keys, "", err
 	})
 }
 
-func encryptBundle(input BundleInput, derive deriveFunc) (SealedSecret, error) {
+func encryptBundle(input BundleInput, envelope []byte, derive deriveFunc) (SealedSecret, error) {
 	normalizedTitle, err := NormalizeTitle(input.Title)
 	if err != nil {
 		return SealedSecret{}, err
@@ -744,7 +758,7 @@ func encryptBundle(input BundleInput, derive deriveFunc) (SealedSecret, error) {
 		}
 		header := encodeBundleV3(normalizedTitle, input.Text, input.Archive)
 		defer Wipe(header)
-		return encryptPlaintextBytes(header, input.Archive, derive)
+		return encryptPlaintextBytes(header, input.Archive, envelope, derive)
 	}
 
 	if trimJS(input.Text) == "" {
@@ -783,7 +797,7 @@ func encryptBundle(input BundleInput, derive deriveFunc) (SealedSecret, error) {
 	copy(plaintextBytes[0:], bundleMagicHeaderV2[:])
 	copy(plaintextBytes[len(bundleMagicHeaderV2):], compressedBytes)
 
-	return encryptPlaintextBytes(plaintextBytes, nil, derive)
+	return encryptPlaintextBytes(plaintextBytes, nil, envelope, derive)
 }
 
 func encodeBundleV3(title, text string, archive []byte) []byte {
@@ -908,9 +922,10 @@ func parseFileEntryMeta(raw json.RawMessage) (name string, mimeType string, size
 	return name, mimeType, size, nil
 }
 
-// DecryptSecretBundle decrypts and validates a legacy UTF-8, v1, v2, or v3 Secrex secret.
-func DecryptSecretBundle(id string, keys SecretKeys, payload EncryptedPayload) (*DecryptedBundle, error) {
-	plaintextBytes, dekBytes, err := decryptPlaintextBytes(id, keys, payload)
+// DecryptSecretBundle decrypts and validates a legacy UTF-8, v1, v2, or v3 Secrex secret. envelope is the recipient
+// envelope that keys come from, exactly as received, or nil for a password or preset key.
+func DecryptSecretBundle(id string, keys SecretKeys, envelope []byte, payload EncryptedPayload) (*DecryptedBundle, error) {
+	plaintextBytes, dekBytes, err := decryptPlaintextBytes(id, keys, envelope, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -922,7 +937,7 @@ func DecryptSecretBundle(id string, keys SecretKeys, payload EncryptedPayload) (
 		if err != nil {
 			return nil, err
 		}
-		bundle.Archive, bundle.AttachmentErr = decryptAttachment(id, dekBytes, payload, size, sum)
+		bundle.Archive, bundle.AttachmentErr = decryptAttachment(id, dekBytes, envelope, payload, size, sum)
 		return bundle, nil
 	}
 	bundle, err := parseOlderBundle(plaintextBytes)

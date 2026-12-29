@@ -55,7 +55,7 @@ secrex -it --host secrex.example.com
 Secrex 1.2.3 - secrex.scaletag.top
 Mode: full - saved API token (checked when used)
 
-  1) Send      To an account, a short code, a password, or a public key
+  1) Send      To an account, a code, a password, or a public key
   2) Receive   Open a secret, or wait for one
   3) Account   Status, API token, and keys
   4) More      Cancel a secret, or close a reading session
@@ -82,7 +82,7 @@ Choose [1]:
 | 模式 | 什么时候 | 菜单能做什么 |
 | --- | --- | --- |
 | 基础（basic） | 没有可用的 API token，或者使用自己的 Server | 用密码、短码或公钥发送，打开和等待密信，生成密钥对 |
-| 完整（full） | 使用 `secrex.scaletag.top`，并且有 [API token](#api-token)（已保存，或在 `SECREX_TOKEN` 里） | 还能按邮箱发送、用邮件发送 ID、查看收件箱、管理公钥 |
+| 完整（full） | 使用 `secrex.scaletag.top`，并且有 [API token](#api-token)（已保存，或在 `SECREX_TOKEN` 里） | 还能按邮箱发送、用邮件发送 ID、查看收件箱、查看公钥 |
 
 要从基础模式换到完整模式，选 `3`（Account，账户），然后选：
 
@@ -99,7 +99,7 @@ Choose [1]:
 | --- | --- | --- |
 | 1 Send（发送） | 给对方一个密码 · 用正在等待的人给的短码 · 用对方的公钥 | 按邮箱发送 · 用正在等待的人给的短码 · 给对方一个密码 · 用对方的公钥 |
 | 2 Receive（接收） | 用 ID 或链接打开 · 用短码等待 | 查看收件箱 · 用 ID 或链接打开 · 用短码等待 |
-| 3 Account（账户） | 输入 API token · 用接入码连接 · 在本机生成密钥对 · 检查状态。使用自己的 Server 时只有后两项 | 检查状态 · 管理公钥 · API token（替换或删除） · 用接入码重新连接 |
+| 3 Account（账户） | 输入 API token · 用接入码连接 · 在本机生成密钥对 · 检查状态。使用自己的 Server 时只有后两项 | 检查状态 · 公钥（查看，或生成密钥对） · API token（替换或删除） · 用接入码重新连接 |
 | 4 More（更多） | 撤回没人打开过的密信 · 关闭保存的读取会话 | 相同 |
 
 ### 3 步发送
@@ -235,8 +235,9 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--email` | 和 `--to` 一起用：把 ID 和打开方法发到同一个邮箱。只能用闭源 Server，并且需要 API token。 |
 | `--key-file key.txt` | 用这个文件里的[预设 key](#使用预设-key) 加密，不随机生成密码。写 `-` 则从 stdin 读取。只能用闭源 Server。 |
 | `--to-key recipient.txt` | 用这里写的[公钥](#公钥)，或这个文件里的全部公钥加密，不使用密码。可以写多次。 |
-| `--to-code ABCD-EFGH-2345` | 发给正在用这个[短码](#用短码发送)等待的收件人，不使用密码。 |
+| `--to-code <短码>` | 发给正在用这个[短码](#用短码发送)等待的收件人，不使用密码。 |
 | `--to sam@example.com` | 用这个邮箱对应[账户的公钥](#账户的公钥)加密，不使用密码。只能用闭源 Server，不需要 token。使用 token 时，优先用你的账户为这个邮箱[确认过的公钥](#没有账户时投递公钥)。 |
+| `--expect-fingerprint <指纹>` | 和 `--to` 一起用：接受[指纹](#核对账户的公钥)相符的公钥，不再询问。可以多次使用。 |
 | `--url-out link.txt` | 把分享链接存进新文件，不在屏幕上显示。 |
 | `--password-out pass.txt` | 把随机生成的密码存进新文件，不在屏幕上显示。不能和预设 key 或公钥一起用。 |
 | `--revoke-out revoke.json` | 把撤回码存进新文件，不在屏幕上显示。这个文件可以直接用于 `secrex revoke --revoke-file`。 |
@@ -253,7 +254,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 
 一般情况下，Secrex 为每封密信随机生成一个新密码。使用**预设 key** 时，你和收件人约定一次，之后可以重复使用。收件人输入它的方式和输入密码一样。
 
-1. 登录 <https://secrex.scaletag.top>，打开**预设密钥**页面，生成一个 key。它只显示一次。每个账户最多 5 个，随时可以删除。
+1. 登录 <https://secrex.scaletag.top>，打开**预设密钥**页面，生成一个 key。它只显示一次。也可以在自己的电脑上用 `secrex keygen --preset --out key.txt` 生成，再在这个页面添加。每个账户最多 5 个，随时可以删除。
 2. 打电话或用聊天软件把 key 告诉收件人，不要用邮件。
 3. 如果这台电脑上还没有保存 [API token](#api-token)，先保存。
 4. 把 key 存进文件，然后发送：
@@ -270,9 +271,9 @@ key 不能直接写在命令里，使用 `--key` 会报错。文件末尾的一�
 Key: the one you provided
 ```
 
-预设 key 共 64 个字符：13 组，每组 4 个，中间用连字符隔开，例如 `000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFG`。它由网站用 32 个随机字节生成，只含数字和除 `I`、`L`、`O`、`U` 以外的大写字母。格式不同的 key，以及只是同样的 1 到 8 个字符反复出现的 key，Secrex 都会在发出网络请求之前拒绝，退出码是 `2`。
+预设 key 共 64 个字符：13 组，每组 4 个，中间用连字符隔开，例如 `000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFG`。网站和 `secrex keygen --preset` 用 32 个随机字节生成它，只含数字和除 `I`、`L`、`O`、`U` 以外的大写字母。格式不同的 key，以及只是同样的 1 到 8 个字符反复出现的 key，Secrex 都会在发出网络请求之前拒绝，退出码是 `2`。
 
-以前用其他格式添加的 key，仍能打开用它发出的密信。要发送，请在网站上重新生成一个。
+以前用其他格式添加的 key，仍能打开用它发出的密信。要发送，请重新生成一个。
 
 不用说明用的是哪一个 key，服务器会自己找到。如果它不是你的任何一个预设 key，或者你没有用 token 登录，就什么都不会发出，Secrex 也不会改用随机密码。
 
@@ -314,10 +315,11 @@ some-command | secrex send --message-file -
 
 见[在 CI 里使用 Secrex](CI.zh-CN.md)，里面有 GitHub Actions 和其他 CI 系统的用法。
 
-**例子：发布流水线把新证书发给一个账户。** 只能用闭源 Server（`secrex.scaletag.top`）。流水线已经把证书存进 `./certs` 文件夹。发送之前需要两样东西：
+**例子：发布流水线把新证书发给一个账户。** 只能用闭源 Server（`secrex.scaletag.top`）。流水线已经把证书存进 `./certs` 文件夹。发送之前需要三样东西：
 
 - 一个 [API token](#api-token)，存在仓库的 secrets 里，名称是 `SECREX_TOKEN`
 - 邮箱为 `ops@partner.com` 的账户，并且[发布了公钥](#账户的公钥)；或者你的账户为这个邮箱[确认过公钥](#没有账户时投递公钥)
+- 这个公钥的[指纹](#核对账户的公钥)，存在仓库的变量（variables）里，名称是 `OPS_FINGERPRINT`
 
 job 先安装 Secrex，再运行这一步：
 
@@ -325,7 +327,8 @@ job 先安装 Secrex，再运行这一步：
       - name: Send the certificate
         env:
           SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
-        run: secrex send --to ops@partner.com --email --attach ./certs
+          OPS_FINGERPRINT: ${{ vars.OPS_FINGERPRINT }}
+        run: secrex send --to ops@partner.com --email --attach ./certs --expect-fingerprint "$OPS_FINGERPRINT"
 ```
 
 这一步不能设置 `SECREX_KEY`。job 的日志里会显示 ID 和撤回码；加上 `--json > secrex.json`，则改为写进文件。如果 `ops@partner.com` 的账户发布了公钥，对方运行 `secrex inbox` 时会看到这封密信，`FROM` 一栏是发送账户的邮箱。`--email` 还会把 ID 发到 `ops@partner.com`。不加 `--email` 仅投站内收件箱、不发邮件，也不计入 24 小时 10 封的配额。
@@ -385,10 +388,10 @@ secrex receive --wait
 ```
 
 ```text
-Code: ABCD-EFGH-2345
+Code: ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 It works for one secret, until 2030-01-01T09:15:00Z. The sender runs:
 
-  secrex send --to-code ABCD-EFGH-2345
+  secrex send --to-code ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
 Waiting for the secret. Press Ctrl+C to stop.
 ```
@@ -396,7 +399,7 @@ Waiting for the secret. Press Ctrl+C to stop.
 发件人运行上面显示的命令，也可以加上 `--attach` 等[其他选项](#发送选项)：
 
 ```sh
-secrex send --to-code ABCD-EFGH-2345
+secrex send --to-code ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
 密信一发出，收件人的命令就会打开它、显示文字，并从服务器上删除：
@@ -408,11 +411,13 @@ Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Reading session end
 Deleted from server.
 ```
 
-**过程：**`secrex receive --wait` 在内存里生成一对后量子密钥，把公钥发给服务器，服务器返回短码。`secrex send --to-code` 用短码从服务器取得公钥，并用它加密。收件人的命令每 2 秒问一次服务器，密信到了没有。这意味着什么，见[公钥由谁提供](SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
+**过程：**`secrex receive --wait` 在内存里生成一对后量子密钥，把公钥发给服务器，服务器返回短码。`secrex send --to-code` 把短码的前 12 个字符发给服务器，取得公钥，再用短码里的指纹核对。一致时，才用这个公钥加密。收件人的命令每 2 秒问一次服务器，密信到了没有。这意味着什么，见[公钥由谁提供](SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
 
 **短码：**
 
-- 由 12 个字母和数字组成，不含 `0`、`1`、`I`、`L` 和 `O`。大小写和连字符没有影响。
+- 由 12 个字母和数字、一个点，以及公钥指纹的 64 个字符组成。前 12 个字符不含 `0`、`1`、`I`、`L` 和 `O`。大小写和连字符没有影响。
+- `secrex send` 需要完整的短码。只写前 12 个字符时，退出码是 `2`。服务器给出的公钥和指纹不一致时，退出码是 `5`。两种情况都不会发送。
+- 指纹不会发给服务器：`secrex receive --wait` 在收件人的电脑上算出它，`secrex send` 在发件人的电脑上核对它。
 - 只能用于一封密信，有效期是 15 分钟或 1 小时。如果已经用过、被取消或过期，`secrex send` 会说明，退出码是 `4`，不会创建密信。
 - 只属于一台服务器，两条命令要用同样的 `--host`。
 
@@ -443,7 +448,7 @@ Deleted from server.
 secrex keygen
 ```
 
-它按 [age](https://age-encryption.org) 的格式生成一对后量子混合密钥（ML-KEM-768 加 X25519）。Secrex 把私钥存进新文件，并显示公钥。公钥是以 `age1pq1` 开头的一行文字：
+它按 [age](https://age-encryption.org) 的密钥格式生成一对后量子混合密钥（ML-KEM-768 加 X25519）。Secrex 把私钥存进新文件，并显示公钥。公钥是以 `age1pq1` 开头的一行文字：
 
 ```text
 Private key: saved to /home/sam/.config/secrex/identity.txt (0600)
@@ -461,6 +466,7 @@ age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
 | --- | --- |
 | `--out key.txt` | 把私钥存进这个新文件。文件夹不存在时会自动创建。 |
 | `--stdout` | 把私钥输出到 stdout，不保存文件。这时公钥在 stderr 里，前面有 `Public key: `。 |
+| `--preset` | 生成一个[预设 key](#使用预设-key)，而不是密钥对。key 写到 stdout；加上 `--out` 则存进新文件。 |
 
 不会覆盖已有的文件，遇到时命令以退出码 `6` 结束。没有用 `--stdout` 时，stdout 里只有公钥，所以这样可以把公钥存进文件：
 
@@ -498,7 +504,7 @@ Public keys: 2 (age1pq1: 2)
 
 - 每个公钥对应的私钥都能打开密信，但密信仍然只能打开一次。
 - 不能同时使用 `--key-file`、`SECREX_KEY` 或 `--password-out`，否则退出码是 `2`。
-- 为所有收件人加密后的密钥最多 32,768 字节，大约够 20 个公钥。
+- 为所有收件人加密后的密钥最多容纳 28 个公钥。超过时退出码是 `2`，不会发送。
 - 其他选项的用法和使用密码时一样。
 
 ### 用私钥打开
@@ -512,21 +518,19 @@ secrex receive EXAMPLE-ID-NOT-REAL-0A
 1. `--identity` 指定的文件里的私钥；写 `--identity -` 则从 stdin 读取；
 2. 环境变量 `SECREX_IDENTITY` 里的私钥。变量的值是私钥本身，不是路径。
 
-两个都没有时，依次尝试 `secrex keygen` 保存的文件、`~/.ssh/id_ed25519` 和 `~/.ssh/id_rsa`。`age1...` 和 SSH 公钥对应的私钥，仍能打开以前发给这些公钥的密信。
+两个都没有时，使用 `secrex keygen` 保存的文件。只支持后量子私钥（`AGE-SECRET-KEY-PQ-1...`）。SSH 私钥和 `age1...` 公钥对应的私钥不能使用；用 `--identity` 或 `SECREX_IDENTITY` 提供时，退出码是 `2`。
 
-如果 SSH 私钥有口令，只有在它和密信对得上时，Secrex 才会询问口令。输入时屏幕上不会显示，一共可以试 3 次。不在终端里时无法询问，命令以退出码 `2` 结束。
-
-没有对得上的私钥时，Secrex 会列出每个文件和原因，退出码是 `5`：
+没有对得上的私钥时，Secrex 会显示这个文件和原因，退出码是 `5`：
 
 ```text
-This secret was sent to a public key. Private keys in the default places:
+This secret was sent to a public key. Private key in the default place:
   /home/sam/.config/secrex/identity.txt: does not match this secret
-  /home/sam/.ssh/id_ed25519: not found
-  /home/sam/.ssh/id_rsa: not found
 error: no private key for this secret was found; the secret was not opened; use --identity <path> or SECREX_IDENTITY for a key in another place. Ciphertext was NOT deleted.
 ```
 
-缺少私钥、私钥不对或口令错误，都不会用掉密信。这时提示以 `Ciphertext was NOT deleted.` 结尾。
+缺少私钥或私钥不对，都不会用掉密信。这时提示以 `Ciphertext was NOT deleted.` 结尾。
+
+旧版 Secrex 用公钥加密的密信是另一种格式。新版打不开它：退出码是 `5`，密信仍是未读。例如，更新前一天发给 `age1pq1...` 的证书，可以用旧版打开，或者请发件人重新发送。
 
 如果密信使用的是密码，或者已经不可用，Secrex 会照常询问密码。用了 `--identity` 或 `SECREX_IDENTITY` 时，则以退出码 `4` 结束。这两个都不能和来自 `--key-file`、`SECREX_KEY` 或链接的密码一起用。
 
@@ -534,35 +538,23 @@ error: no private key for this secret was found; the secret was not opened; use 
 
 **只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 开源 Server 没有账户。
 
-你可以把公钥发布到自己的账户，之后发件人只需要知道你的邮箱。[`secrex init`](#设置一台电脑) 会把这一步和保存 API token 一起完成。要单独生成密钥对并发布公钥，先保存 [API token](#api-token)，再运行：
+你可以把公钥发布到自己的账户，之后发件人只需要知道你的邮箱。[`secrex init`](#设置一台电脑) 会把这一步和保存 API token 一起完成。要再发布一个公钥：
 
-```sh
-secrex keygen --publish
-```
+1. 在用来接收的电脑上运行 `secrex keygen`，复制以 `age1pq1` 开头的那一行。
+2. 登录网站，打开**公钥**页面，展开**添加公钥**，粘贴这一行。
+3. 输入账户密码。开启了两步验证时，还要输入应用里的验证码或一个恢复码。
 
-```text
-Private key: saved to /home/sam/.config/secrex/identity.txt (0600)
-Public key:
-age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
-Published for your account on secrex.scaletag.top:
-ID:          sxp_0123456789abcdef
-Name:        Public key
-Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-Created at:  2030-01-01T09:00:00Z
-```
-
-发出去的只有公钥。`--name laptop` 给公钥起一个名称，`--out` 的作用不变。`--stdout` 不能和 `--publish` 一起用。没有 token 时，不会生成密钥对。如果文件已经存在，什么都不会生成或发布，退出码是 `6`。如果发布失败，密钥对仍然保存着，提示里会说明。
+之后 Secrex 会给你的账户发一封邮件，写明公钥的名称、指纹和 UTC 时间。用 `secrex init` 发布的公钥也会有这封邮件。例如，Sam 早上接入了一台新笔记本，稍后就收到邮件，里面的指纹和 `secrex init` 显示的一样。
 
 | 命令 | 作用 |
 | --- | --- |
-| `secrex key publish` | 发布 `secrex keygen` 保存的私钥所对应的公钥。 |
-| `secrex key publish public.txt` | 发布这个文件里的公钥。也可以直接写公钥。公钥必须以 `age1pq1` 开头。 |
 | `secrex key list` | 显示每个已发布公钥的 ID、名称、指纹和创建时间。`--json` 输出供脚本使用的格式。 |
-| `secrex key delete sxp_0123456789abcdef` | 删除这个 ID 的已发布公钥。你电脑上的私钥不受影响。 |
 
-`key publish` 也可以用 `--name`，这几条命令都可以用 `--host`。每个账户最多有 5 个公钥。指纹是公钥文字的 SHA-256 哈希值。
+每个账户最多有 5 个公钥。指纹是公钥文字的 SHA-256 哈希值，显示为 8 组，每组 8 个字符。
 
-登录网站后，也可以在网站的公钥页面查看、添加和删除这些公钥，不需要 token。
+账户的公钥只能在网站上添加和删除。不带 `--to` 和 `--from` 的 `secrex key publish`、`secrex keygen --publish`，以及 `secrex key delete`，都以退出码 `2` 结束，不连接服务器。
+
+登录网站后，公钥页面会显示同样的公钥，不需要 token。点**删除**时，同样需要输入密码；开启了两步验证时，还需要验证码。
 
 发件人保存了 [API token](#api-token) 时，运行：
 
@@ -585,15 +577,49 @@ Email:       sent to sam@example.com
 - 使用 API token 时，服务器可以把密信列入收件人的[收件箱](#收件箱)。输出不会说明有没有列入。
 - `--email` 把 ID 发到同一个邮箱，需要 API token。不加 `--email` 仅投站内收件箱、不发邮件，也不计入 24 小时 10 封的配额，最后一行是 `Email:    not sent (add --email to email the ID)`。
 - 没有 API token 时，不加 `--email`。密信不会列入收件箱，最后两行是 `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` 和 `Email:    not sent (no API token)`。
-- 输出不会显示服务器返回了几个公钥。不管这个邮箱有没有账户，输出都一样。
+- 第一次发送时，Secrex 会询问服务器给出的[指纹](#核对账户的公钥)。
 - 不加 `--email` 时，发件人不需要账户，也不需要 token。如果保存了 token，密信照常出现在**发送记录**里。
 - 没有确认过的公钥时，密信用这个账户的全部已发布公钥加密。其中任何一个对应的私钥都能打开，但仍然只能打开一次。
 - 收件人用 `secrex receive` 和 ID 打开，方法见[上文](#用私钥打开)。要把 ID 发到另一个邮箱，用 `--email-to` 代替 `--email`。
 - `--expires` 可以是 `15m`、`1h` 或 `1d`，默认是 `1d`。
-- 如果没有确认过的公钥，而且这个邮箱没有账户，或账户没有发布公钥，服务器仍会返回一个看起来有效的公钥，但没有人有对应的私钥。密信会照常发出，退出码是 `0`，也没有提示，但没有人能打开它。`--expires` 到期时它会被删除，最多 1 天。
+- 如果没有确认过的公钥，而且这个邮箱没有账户，或账户没有发布公钥，服务器仍会返回一个看起来有效的公钥，但没有人有对应的私钥。这时显示的指纹，收件人那里是没有的。如果仍然确认，密信会照常发出，但没有人能打开它。`--expires` 到期时它会被删除，最多 1 天。
 - `--to` 只能写一次。不能和 `--to-code` 或 `--to-key` 一起用，否则提示 `Choose one recipient mode: --to, --to-key, or --to-code.` 也不能和 `--key-file`、`SECREX_KEY` 或 `--password-out` 一起用。
 
 服务器在其中的作用，见[公钥由谁提供](SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
+
+### 核对账户的公钥
+
+使用 `--to` 时，公钥由服务器提供。在一台电脑上第一次发给某个邮箱时，Secrex 会显示公钥的指纹并询问：
+
+```text
+No fingerprint is saved for sam@example.com on this computer. The server returned:
+  01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
+Compare all of them with the recipient through another channel, such as a call.
+The recipient sees them with 'secrex status', 'secrex key list', and at
+https://secrex.scaletag.top/public-keys.
+Does the recipient have all of these fingerprints? [y/N]:
+```
+
+输入 `y` 后，指纹保存在这台电脑上，密信随即发出。其他回答都不会发送，退出码是 `2`。
+
+以后发给这个邮箱时，只要服务器给出的每个公钥都在已保存的指纹之中，Secrex 就直接发送，不再询问。已保存的公钥少了一个也没有关系。如果服务器给出了别的公钥，就不会发送，退出码是 `5`，并显示新的指纹和已保存的指纹。
+
+**例子：Sam 换了新笔记本。** Sam 发布了新电脑的公钥。Alex 下一次运行 `secrex send --to sam@example.com` 时，命令以退出码 `5` 结束。Alex 打电话给 Sam，Sam 念出新的指纹。Alex 删除已保存的记录，重新发送。这时 Secrex 显示 Sam 的两个公钥，Alex 回答 `y`：
+
+```sh
+secrex pin delete sam@example.com
+secrex send --to sam@example.com --email
+```
+
+| 命令 | 作用 |
+| --- | --- |
+| `secrex pin list` | 显示已保存的邮箱和指纹。`--json` 输出供脚本使用的格式。 |
+| `secrex pin delete sam@example.com` | 删除为这个邮箱保存的指纹。 |
+
+- 这两条命令都不联网。`--host` 选择其他服务器的记录。
+- 没有终端时，例如在 CI 里，Secrex 无法询问。没有保存过记录时，用 `--expect-fingerprint` 给出指纹，中间有没有空格都可以，每个公钥写一次；否则退出码是 `2`。它不会保存任何记录。
+- 既有保存的记录，又写了 `--expect-fingerprint` 时，公钥符合其中一个就可以。
+- 记录是配置文件夹里 `secrex/pins` 下的文件，和 `identity.txt` 在同一处。如果某个记录损坏，不会发送，退出码是 `6`。
 
 ### 没有账户时投递公钥
 
@@ -611,7 +637,7 @@ Private key: saved to /home/kim/.config/secrex/identity.txt (0600)
 Public key:
 age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
 Public key submitted to secrex.scaletag.top for sam@example.com.
-Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+Fingerprint: 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
 It has no effect unless it is confirmed there within 24 hours. The server does not say whether this address has an account.
 ```
 
@@ -838,7 +864,7 @@ Token:    sxt_****0000 (saved, 0600)
 Key:      created (0600) /home/sam/.config/secrex/identity.txt
 Pubkey:   published
   ID:          sxp_0123456789abcdef
-  Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  Fingerprint: 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
 
 Next:
   secrex send --to <email> --email
@@ -863,7 +889,7 @@ Next:
   secrex send --to <email> --email
 ```
 
-这个 API token 能发送，但不能查看收件箱，也不能管理公钥。
+这个 API token 能发送，但不能查看收件箱，也不能查看公钥。
 
 两种情况下，`Next:` 后面第一条命令里的 `--email` 都会把 ID 发到收件人的邮箱。不加 `--email` 仅投站内收件箱、不发邮件，也不计入 24 小时 10 封的配额。
 
@@ -885,20 +911,22 @@ Next:
 ```text
 Pubkey:   NOT published: account limit 5/5
 Setup code is consumed. Do not re-run 'secrex init'.
-error: the API token and the private key are saved, but the public key was not published. Delete a public key at https://secrex.scaletag.top/public-keys, then run 'secrex key publish'
+Public key:
+age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
+error: the API token and the private key are saved, but the public key was not published. Delete a public key at https://secrex.scaletag.top/public-keys, then add this one there
 ```
 
-`secrex key publish` 发布已保存的私钥所对应的公钥。
+之后要添加这个公钥，在那个页面删除另一个公钥，再粘贴以 `age1pq1` 开头的那一行。
 
 ### 换电脑或更换密钥对
 
 一个账户可以同时有几个公钥，用 `--to` 发送的密信会用所有这些公钥加密。所以在删除旧公钥之前，新旧两台电脑都能接收。
 
-1. 在新电脑上用新的接入码运行 `secrex init`。如果那里已经保存了 token，也可以运行 `secrex keygen --publish`。如果账户已经有 5 个公钥，先删除一个不在使用的：`secrex key list` 显示 ID，`secrex key delete <ID>` 删除对应的公钥。
-2. 用 `secrex send --to` 给自己的账户发一封密信，在新电脑上用 `secrex receive <ID>` 打开。`secrex status` 会显示这台电脑的公钥有没有发布。
-3. 用 `secrex key delete <ID>` 删除旧公钥，再到 <https://secrex.scaletag.top/tokens> 吊销旧 token。
+1. 在新电脑上用新的接入码运行 `secrex init`。如果那里已经保存了 token，也可以运行 `secrex keygen`，再在网站的**公钥**页面添加。如果账户已经有 5 个公钥，先在这个页面删除一个不在使用的。
+2. 用 `secrex send --to` 给自己的账户发一封密信，核对新电脑的指纹，在新电脑上用 `secrex receive <ID>` 打开。`secrex status` 会显示这台电脑的公钥有没有发布。
+3. 在 <https://secrex.scaletag.top/public-keys> 删除旧公钥，再到 <https://secrex.scaletag.top/tokens> 吊销旧 token。
 
-要在同一台电脑上更换密钥对，先把 `identity.txt` 移到别处，再运行 `secrex keygen --publish`。之前发来的未读密信用旧文件打开：`secrex receive <ID> --identity <旧文件>`。
+要在同一台电脑上更换密钥对，先把 `identity.txt` 移到别处，再运行 `secrex keygen`，在网站上添加新公钥。保存过旧指纹的发件人需要[确认新的指纹](#核对账户的公钥)。之前发来的未读密信用旧文件打开：`secrex receive <ID> --identity <旧文件>`。
 
 如果未读密信只用了一个已经丢失私钥的公钥加密，就无法打开，需要发件人重新发送。
 
@@ -919,14 +947,14 @@ Server:      supports this check
 Credential:  saved API token, accepted by the server
 Scope:       full
 Private key: /home/sam/.config/secrex/identity.txt
-Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+Fingerprint: 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
 Public key:  published for your account as sxp_0123456789abcdef
 ```
 
 - `Scope` 是 `full`（全部权限）、`can only send`（只能发送），没有 token 时是 `guest`（访客）。只有 `full` 才会对比公钥，否则最后一行显示 `not checked`。
 - 开源 Server 和较旧的服务器没有这项检查。命令会说明这一点，退出码是 `0`。
 - 如果服务器不接受 token，结果仍会显示，退出码是 `4`。
-- `--json` 输出供脚本使用的结果，见 [CLI 参考（英文）](../cli/README.md#11-status--check-the-credential-and-the-key)。`--host` 指定其他服务器。
+- `--json` 输出供脚本使用的结果，见 [CLI 参考（英文）](../cli/README.md#12-status--check-the-credential-and-the-key)。`--host` 指定其他服务器。
 
 ## 收件箱
 
@@ -993,11 +1021,11 @@ To open it, run:
 
 **只有闭源 Server（`secrex.scaletag.top`）才有这个功能。** 开源 Server 没有账户、网站和 API token，收到 token 也会忽略。
 
-**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送，或在管理[账户的公钥](#账户的公钥)。请在闭源 Server 的网站上[创建](https://secrex.scaletag.top/help#setup)，或者用 [`secrex init`](#设置一台电脑) 和接入码取得。运行 `secrex init` 或 `secrex token set` 之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
+**API token** 是一长串代码，以 `sxt_` 开头，用来告诉服务器是哪个账户在发送，在查看收件箱，或在查看[账户的公钥](#账户的公钥)。请在闭源 Server 的网站上[创建](https://secrex.scaletag.top/help#setup)，或者用 [`secrex init`](#设置一台电脑) 和接入码取得。运行 `secrex init` 或 `secrex token set` 之后，`secrex send` 会自动使用它，命令和原来一样。没有 token 时，以访客（guest）身份发送。
 
 要查看记录，请登录网站，打开**发送记录**。那里能看到密信有没有被读过，但看不到内容。密信过期 90 天后，对应的记录会被清除。
 
-登录网站还可以加一步验证（2FA）。开启方法：打开 **2FA** 页面，用验证器应用扫描二维码，再输入账户密码和应用里的 6 位验证码。网站随后显示 10 个恢复码，只显示一次。每个恢复码有 52 个随机字符，分成 13 组，每组 4 个。以前的 12 位恢复码在重新生成之前仍然有效。之后登录时，还要输入应用里的验证码或一个恢复码，每个恢复码只能用一次。关闭 2FA 也需要密码和其中一种码。API token 不受影响。
+登录网站还可以加一步验证（2FA）。开启方法：打开 **2FA** 页面，用验证器应用扫描二维码，再输入账户密码和应用里的 6 位验证码。网站随后显示 10 个恢复码，只显示一次。每个恢复码有 52 个随机字符，分成 13 组，每组 4 个。以前的 12 位恢复码不再有效；在 **2FA** 页面用密码和应用里的验证码可以重新生成。之后登录时，还要输入应用里的验证码或一个恢复码，每个恢复码只能用一次。关闭 2FA 也需要密码和其中一种码。API token 不受影响。
 
 查看或删除这台电脑上的 token：
 
@@ -1007,9 +1035,10 @@ secrex status         # 服务器是否接受它
 secrex token delete   # 删除 token，恢复访客发送
 ```
 
-- token 只会发往保存时对应的服务器，而且只有 `secrex send`、`secrex inbox`、`secrex key`、`secrex keygen --publish` 和 `secrex status` 会使用它。
+- token 的有效期是 30、90、180 或 365 天。在网站上创建时可以选择，默认 90 天；用 `secrex init` 取得的一律是 90 天。有这个期限之前创建的 token，从服务器更新时起 90 天内有效。**API token** 页面会显示到期时间。例如，备份任务在 1 月 1 日取得一个 30 天的 token，从 1 月 31 日起会被拒绝，提示 `HTTP 401`，什么都不会发出。
+- token 只会发往保存时对应的服务器，而且只有 `secrex send`、`secrex inbox`、`secrex key list` 和 `secrex status` 会使用它。
 - 在 CI 里请改用环境变量 `SECREX_TOKEN`，见[在 CI 里使用 Secrex](CI.zh-CN.md)。
-- token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。吊销 token 不会删除用它发布的公钥，`secrex key list` 可以查看，`secrex key delete` 可以删除。在网站的公钥页面也可以查看和删除，不需要 token。见[你的 API token](SECURITY_MODEL.zh-CN.md#你的-api-token)。
+- token 不加密，存在[你的用户文件夹里](SECURITY_MODEL.zh-CN.md#你的-api-token)。如果可能泄露，请在网站的 **API token** 页面点它旁边的**吊销**。只运行 `secrex token delete` 不会让它失效。token 不能添加或删除公钥。吊销 `secrex init` 取得的 token，不会删除一起发布的公钥；在网站的公钥页面可以查看和删除。见[你的 API token](SECURITY_MODEL.zh-CN.md#你的-api-token)。
 - 在终端里使用 Secrex 不需要你的账户密码，请不要在终端里输入。
 
 Secrex 为每个服务器域名各保存一个 token。不加 `--host` 时，`secrex token set`、`secrex token status` 和 `secrex token delete` 操作的都是 `secrex.scaletag.top` 的 token。
@@ -1047,6 +1076,20 @@ rm token.txt
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
+### 核对下载的发布文件
+
+`secrex verify-release` 用你现有的 CLI 里自带的公钥，核对 GitHub 上某次发布的文件。它不联网。签名算法是 ML-DSA-65。
+
+例如，Alex 要把新版本拷到一台不联网的电脑上。他先把这次发布的全部压缩包、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.mldsa65.sig` 下载到 `./release` 文件夹，再运行：
+
+```sh
+secrex verify-release --tag secrex-0123456789ab ./release
+```
+
+它先核对 `SHA256SUMS.txt` 的签名，再核对清单里每个压缩包的 SHA-256，最后核对每个压缩包的文件名是否以 `secrex_<tag>_` 开头。全部相符时，第一行是 `Signature: valid (ML-DSA-65)`。有不相符的内容时，退出码是 `5`；缺少文件时是 `6`。没有 `SHA256SUMS.txt.mldsa65.sig` 的发布不能这样核对。
+
+### 卸载
+
 卸载：
 
 1. 如果保存过 API token，先删除：
@@ -1078,11 +1121,11 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 | 退出码 | 含义 |
 | --- | --- |
 | `0` | 成功 |
-| `2` | 选项、输入格式、链接或服务器名有误，或内容太大 |
+| `2` | 选项、输入格式、链接或服务器名有误，内容太大，或指纹没有得到确认 |
 | `3` | 网络出错，包括服务器或代理不支持 TLS 1.3 和 X25519MLKEM768 |
 | `4` | 服务器拒绝了请求，例如密信不可用、API token 或预设 key 不被接受，短码或接入码已经用过或过期，`secrex init` 没能发布公钥，或请求太多 |
-| `5` | 内容无法解密，没有对得上密信的私钥，或私钥的口令错误 |
-| `6` | 文件无法读取或写入，或收到的内容没能全部保存 |
+| `5` | 内容无法解密，没有对得上密信的私钥，或密信是旧的公钥格式。使用 `--to` 或 `--to-code` 时：公钥和指纹不一致。使用 `verify-release` 时：有内容不相符 |
+| `6` | 文件无法读取或写入，保存指纹的记录损坏，或收到的内容没能全部保存 |
 | `7` | 使用 `--email-to` 或 `--email` 时：密信已创建，但邮件没有发出或无法确认，或本机的后续步骤失败 |
 | `130` | 用 Ctrl+C 停止了 `secrex receive --wait` 或 `secrex -it` 的菜单 |
 

@@ -128,13 +128,17 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	case "revoke":
 		return a.handleResult(a.runRevoke(ctx, rest))
 	case "keygen":
-		return a.handleResult(a.runKeygen(ctx, rest, env))
+		return a.handleResult(a.runKeygen(ctx, rest))
 	case "key":
 		return a.handleResult(a.runKey(ctx, rest, env))
+	case "pin":
+		return a.handleResult(a.runPin(rest))
 	case "token":
 		return a.handleResult(a.runToken(rest))
 	case "status":
 		return a.handleResult(a.runStatus(ctx, rest, env))
+	case "verify-release":
+		return a.handleResult(a.runVerifyRelease(rest))
 	case "version", "--version":
 		return a.handleResult(a.runVersion(rest))
 	default:
@@ -186,11 +190,17 @@ func (a *App) runHelp(args []string) int {
 	case "key":
 		a.printKeyHelp(a.stdout())
 		return ExitOK
+	case "pin":
+		a.printPinHelp(a.stdout())
+		return ExitOK
 	case "token":
 		a.printTokenHelp(a.stdout())
 		return ExitOK
 	case "status":
 		a.printStatusHelp(a.stdout())
+		return ExitOK
+	case "verify-release":
+		a.printVerifyReleaseHelp(a.stdout())
 		return ExitOK
 	case "version":
 		a.printVersionHelp(a.stdout())
@@ -199,7 +209,7 @@ func (a *App) runHelp(args []string) int {
 		a.printInteractiveHelp(a.stdout())
 		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, keygen, end, revoke, version, or -it)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, pin, keygen, end, revoke, verify-release, version, or -it)\n")
 		return ExitUsage
 	}
 }
@@ -219,7 +229,7 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 		})
 		return &Error{Code: ExitUsage, Message: message, Err: err}
 	}
-	if subcmd != "version" { // which uses no credential and no network
+	if subcmd != "version" && subcmd != "verify-release" { // which use no credential and no network
 		if err := checkRemovedOIDC(); err != nil {
 			return err
 		}
@@ -320,6 +330,8 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 	var toCodes, toEmails stringListFlag
 	fs.Var(&toCodes, "to-code", "")
 	fs.Var(&toEmails, "to", "")
+	var expect stringListFlag
+	fs.Var(&expect, "expect-fingerprint", "")
 	refuseKeyFlag(fs)
 
 	if err := parseFlags(fs, args, "send"); err != nil {
@@ -355,7 +367,7 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 	}
 	keys := keySource{file: *keyFile, fileGiven: flagGiven(fs, "key-file"), env: env.key, consequence: nothingCreated}
 	recipients := recipientKeys(toKeys)
-	fromServer := serverKeys{codes: toCodes, emails: toEmails}
+	fromServer := serverKeys{codes: toCodes, emails: toEmails, expect: expect}
 	switch {
 	case *emailRecipient && len(emailFlags) > 0:
 		return &Error{Code: ExitUsage, Message: "Use either --email or --email-to, not both."}
@@ -1188,20 +1200,22 @@ Usage:
   send     Send text, a file, or a folder
 
 2 Receive:
-  receive  Open a secret by its ID or link, or wait with a short code
+  receive  Open a secret by its ID or link, or wait with a code
   inbox    List the unread secrets for your account *
 
 3 Account:
   status   Check the server, your API token, and this computer's key
   token    Save, check, or delete an API token *
   init     Connect this computer with a setup code from the website *
-  key      List, publish, or delete the public keys of your account *
-  keygen   Create a key pair to receive without a password
+  key      List the public keys of your account *
+  pin      Show or delete the fingerprints saved for send --to *
+  keygen   Create a key pair to receive without a password, or a preset key
 
 4 More:
   revoke   Cancel an unread secret
   end      Close a saved reading session
   version  Show the version of this CLI (also: secrex --version)
+  verify-release  Check downloaded files of a release, without the network
 
 * Only with secrex.scaletag.top, the default host, which has accounts. The
   same goes for send --to, --email, --email-to, and preset keys. For your own
@@ -1209,9 +1223,9 @@ Usage:
 
 Menu modes:
   Basic  Without an API token, or with --host HOST. Send with a password,
-         a short code, or a public key. Open and wait for secrets
+         a code, or a public key. Open and wait for secrets
   Full   With an API token for secrex.scaletag.top. Also send by email
-         address, browse the inbox, and manage public keys
+         address, browse the inbox, and list public keys
   Esc goes back one screen. b does the same in a numbered list
 
 Examples (replace the words in capitals):
@@ -1261,10 +1275,23 @@ Recipient mode (choose one):
   --to <email>            Public keys of the account with this address
                           (secrex.scaletag.top only; at most 1d)
   --to-key <key|path>     A post-quantum public key (age1pq1...), or a
-                          file with one per line. Can be repeated
-  --to-code <code>        The recipient waiting with this code
+                          file with one per line. Can be repeated, up to
+                          28 keys
+  --to-code <code>        The recipient waiting with this code: the whole
+                          text that they see, such as
+                          ABCD-EFGH-2345.<64 hexadecimal digits>
                           Without any of them: a new random password,
                           or a preset key from --key-file or SECREX_KEY
+
+Public keys that the server returns:
+  --to-code  The key must match the digits after the dot in the code. The
+             server gets only the part before the dot
+  --to       The first time, you compare the fingerprints and confirm them.
+             They are saved on this computer. Later, any unknown key stops
+             the send (see 'secrex pin --help')
+  --expect-fingerprint <fingerprint>
+             A key that is accepted for --to: 64 hexadecimal digits, with or
+             without spaces. Can be repeated. Asks and saves nothing
 
 Notification (optional):
   --email                 Email the ID to the --to address. Without it,
@@ -1293,7 +1320,8 @@ Other flags:
   --revoke-out <file>     Save the cancel code to a new 0600 file, for
                           'secrex revoke'
   --key-file <path|->     Read a preset key of your account: 64 characters,
-                          as the website generates them
+                          as the website and 'secrex keygen --preset'
+                          generate them
   --json                  Write a JSON summary to stdout
   -h, --help              Show this help
 
@@ -1318,7 +1346,9 @@ Exit codes:
   2  Wrong flags or input; nothing was created
   3  Network error
   4  The server refused the request
-  6  Local file error
+  5  A public key from the server is not the expected one; nothing was
+     created
+  6  Local file error, or damaged saved fingerprints
   7  Created, but the email was not sent or not confirmed. The ID is shown
 `)
 }
@@ -1347,12 +1377,13 @@ Examples (replace SECREX_ID with the 22-character ID you were given):
   secrex receive SECREX_ID --host HOST
 
 How it opens:
-  A secret sent to public keys opens with your private key, of the type
-  age1pq1, or the older types age1, Ed25519, or RSA: --identity,
-  then SECREX_IDENTITY, then secrex/identity.txt in your configuration
-  folder, ~/.ssh/id_ed25519, and ~/.ssh/id_rsa. Otherwise you enter the
+  A secret sent to public keys opens with your post-quantum private key
+  (AGE-SECRET-KEY-PQ-1...): --identity, then SECREX_IDENTITY, then
+  secrex/identity.txt in your configuration folder. Otherwise you enter the
   password or preset key: from --key-file, then SECREX_KEY, then a hidden
   prompt with 3 tries. A wrong password does not use up the secret.
+  A secret in the old public key format (before this version) is not opened
+  and stays on the server.
 
 Input:
   --url-file <path|->      Read the share URL from a file or stdin. A link
@@ -1381,6 +1412,8 @@ Output:
 Waiting:
   --wait                   Show a code; the sender runs
                            secrex send --to-code <code>
+                           The digits after the dot are the fingerprint of
+                           a new public key made for this code
   --expires <ttl>          How long the code works: 15m (default) or 1h
 
 Not together:
@@ -1395,7 +1428,7 @@ Exit codes:
   2    Wrong flags or input; the secret was not opened
   3    Network error
   4    Not found, expired, already opened, or the code expired
-  5    Decryption failed
+  5    Decryption failed, no private key matches, or the old format
   6    Local file error, or something could not be saved; the rest was
        saved and the secret is still on the server
   130  --wait stopped with Ctrl+C

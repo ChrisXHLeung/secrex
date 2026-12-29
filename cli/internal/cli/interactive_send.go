@@ -35,7 +35,7 @@ type sendPlan struct {
 	started bool // whether mode is set
 
 	email     string // for toAccount
-	code      string // for toCode
+	code      string // for toCode, the whole code
 	publicKey string // for toKeys: a key, or the path of a file with keys
 
 	text       []byte
@@ -199,15 +199,15 @@ func (m *menu) waitCode() (string, error) {
 		"  secrex receive --wait%s\n", hostArg(m.origin))
 	m.a.showHint()
 	for {
-		answer, err := m.field("Code from their screen: ")
+		answer, err := m.field("The whole code from their screen: ")
 		if err != nil {
 			return "", err
 		}
-		code, err := protocol.ParseWaitCode(answer)
+		address, err := protocol.ParseWaitAddress(answer)
 		if err == nil {
-			return code, nil
+			return address.String(), nil
 		}
-		fmt.Fprintln(m.w, "A code has 12 letters and digits, such as ABCD-EFGH-2345.")
+		fmt.Fprintf(m.w, "This is an %s.\n", err)
 	}
 }
 
@@ -279,7 +279,7 @@ func (p *sendPlan) show() {
 		content = append(content, "a "+strings.ToLower(p.attachmentWord()))
 	}
 	to := map[recipientMode]string{
-		toAccount: p.email, toCode: "the person waiting with the short code", toKeys: "public key",
+		toAccount: p.email, toCode: "the person waiting with the code", toKeys: "public key",
 		toPassword: "anyone with the ID and the new password",
 	}[p.mode]
 	email := "no"
@@ -327,7 +327,7 @@ func (p *sendPlan) options() error {
 			emailID = "only when you send by email address"
 		}
 		if account == "" && p.mode == toCode {
-			emailTo = "not with a short code"
+			emailTo = "not with a code"
 		}
 		if !p.hasText() {
 			attachment = "only together with text"

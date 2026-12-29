@@ -193,7 +193,7 @@ func CheckEndpoint(method, path string) (use TokenUse, ok bool) {
 		return SendToken, true
 	case "POST " + WaitPath, "POST " + SubmitKeyPath, "POST " + InitPath:
 		return NoToken, true
-	case "GET " + AccountKeysPath, "POST " + AccountKeysPath, "GET " + InboxPath:
+	case "GET " + AccountKeysPath, "GET " + InboxPath:
 		return AccountToken, true
 	}
 	rest, found := strings.CutPrefix(path, "/api/secrex/")
@@ -206,8 +206,6 @@ func CheckEndpoint(method, path string) (use TokenUse, ok bool) {
 		return NoToken, method == "GET" && isWaitCode(parts[1])
 	case len(parts) == 3 && parts[0] == "wait":
 		return NoToken, method == "POST" && isWaitCode(parts[1]) && (parts[2] == "poll" || parts[2] == "cancel")
-	case len(parts) == 2 && parts[0] == "account-keys":
-		return AccountToken, method == "DELETE" && IsValidAccountKeyID(parts[1])
 	case len(parts) != 2 || !crypto.IsValidID(parts[0]):
 		return NoToken, false
 	}
@@ -221,7 +219,7 @@ func CheckEndpoint(method, path string) (use TokenUse, ok bool) {
 }
 
 func isValidAPIPath(path string) bool {
-	for _, method := range []string{"GET", "POST", "DELETE"} {
+	for _, method := range []string{"GET", "POST"} {
 		if _, ok := CheckEndpoint(method, path); ok {
 			return true
 		}

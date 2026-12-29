@@ -34,14 +34,7 @@ type LookupResponse struct {
 	PublicKeys []string `json:"publicKeys"`
 }
 
-// PublishKeyRequest is the JSON request body for POST /api/secrex/account-keys.
-type PublishKeyRequest struct {
-	PublicKey string `json:"publicKey"`
-	Name      string `json:"name,omitempty"`
-}
-
-// AccountKey describes a published public key. It is the JSON response body for HTTP 201 from
-// POST /api/secrex/account-keys.
+// AccountKey describes a published public key.
 type AccountKey struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -57,7 +50,7 @@ type AccountKeyList struct {
 // IsValid reports whether every field has the form that the server promises.
 func (k AccountKey) IsValid() bool {
 	return IsValidAccountKeyID(k.ID) && k.Name != "" && utf8.ValidString(k.Name) &&
-		len(k.Fingerprint) == 2*sha256.Size && isLowerHex(k.Fingerprint) && k.CreatedAt > 0
+		IsFingerprint(k.Fingerprint) && k.CreatedAt > 0
 }
 
 // IsValidAccountKeyID reports whether id matches ^sxp_[0-9a-f]{16}$.
@@ -79,6 +72,35 @@ func isLowerHex(s string) bool {
 func Fingerprint(publicKey string) string {
 	sum := sha256.Sum256([]byte(publicKey))
 	return hex.EncodeToString(sum[:])
+}
+
+const fingerprintDigits = 2 * sha256.Size
+
+// IsFingerprint reports whether s has the form of Fingerprint.
+func IsFingerprint(s string) bool { return len(s) == fingerprintDigits && isLowerHex(s) }
+
+// ErrInvalidFingerprint indicates a text that is not a complete fingerprint.
+var ErrInvalidFingerprint = errors.New("a fingerprint has 64 hexadecimal digits, with or without spaces between them")
+
+// ParseFingerprint returns the form of Fingerprint. Spaces and the case of raw do not matter.
+func ParseFingerprint(raw string) (string, error) {
+	fingerprint := strings.ToLower(strings.Join(strings.Fields(raw), ""))
+	if !IsFingerprint(fingerprint) {
+		return "", ErrInvalidFingerprint
+	}
+	return fingerprint, nil
+}
+
+// ShowFingerprint returns the form for people of a fingerprint: 8 groups of 8 digits, as on the website.
+func ShowFingerprint(fingerprint string) string {
+	var b strings.Builder
+	for i := 0; i < len(fingerprint); i += 8 {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(fingerprint[i:min(i+8, len(fingerprint))])
+	}
+	return b.String()
 }
 
 // ParseAccountKeyName removes spaces at both ends and applies the rules of the server.

@@ -125,7 +125,7 @@ func (f *deliveryFlags) parse(fs *flag.FlagSet, origin, consequence string) (*de
 		*address.result = protocol.NormalizeEmail(value)
 	}
 	if d.to == d.from {
-		return nil, usage(toFlag + " and " + fromFlag + " must be two different addresses; without them, the public key is published for your own account")
+		return nil, usage(toFlag + " and " + fromFlag + " must be two different addresses; the website adds public keys to your own account")
 	}
 	return d, nil
 }
@@ -173,7 +173,7 @@ func (d *delivery) submit(ctx context.Context, a *App, publicKey string, w io.Wr
 	if err != nil {
 		return submitFailure(err)
 	}
-	fmt.Fprintf(w, "Public key submitted to %s for %s.\nFingerprint: %s\n", hostOf(d.origin), d.to, protocol.Fingerprint(publicKey))
+	fmt.Fprintf(w, "Public key submitted to %s for %s.\nFingerprint: %s\n", hostOf(d.origin), d.to, protocol.ShowFingerprint(protocol.Fingerprint(publicKey)))
 	fmt.Fprintf(w, "It has no effect unless it is confirmed there within 24 hours. The server does not say whether this address has an account.\n")
 	return nil
 }

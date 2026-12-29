@@ -89,7 +89,7 @@ func classifyEmailResponse(resp transport.Response, in EmailInput) (EmailStatus,
 	case resp.StatusCode == 400:
 		return fail(EmailFailed, "the server rejected the email address")
 	case resp.StatusCode == 401:
-		return fail(EmailFailed, in.TokenName+" is invalid or has been revoked")
+		return fail(EmailFailed, in.TokenName+" is invalid, has expired, or has been revoked")
 	case resp.StatusCode == 404 && code == endpointNotFound:
 		return unsupported("this server does not support sending email")
 	case resp.StatusCode == 404 && code == "not_found":

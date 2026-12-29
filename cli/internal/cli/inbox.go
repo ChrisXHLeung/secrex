@@ -70,7 +70,7 @@ func (a *App) waitingItems(ctx context.Context, origin string, env secretEnv) ([
 	}
 	items, err := a.client().Inbox(ctx, origin, token.value)
 	if err != nil {
-		return nil, time.Time{}, accountKeyFailure(err, token, origin, retryHint(err), "")
+		return nil, time.Time{}, accountKeyFailure(err, token, retryHint(err))
 	}
 	now := time.Now()
 	waiting := make([]protocol.InboxItem, 0, len(items))

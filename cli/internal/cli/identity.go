@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/client"
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/filesafe"
 	"github.com/ChrisXHLeung/secrex/cli/internal/recipient"
-	"github.com/ChrisXHLeung/secrex/cli/internal/ttyinput"
 )
 
 const (
@@ -42,7 +40,6 @@ func (s identitySource) name() string {
 // readIdentity returns the private key that the user chose. Errors never repeat its content.
 func (a *App) readIdentity(s identitySource) (*recipient.PrivateKeys, error) {
 	data := []byte(s.env.value)
-	sshPublicKey := func() []byte { return nil }
 	if s.fileGiven {
 		if s.file == "-" && a.stdinIsTerminal() {
 			return nil, &Error{Code: ExitUsage, Message: identityFlag + " - reads the private key from a pipe or file, not from a terminal; use " + identityFlag + " <path>" + notOpened}
@@ -55,59 +52,13 @@ func (a *App) readIdentity(s identitySource) (*recipient.PrivateKeys, error) {
 		if err != nil {
 			return nil, &Error{Code: ExitFile, Message: "failed to read the private key file" + notOpened, Err: err}
 		}
-		if s.file != "-" {
-			sshPublicKey = sshPublicKeyOf(s.file)
-		}
 	}
 	defer crypto.Wipe(data)
-	keys, err := recipient.ParsePrivateKeys(data, sshPublicKey, a.passphraseFor(s.name()))
+	keys, err := recipient.ParsePrivateKeys(data)
 	if err != nil {
 		return nil, &Error{Code: ExitUsage, Message: fmt.Sprintf("%s cannot be used: %v%s", s.name(), err, notOpened), Err: err}
 	}
 	return keys, nil
-}
-
-// sshPublicKeyOf reads the public key that ssh-keygen saves next to a private key.
-func sshPublicKeyOf(path string) func() []byte {
-	return func() []byte {
-		data, err := filesafe.ReadLimitedInput(path+".pub", nil, maxIdentityFileBytes)
-		if err != nil {
-			return nil
-		}
-		return data
-	}
-}
-
-// passphraseFor asks for the passphrase of an SSH private key, which matches the secret already. It never waits
-// for input that does not come from a terminal.
-func (a *App) passphraseFor(name string) recipient.AskPassphrase {
-	return func(check func([]byte) error) ([]byte, error) {
-		f, ok := a.stdin().(*os.File)
-		if !ok || !ttyinput.IsTerminal(f) {
-			return nil, &Error{Code: ExitUsage, Message: name + " opens this secret, but it has a passphrase, which cannot be asked for because stdin is not a terminal" + notOpened}
-		}
-		for left := keyTries - 1; ; left-- {
-			passphrase, err := a.readHidden(f, "Passphrase for "+name+" (input is hidden): ", "the passphrase", false)
-			if err != nil {
-				return nil, hiddenInputError(err,
-					"cannot hide typed input in this terminal, so the passphrase for "+name+" cannot be asked for"+notOpened,
-					"the secret was not opened",
-					"failed to read the passphrase"+notOpened)
-			}
-			if passphrase == nil {
-				return nil, &Error{Code: ExitUsage, Message: "input ended" + notOpened}
-			}
-			err = check(passphrase)
-			if err == nil {
-				return passphrase, nil
-			}
-			crypto.Wipe(passphrase)
-			if left == 0 {
-				return nil, &Error{Code: ExitCrypto, Message: "the passphrase for " + name + " is wrong" + notOpened, Err: err}
-			}
-			fmt.Fprintln(a.stderr(), "The passphrase is wrong. Try again, or press Ctrl+C to stop.")
-		}
-	}
 }
 
 // triedKey is a default private key file, and why it did not help.
@@ -116,27 +67,21 @@ type triedKey struct {
 	reason string
 }
 
-// defaultIdentities reads the private keys that exist in the default places. tried lists all places. The reason
-// is empty for a key that was read.
-func (a *App) defaultIdentities() (keys []*recipient.PrivateKeys, tried []triedKey) {
-	var paths []string
-	if path, err := defaultIdentityPath(); err == nil {
-		paths = append(paths, path)
+// defaultIdentities reads the private key in the default place. tried says where that is. The reason is empty for a key that
+// was read.
+func defaultIdentities() (keys []*recipient.PrivateKeys, tried []triedKey) {
+	path, err := defaultIdentityPath()
+	if err != nil {
+		return nil, nil
 	}
-	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
-		paths = append(paths, filepath.Join(home, ".ssh", "id_ed25519"), filepath.Join(home, ".ssh", "id_rsa"))
+	key, reason := defaultIdentity(path)
+	if key != nil {
+		keys = append(keys, key)
 	}
-	for _, path := range paths {
-		key, reason := a.defaultIdentity(path)
-		if key != nil {
-			keys = append(keys, key)
-		}
-		tried = append(tried, triedKey{path: path, reason: reason})
-	}
-	return keys, tried
+	return keys, []triedKey{{path: path, reason: reason}}
 }
 
-func (a *App) defaultIdentity(path string) (*recipient.PrivateKeys, string) {
+func defaultIdentity(path string) (*recipient.PrivateKeys, string) {
 	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -154,7 +99,7 @@ func (a *App) defaultIdentity(path string) (*recipient.PrivateKeys, string) {
 		return nil, "cannot be read"
 	}
 	defer crypto.Wipe(data)
-	keys, err := recipient.ParsePrivateKeys(data, sshPublicKeyOf(path), a.passphraseFor(path))
+	keys, err := recipient.ParsePrivateKeys(data)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -195,7 +140,7 @@ func (a *App) openWithIdentity(ctx context.Context, input *client.ReceiveInput, 
 	keys := []*recipient.PrivateKeys{chosen}
 	var tried []triedKey
 	if chosen == nil {
-		keys, tried = a.defaultIdentities()
+		keys, tried = defaultIdentities()
 		defer func() {
 			for _, key := range keys {
 				key.Wipe()
@@ -203,19 +148,16 @@ func (a *App) openWithIdentity(ctx context.Context, input *client.ReceiveInput, 
 		}()
 	}
 	master, err := recipient.OpenEnvelope(envelope, keys)
-	var cliErr *Error
 	switch {
 	case err == nil:
 		input.Master, input.RecipientEnvelope = master, envelope
 		return nil
-	case errors.As(err, &cliErr):
-		return failed(cliErr.Message, cliErr.Code, err)
 	case !errors.Is(err, recipient.ErrNoMatch):
 		return failed(err.Error()+notOpened, ExitCrypto, err)
 	case chosen != nil:
 		return failed(source.name()+" does not match any public key that this secret was sent to"+notOpened, ExitCrypto, err)
 	}
-	fmt.Fprintln(a.stderr(), "This secret was sent to a public key. Private keys in the default places:")
+	fmt.Fprintln(a.stderr(), "This secret was sent to a public key. Private key in the default place:")
 	for _, key := range tried {
 		reason := key.reason
 		if reason == "" {

@@ -23,9 +23,13 @@ const (
 type serverKeys struct {
 	codes  []string
 	emails []string
+	expect []string // the values of --expect-fingerprint
 
 	code  string // in the form of protocol.ParseWaitCode
 	email string // in the form of protocol.NormalizeEmail
+	// fingerprint belongs to code. It never leaves this computer.
+	fingerprint string
+	expected    []string // expect in the form of protocol.Fingerprint
 }
 
 func (s *serverKeys) given() bool {
@@ -35,11 +39,14 @@ func (s *serverKeys) given() bool {
 // check finds values that cannot be used and combinations with other flags, and sets code or email. No error repeats
 // a value.
 func (s *serverKeys) check(fs *flag.FlagSet, others recipientKeys, keys keySource) error {
-	if !s.given() {
-		return nil
-	}
 	usage := func(message string) error {
 		return &Error{Code: ExitUsage, Message: message + nothingCreated}
+	}
+	if len(s.expect) > 0 && len(s.emails) == 0 {
+		return usage(expectFlag + " requires " + toFlag + " <email>")
+	}
+	if !s.given() {
+		return nil
 	}
 	name := toCodeFlag
 	if len(s.codes) == 0 {
@@ -65,11 +72,11 @@ func (s *serverKeys) check(fs *flag.FlagSet, others recipientKeys, keys keySourc
 	case len(s.codes) > 1 || len(s.emails) > 1:
 		return usage(name + " can be given only once")
 	case len(s.codes) == 1:
-		code, err := protocol.ParseWaitCode(s.codes[0])
+		address, err := protocol.ParseWaitAddress(s.codes[0])
 		if err != nil {
 			return &Error{Code: ExitUsage, Message: toCodeFlag + ": " + err.Error() + nothingCreated, Err: err}
 		}
-		s.code = code
+		s.code, s.fingerprint = address.Code, address.Fingerprint
 		return nil
 	}
 	if err := protocol.ValidateEmail(s.emails[0]); err != nil {
@@ -77,7 +84,9 @@ func (s *serverKeys) check(fs *flag.FlagSet, others recipientKeys, keys keySourc
 	}
 	// The same form goes into every request, also for the inbox and the email.
 	s.email = protocol.NormalizeEmail(s.emails[0])
-	return nil
+	var err error
+	s.expected, err = parseFingerprints(s.expect)
+	return err
 }
 
 // lifetime returns the lifetime of a secret. With --to, it is at most 1 day, which is also the default then.
@@ -91,8 +100,9 @@ func (s *serverKeys) lifetime(minutes int, given bool) (int, error) {
 	return 0, &Error{Code: ExitUsage, Message: "--expires can be at most 1d with " + toFlag + nothingCreated}
 }
 
-// fetch gets the public keys from the server. Every key must be a valid post-quantum key. With --to, token is sent if it
-// is not empty, and a rejected token never falls back to a guest.
+// fetch gets the public keys from the server and checks that they are the ones the user means: with --to-code, by the
+// fingerprint in the code, and with --to, with confirmKeys. Every key must be a valid post-quantum key. With --to, token is
+// sent if it is not empty, and a rejected token never falls back to a guest.
 func (s *serverKeys) fetch(ctx context.Context, a *App, origin string, token sendToken) (*recipient.PublicKeys, error) {
 	var keys []string
 	var err error
@@ -103,6 +113,13 @@ func (s *serverKeys) fetch(ctx context.Context, a *App, origin string, token sen
 		keys = []string{key}
 		if client.IsCodeUnavailable(err) {
 			return nil, unavailableCodeError(err)
+		}
+		if err == nil && protocol.Fingerprint(key) != s.fingerprint {
+			return nil, &Error{
+				Code: ExitCrypto,
+				Message: "the server returned a public key that does not belong to this code" + nothingCreated +
+					"; compare the whole code with the one on the screen of the recipient",
+			}
 		}
 	} else {
 		source = s.email
@@ -121,6 +138,11 @@ func (s *serverKeys) fetch(ctx context.Context, a *App, origin string, token sen
 	for _, key := range keys {
 		if err := set.AddPostQuantum(key); err != nil {
 			return nil, &Error{Code: ExitServer, Message: "the server returned an invalid public key for " + source + nothingCreated, Err: err}
+		}
+	}
+	if s.email != "" {
+		if err := a.confirmKeys(origin, s.email, s.expected, set); err != nil {
+			return nil, err
 		}
 	}
 	return set, nil

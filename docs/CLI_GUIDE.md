@@ -55,7 +55,7 @@ secrex -it --host secrex.example.com
 Secrex 1.2.3 - secrex.scaletag.top
 Mode: full - saved API token (checked when used)
 
-  1) Send      To an account, a short code, a password, or a public key
+  1) Send      To an account, a code, a password, or a public key
   2) Receive   Open a secret, or wait for one
   3) Account   Status, API token, and keys
   4) More      Cancel a secret, or close a reading session
@@ -81,8 +81,8 @@ The second line shows the mode and the reason. The menu finds it out on this com
 
 | Mode | When | What the menu can do |
 | --- | --- | --- |
-| Basic | No API token that can be used, or your own server | Send with a password, a short code, or a public key. Open secrets and wait for them. Create a key pair |
-| Full | `secrex.scaletag.top` with an [API token](#api-token), saved or in `SECREX_TOKEN` | Also send by email address, email the ID, browse the inbox, and manage public keys |
+| Basic | No API token that can be used, or your own server | Send with a password, a code, or a public key. Open secrets and wait for them. Create a key pair |
+| Full | `secrex.scaletag.top` with an [API token](#api-token), saved or in `SECREX_TOKEN` | Also send by email address, email the ID, browse the inbox, and list public keys |
 
 To go from basic to full mode, choose `3` (Account) and then:
 
@@ -98,8 +98,8 @@ If the server says that a token can only send, the inbox and the public keys are
 | Group | Basic | Full |
 | --- | --- | --- |
 | 1 Send | Give them a password · Use a code from someone waiting now · Use their public key | Send by email address · Use a code from someone waiting now · Give them a password · Use their public key |
-| 2 Receive | Open by ID or link · Wait with a short code | Browse inbox · Open by ID or link · Wait with a short code |
-| 3 Account | Enter an API token · Connect with a setup code · Create a local key pair · Check status. With your own server: only the last two | Check status · Manage public keys · API token (replace or delete) · Re-connect with a setup code |
+| 2 Receive | Open by ID or link · Wait with a code | Browse inbox · Open by ID or link · Wait with a code |
+| 3 Account | Enter an API token · Connect with a setup code · Create a local key pair · Check status. With your own server: only the last two | Check status · Public keys (list them, or create a key pair) · API token (replace or delete) · Re-connect with a setup code |
 | 4 More | Cancel an unread secret · Close a saved reading session | The same |
 
 ### Send in 3 steps
@@ -127,7 +127,7 @@ Choose [n]:
 | Option | When it can be used |
 | --- | --- |
 | 1 Email the ID to the account | Full mode, by email address. On at first. Without it, the secret waits only in their inbox |
-| 2 Email the ID to another address | Full mode, not with a short code. Turns option 1 off, and the other way around |
+| 2 Email the ID to another address | Full mode, not with a code. Turns option 1 off, and the other way around |
 | 3 When it expires | Always: 15m, 1h, 1d, or 7d. By email address at most 1d |
 | 4 Attach a file or folder | Together with text |
 | 5 Save a cancel code to a file | Always. [Cancel an unread secret](#cancel-a-secret) uses this file |
@@ -235,8 +235,9 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--email` | Together with `--to`: emails the ID and instructions to the same address. Works only with the closed-source server and needs an API token. |
 | `--key-file key.txt` | Encrypts with the [preset key](#use-a-preset-key) in this file instead of a new random password. `-` reads it from stdin. Works only with the closed-source server. |
 | `--to-key recipient.txt` | Encrypts for the [public key](#public-keys) given here, or for all public keys in this file, instead of using a password. Can be used more than once. |
-| `--to-code ABCD-EFGH-2345` | Encrypts for the recipient who waits with this [code](#send-with-a-code) instead of using a password. |
+| `--to-code <code>` | Encrypts for the recipient who waits with this [code](#send-with-a-code) instead of using a password. |
 | `--to sam@example.com` | Encrypts for the [public keys of the account](#public-keys-of-an-account) with this email address instead of using a password. Works only with the closed-source server and needs no token. With a token, your account's [confirmed key](#deliver-a-public-key-without-an-account) for this address comes first. |
+| `--expect-fingerprint <fingerprint>` | With `--to`: accepts the public key with this [fingerprint](#check-the-public-keys-of-an-account) without asking. Can be used more than once. |
 | `--url-out link.txt` | Saves the share link in a new file instead of showing it. |
 | `--password-out pass.txt` | Saves the random password in a new file instead of showing it. Cannot be used with a preset key or public keys. |
 | `--revoke-out revoke.json` | Saves the revoke code in a new file instead of showing it. The file works with `secrex revoke --revoke-file`. |
@@ -253,7 +254,7 @@ With `--json`, the output has `url`, `id`, `expiresAt` (milliseconds since 1970)
 
 Normally, Secrex creates a new random password for every secret. With a **preset key**, you agree on a key with the recipient once and use it again. The recipient enters it in the same way as a password.
 
-1. Sign in on <https://secrex.scaletag.top>, open **Preset keys**, and generate a key. It is shown only once. An account can have up to 5, and you can delete them at any time.
+1. Sign in on <https://secrex.scaletag.top>, open **Preset keys**, and generate a key. It is shown only once. Or make one on your computer with `secrex keygen --preset --out key.txt` and add it on that page. An account can have up to 5, and you can delete them at any time.
 2. Give the key to the recipient by phone or chat, never by email.
 3. Save an [API token](#api-token) on your computer, if you have not done so.
 4. Put the key in a file and send:
@@ -270,9 +271,9 @@ The key is never accepted in the command itself, and `--key` is an error. In a f
 Key: the one you provided
 ```
 
-A preset key has 64 characters: 13 groups of 4, with hyphens between them, such as `000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFG`. The website makes it from 32 random bytes with the digits and the capital letters without `I`, `L`, `O`, and `U`. Secrex refuses a key in any other format, and one that only repeats the same 1 to 8 characters, before any network request. The exit code is then `2`.
+A preset key has 64 characters: 13 groups of 4, with hyphens between them, such as `000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFG`. The website and `secrex keygen --preset` make it from 32 random bytes with the digits and the capital letters without `I`, `L`, `O`, and `U`. Secrex refuses a key in any other format, and one that only repeats the same 1 to 8 characters, before any network request. The exit code is then `2`.
 
-A key that was added in another format before still opens secrets that were sent with it. To send, generate a new one on the website.
+A key that was added in another format before still opens secrets that were sent with it. To send, generate a new one.
 
 You do not say which of your keys it is; the server finds it by itself. If it is none of them, or if you are not signed in with a token, nothing is sent. Secrex does not use a random password instead.
 
@@ -314,10 +315,11 @@ Passwords, private keys, preset keys, tokens, setup codes, and revoke codes are 
 
 See [Use Secrex in CI](CI.md) for GitHub Actions and other CI systems.
 
-**Example: a release workflow sends a new certificate to an account.** This works only with the closed-source server (`secrex.scaletag.top`). The workflow has saved the certificate in the folder `./certs`. Before it can send, two things are needed:
+**Example: a release workflow sends a new certificate to an account.** This works only with the closed-source server (`secrex.scaletag.top`). The workflow has saved the certificate in the folder `./certs`. Before it can send, three things are needed:
 
 - an [API token](#api-token), stored in the secrets of the repository as `SECREX_TOKEN`
 - an account with the address `ops@partner.com` and a [published public key](#public-keys-of-an-account), or a public key that your account has [confirmed](#deliver-a-public-key-without-an-account) for this address
+- the [fingerprint](#check-the-public-keys-of-an-account) of that public key, stored in the variables of the repository as `OPS_FINGERPRINT`
 
 The job installs Secrex and then runs this step:
 
@@ -325,7 +327,8 @@ The job installs Secrex and then runs this step:
       - name: Send the certificate
         env:
           SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
-        run: secrex send --to ops@partner.com --email --attach ./certs
+          OPS_FINGERPRINT: ${{ vars.OPS_FINGERPRINT }}
+        run: secrex send --to ops@partner.com --email --attach ./certs --expect-fingerprint "$OPS_FINGERPRINT"
 ```
 
 `SECREX_KEY` cannot be set in this step. The log of the job shows the ID and the revoke code; `--json > secrex.json` writes them to a file instead. If the account `ops@partner.com` has a published public key, its `secrex inbox` lists the secret with the email address of the sending account under `FROM`. `--email` also sends the ID to `ops@partner.com`. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours.
@@ -385,10 +388,10 @@ secrex receive --wait
 ```
 
 ```text
-Code: ABCD-EFGH-2345
+Code: ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 It works for one secret, until 2030-01-01T09:15:00Z. The sender runs:
 
-  secrex send --to-code ABCD-EFGH-2345
+  secrex send --to-code ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
 Waiting for the secret. Press Ctrl+C to stop.
 ```
@@ -396,7 +399,7 @@ Waiting for the secret. Press Ctrl+C to stop.
 The sender runs the command that is shown, and can add [other options](#sending-options) such as `--attach`:
 
 ```sh
-secrex send --to-code ABCD-EFGH-2345
+secrex send --to-code ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
 As soon as the secret is sent, the recipient's command opens it, shows the text, and deletes the secret from the server:
@@ -408,11 +411,13 @@ Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Reading session end
 Deleted from server.
 ```
 
-**What happens:** `secrex receive --wait` creates a post-quantum key pair in memory and sends the public key to the server, which returns the code. `secrex send --to-code` gets the public key from the server with the code and encrypts for it. The recipient's command asks the server every 2 seconds whether a secret has arrived. [Who provides the public key](SECURITY_MODEL.md#who-provides-the-public-key) describes what this means.
+**What happens:** `secrex receive --wait` creates a post-quantum key pair in memory and sends the public key to the server, which returns the code. `secrex send --to-code` sends the first 12 characters to the server, gets the public key, and compares it with the fingerprint in the code. If it matches, it encrypts for this key. The recipient's command asks the server every 2 seconds whether a secret has arrived. [Who provides the public key](SECURITY_MODEL.md#who-provides-the-public-key) describes what this means.
 
 **The code:**
 
-- It has 12 letters and digits, without `0`, `1`, `I`, `L`, and `O`. Upper and lower case and hyphens do not matter.
+- It has 12 letters and digits, a dot, and the 64 characters of the fingerprint of the public key. The 12 characters do not include `0`, `1`, `I`, `L`, and `O`. Upper and lower case and hyphens do not matter.
+- `secrex send` needs the whole code. Only the first 12 characters ends with exit code `2`. If the public key from the server does not match the fingerprint, the exit code is `5`. In both cases, nothing is sent.
+- The fingerprint is never sent to the server: `secrex receive --wait` computes it on the computer of the recipient, and `secrex send` compares it on the computer of the sender.
 - It works for one secret, for 15 minutes or for 1 hour. If it was used or cancelled, or has expired, `secrex send` says so with exit code `4`, and no secret is created.
 - It belongs to one server. Both commands need the same `--host`.
 
@@ -443,7 +448,7 @@ A secret can be encrypted for the public key of the recipient. There is then no 
 secrex keygen
 ```
 
-This creates a post-quantum hybrid key pair (ML-KEM-768 with X25519) in the format of [age](https://age-encryption.org). Secrex saves the private key in a new file and shows the public key, which is one line that starts with `age1pq1`:
+This creates a post-quantum hybrid key pair (ML-KEM-768 with X25519) in the key format of [age](https://age-encryption.org). Secrex saves the private key in a new file and shows the public key, which is one line that starts with `age1pq1`:
 
 ```text
 Private key: saved to /home/sam/.config/secrex/identity.txt (0600)
@@ -461,6 +466,7 @@ age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
 | --- | --- |
 | `--out key.txt` | Saves the private key in this new file instead. A missing folder is created. |
 | `--stdout` | Writes the private key to stdout and saves nothing. The public key is then on stderr, after `Public key: `. |
+| `--preset` | Creates a [preset key](#use-a-preset-key) instead of a key pair. The key goes to stdout, or with `--out` to a new file. |
 
 An existing file is never overwritten; the command then ends with exit code `6`. Without `--stdout`, only the public key goes to stdout, so this saves it in a file:
 
@@ -498,7 +504,7 @@ Public keys: 2 (age1pq1: 2)
 
 - Each of the keys can open the secret, but it still opens only once.
 - `--key-file`, `SECREX_KEY`, and `--password-out` cannot be used at the same time. The exit code is then `2`.
-- The encrypted key for all recipients can have up to 32,768 bytes. That is enough for about 20 keys.
+- The encrypted key for all recipients has room for up to 28 keys. With more, the exit code is `2`, and nothing is sent.
 - All other options work as with a password.
 
 ### Open with a private key
@@ -512,21 +518,19 @@ This is the same command as for a password. Secrex asks the server whether the s
 1. the private key in the file given with `--identity`, or from stdin with `--identity -`,
 2. the private key in the environment variable `SECREX_IDENTITY`. The variable holds the key itself, not a path.
 
-Without either, it tries the file from `secrex keygen`, then `~/.ssh/id_ed25519` and `~/.ssh/id_rsa`. The private keys of `age1...` and SSH public keys still open secrets that were sent to those keys earlier.
+Without either, it uses the file from `secrex keygen`. Only post-quantum private keys (`AGE-SECRET-KEY-PQ-1...`) are supported. SSH private keys and those of `age1...` public keys cannot be used; given with `--identity` or `SECREX_IDENTITY`, the exit code is `2`.
 
-If an SSH key has a passphrase, Secrex asks for it only if the key matches the secret. It stays invisible, and there are 3 tries. Outside a terminal, Secrex cannot ask, and the command ends with exit code `2`.
-
-If no key matches, Secrex lists the files with the reason for each, and the exit code is `5`:
+If no key matches, Secrex shows the file and the reason, and the exit code is `5`:
 
 ```text
-This secret was sent to a public key. Private keys in the default places:
+This secret was sent to a public key. Private key in the default place:
   /home/sam/.config/secrex/identity.txt: does not match this secret
-  /home/sam/.ssh/id_ed25519: not found
-  /home/sam/.ssh/id_rsa: not found
 error: no private key for this secret was found; the secret was not opened; use --identity <path> or SECREX_IDENTITY for a key in another place. Ciphertext was NOT deleted.
 ```
 
-A missing or wrong private key and a wrong passphrase do not use up the secret. The message then ends with `Ciphertext was NOT deleted.`
+A missing or wrong private key does not use up the secret. The message then ends with `Ciphertext was NOT deleted.`
+
+A secret that an earlier version of Secrex encrypted for a public key has another format. This version does not open it: the exit code is `5`, and the secret stays unread. For example, a certificate that was sent to `age1pq1...` a day before the update can be opened with the earlier version, or sent again.
 
 If the secret has a password, or is no longer available, Secrex asks for the password as usual. With `--identity` or `SECREX_IDENTITY`, it stops with exit code `4` instead. Both cannot be combined with a password from `--key-file`, `SECREX_KEY`, or the link.
 
@@ -534,35 +538,23 @@ If the secret has a password, or is no longer available, Secrex asks for the pas
 
 **Only on the closed-source server (`secrex.scaletag.top`).** The open-source server has no accounts.
 
-You can publish public keys for your account. Senders then need only your email address. [`secrex init`](#set-up-a-computer) does this together with saving an API token. To create a key pair and publish it separately, save an [API token](#api-token) first, then run:
+You can publish public keys for your account. Senders then need only your email address. [`secrex init`](#set-up-a-computer) does this together with saving an API token. To publish another public key:
 
-```sh
-secrex keygen --publish
-```
+1. Run `secrex keygen` on the computer that is to receive, and copy the line that starts with `age1pq1`.
+2. Sign in on the website, open **Public keys**, then **Add a public key**, and paste the line.
+3. Enter the password of your account. If two-factor authentication is on, also enter a code from the app or a recovery code.
 
-```text
-Private key: saved to /home/sam/.config/secrex/identity.txt (0600)
-Public key:
-age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
-Published for your account on secrex.scaletag.top:
-ID:          sxp_0123456789abcdef
-Name:        Public key
-Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-Created at:  2030-01-01T09:00:00Z
-```
-
-Only the public key is sent. `--name laptop` gives it a name, and `--out` works as usual. `--stdout` cannot be combined with `--publish`. Without a token, no key pair is created. If the file already exists, nothing is created or published, and the exit code is `6`. If publishing fails, the key pair stays saved, and the message says so.
+Secrex then sends an email to your account with the name, the fingerprint, and the time in UTC. Keys from `secrex init` get the same email. For example, Sam connects a new laptop in the morning, and a moment later the email shows the fingerprint that `secrex init` printed.
 
 | Command | What it does |
 | --- | --- |
-| `secrex key publish` | Publishes the public key that belongs to the private key from `secrex keygen`. |
-| `secrex key publish public.txt` | Publishes the public key in this file. The key itself also works. It must start with `age1pq1`. |
 | `secrex key list` | Shows the ID, name, fingerprint, and creation time of every published key. `--json` prints them for scripts. |
-| `secrex key delete sxp_0123456789abcdef` | Deletes the published key with this ID. The private key on your computer stays. |
 
-`key publish` also accepts `--name`, and all of these accept `--host`. An account can have up to 5 public keys. The fingerprint is the SHA-256 hash of the text of the public key.
+An account can have up to 5 public keys. The fingerprint is the SHA-256 hash of the text of the public key, shown in 8 groups of 8.
 
-After you sign in, you can also see, add, and delete these public keys on the public keys page of the website, without a token.
+Public keys of an account are added and deleted only on the website. `secrex key publish` and `secrex keygen --publish` without `--to` and `--from`, and `secrex key delete`, end with exit code `2` and contact no server.
+
+After you sign in, the public keys page of the website shows the same public keys, without a token. **Delete** also asks for your password, and for a code if two-factor authentication is on.
 
 With a saved [API token](#api-token), the sender runs:
 
@@ -585,15 +577,49 @@ Email:       sent to sam@example.com
 - With an API token, the server can list the secret in the [inbox](#inbox) of the recipient. The output does not say whether it did.
 - `--email` sends the ID to the same address and needs an API token. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours. The last line is then `Email:    not sent (add --email to email the ID)`.
 - Without an API token, the sender leaves out `--email`. The secret is not listed in the inbox, and the last lines are `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` and `Email:    not sent (no API token)`.
-- The output does not show how many public keys the server returned. It is the same whether or not the address has an account.
+- The first time, Secrex asks about the [fingerprints](#check-the-public-keys-of-an-account) that the server returned.
 - Without `--email`, the sender needs no account and no token. With a saved token, the secret is listed under **Sent secrets** as usual.
 - Without a confirmed key, the secret is encrypted for all published keys of the account. Each of them can open it, but it opens only once.
 - The recipient opens it with `secrex receive` and the ID, as [above](#open-with-a-private-key). `--email-to` can be added instead of `--email` to email the ID to another address.
 - `--expires` can be `15m`, `1h`, or `1d`. The default is `1d`.
-- If there is no confirmed key, and no account with this address or no published key, the server still returns a public key that looks valid, but nobody has its private key. The secret is sent as usual, with exit code `0` and no notice, but nobody can open it. It is deleted when `--expires` runs out, after 1 day at most.
+- If there is no confirmed key, and no account with this address or no published key, the server still returns a public key that looks valid, but nobody has its private key. Its fingerprint is then one that the recipient does not have. If it is confirmed anyway, the secret is sent as usual, but nobody can open it. It is deleted when `--expires` runs out, after 1 day at most.
 - `--to` can be used once. It cannot be combined with `--to-code` or `--to-key`; the message is then `Choose one recipient mode: --to, --to-key, or --to-code.` It also cannot be combined with `--key-file`, `SECREX_KEY`, or `--password-out`.
 
 [Who provides the public key](SECURITY_MODEL.md#who-provides-the-public-key) describes the role of the server.
+
+### Check the public keys of an account
+
+The server provides the public keys for `--to`. The first time you send to an email address from a computer, Secrex shows their fingerprints and asks:
+
+```text
+No fingerprint is saved for sam@example.com on this computer. The server returned:
+  01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
+Compare all of them with the recipient through another channel, such as a call.
+The recipient sees them with 'secrex status', 'secrex key list', and at
+https://secrex.scaletag.top/public-keys.
+Does the recipient have all of these fingerprints? [y/N]:
+```
+
+`y` saves the fingerprints on this computer, and the secret is sent. Any other answer sends nothing, and the exit code is `2`.
+
+From then on, Secrex sends to this address without asking, if every public key from the server is among the saved fingerprints. It does not matter if one of the saved keys is missing. If the server returns another key, nothing is sent, the exit code is `5`, and the new and the saved fingerprints are shown.
+
+**Example: Sam gets a new laptop.** Sam publishes its public key. The next `secrex send --to sam@example.com` by Alex ends with exit code `5`. Alex calls Sam, who reads out the new fingerprint. Alex deletes the saved record and sends again. Secrex then shows both keys of Sam, and Alex answers `y`:
+
+```sh
+secrex pin delete sam@example.com
+secrex send --to sam@example.com --email
+```
+
+| Command | What it does |
+| --- | --- |
+| `secrex pin list` | Shows the saved email addresses with their fingerprints. `--json` prints them for scripts. |
+| `secrex pin delete sam@example.com` | Deletes the saved fingerprints of this address. |
+
+- Both commands work without a network. `--host` selects the records of another server.
+- Without a terminal, such as in CI, Secrex cannot ask. Without a saved record, `--expect-fingerprint` gives the fingerprint, with or without spaces and once for each public key; otherwise the exit code is `2`. It saves nothing.
+- With both a saved record and `--expect-fingerprint`, a key can match either of them.
+- The records are files in the folder `secrex/pins` in your configuration folder, next to `identity.txt`. If one is damaged, nothing is sent, and the exit code is `6`.
 
 ### Deliver a public key without an account
 
@@ -611,7 +637,7 @@ Private key: saved to /home/kim/.config/secrex/identity.txt (0600)
 Public key:
 age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
 Public key submitted to secrex.scaletag.top for sam@example.com.
-Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+Fingerprint: 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
 It has no effect unless it is confirmed there within 24 hours. The server does not say whether this address has an account.
 ```
 
@@ -838,7 +864,7 @@ Token:    sxt_****0000 (saved, 0600)
 Key:      created (0600) /home/sam/.config/secrex/identity.txt
 Pubkey:   published
   ID:          sxp_0123456789abcdef
-  Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  Fingerprint: 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
 
 Next:
   secrex send --to <email> --email
@@ -863,7 +889,7 @@ Next:
   secrex send --to <email> --email
 ```
 
-This API token can send, but it cannot list the inbox or manage public keys.
+This API token can send, but it cannot list the inbox or the public keys.
 
 In both cases, `--email` in the first command after `Next:` emails the ID to the recipient. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours.
 
@@ -885,20 +911,22 @@ An account can have up to 5 public keys. If it already has 5 others, the token a
 ```text
 Pubkey:   NOT published: account limit 5/5
 Setup code is consumed. Do not re-run 'secrex init'.
-error: the API token and the private key are saved, but the public key was not published. Delete a public key at https://secrex.scaletag.top/public-keys, then run 'secrex key publish'
+Public key:
+age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
+error: the API token and the private key are saved, but the public key was not published. Delete a public key at https://secrex.scaletag.top/public-keys, then add this one there
 ```
 
-`secrex key publish` publishes the public key that belongs to the saved private key.
+To add this public key later, delete another one on that page and paste the line that starts with `age1pq1`.
 
 ### Change computers or replace a key pair
 
 An account can have several public keys at the same time, and a secret sent with `--to` is encrypted for all of them. So the old and the new computer can both receive until the old key is deleted.
 
-1. On the new computer, run `secrex init` with a new setup code. If a token is already saved there, `secrex keygen --publish` also works. If the account already has 5 public keys, first delete one that is not in use: `secrex key list` shows the IDs, and `secrex key delete <ID>` deletes one.
-2. Send a secret to your own account with `secrex send --to`, and open it on the new computer with `secrex receive <ID>`. `secrex status` shows whether the public key of the computer is published.
-3. Delete the old public key with `secrex key delete <ID>`, and revoke the old token at <https://secrex.scaletag.top/tokens>.
+1. On the new computer, run `secrex init` with a new setup code. If a token is already saved there, `secrex keygen` and the **Public keys** page of the website also work. If the account already has 5 public keys, first delete one that is not in use on that page.
+2. Send a secret to your own account with `secrex send --to`, compare the fingerprint with the one on the new computer, and open it on the new computer with `secrex receive <ID>`. `secrex status` shows whether the public key of the computer is published.
+3. Delete the old public key at <https://secrex.scaletag.top/public-keys>, and revoke the old token at <https://secrex.scaletag.top/tokens>.
 
-To replace the key pair on the same computer, first move `identity.txt` to another place, then run `secrex keygen --publish`. Unread secrets that were sent before open with the old file: `secrex receive <ID> --identity <old file>`.
+To replace the key pair on the same computer, first move `identity.txt` to another place, then run `secrex keygen` and add the new public key on the website. Senders who saved the old fingerprint then [confirm the new one](#check-the-public-keys-of-an-account). Unread secrets that were sent before open with the old file: `secrex receive <ID> --identity <old file>`.
 
 An unread secret that was encrypted only for a lost private key cannot be opened. The sender has to send it again.
 
@@ -919,14 +947,14 @@ Server:      supports this check
 Credential:  saved API token, accepted by the server
 Scope:       full
 Private key: /home/sam/.config/secrex/identity.txt
-Fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+Fingerprint: 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
 Public key:  published for your account as sxp_0123456789abcdef
 ```
 
 - `Scope` is `full`, `can only send`, or `guest` without a token. Public keys are compared only with `full`; otherwise the last line says `not checked`.
 - The open-source server and older servers do not have this check. The command says so and ends with exit code `0`.
 - If the server refuses the token, the result is still shown, and the exit code is `4`.
-- `--json` writes the result for scripts, see the [CLI reference](../cli/README.md#11-status--check-the-credential-and-the-key). `--host` selects another server.
+- `--json` writes the result for scripts, see the [CLI reference](../cli/README.md#12-status--check-the-credential-and-the-key). `--host` selects another server.
 
 ## Inbox
 
@@ -993,11 +1021,11 @@ The last line is the command that opens this secret. This computer must have a p
 
 **Only on the closed-source server (`secrex.scaletag.top`).** The open-source server has no accounts, no website, and no API tokens, and it ignores a token that is sent to it.
 
-An **API token** is a code that tells the server which account is sending or managing its [public keys](#public-keys-of-an-account). [Create one](https://secrex.scaletag.top/help#setup) on the closed-source server's website; it starts with `sxt_`. [`secrex init`](#set-up-a-computer) gets one with a setup code. After `secrex init` or `secrex token set`, `secrex send` uses it by itself, with the same commands as before. Without a token, your secrets are sent as a guest.
+An **API token** is a code that tells the server which account is sending, opening its inbox, or listing its [public keys](#public-keys-of-an-account). [Create one](https://secrex.scaletag.top/help#setup) on the closed-source server's website; it starts with `sxt_`. [`secrex init`](#set-up-a-computer) gets one with a setup code. After `secrex init` or `secrex token set`, `secrex send` uses it by itself, with the same commands as before. Without a token, your secrets are sent as a guest.
 
 To see your secrets, sign in on the website and open **Sent secrets**. The list shows whether they were read, but never their content. An entry is removed 90 days after its secret expires.
 
-Signing in on the website can also ask for a second step (2FA). To turn it on, open **2FA**, scan the QR code with an authenticator app, and enter your account password and the 6-digit code from the app. The website then shows 10 recovery codes once. Each has 52 random characters in 13 groups of 4. Codes of 12 characters from before still work until new ones are made. From then on, signing in asks for a code from the app or a recovery code, each of which works once. Turning 2FA off needs the password and a code too. API tokens work as before.
+Signing in on the website can also ask for a second step (2FA). To turn it on, open **2FA**, scan the QR code with an authenticator app, and enter your account password and the 6-digit code from the app. The website then shows 10 recovery codes once. Each has 52 random characters in 13 groups of 4. Codes of 12 characters from before no longer work; the **2FA** page makes new ones with the password and a code from the app. From then on, signing in asks for a code from the app or a recovery code, each of which works once. Turning 2FA off needs the password and a code too. API tokens work as before.
 
 To check or remove the token on this computer:
 
@@ -1007,9 +1035,10 @@ secrex status         # does the server accept it?
 secrex token delete   # delete it and send as a guest again
 ```
 
-- The token is sent only to the host it was saved for, and only by `secrex send`, `secrex inbox`, `secrex key`, `secrex keygen --publish`, and `secrex status`.
+- A token is valid for 30, 90, 180, or 365 days. You choose this when you create it on the website; the default is 90 days, and a token from `secrex init` always has 90. Tokens from before this limit are valid for 90 days from the update of the server. The **API tokens** page shows the last day. For example, a token that a backup job got on January 1 with 30 days is rejected with `HTTP 401` from January 31 on, and nothing is sent.
+- The token is sent only to the host it was saved for, and only by `secrex send`, `secrex inbox`, `secrex key list`, and `secrex status`.
 - In CI, use the environment variable `SECREX_TOKEN` instead. See [Use Secrex in CI](CI.md).
-- The token is stored unencrypted [in your user folder](SECURITY_MODEL.md#your-api-token). If it may have leaked, press **Revoke** next to it on the **API tokens** page. `secrex token delete` alone does not stop it from working. Revoking a token does not delete public keys that were published with it; `secrex key list` shows them, and `secrex key delete` deletes one. The public keys page of the website does both too, without a token. See [Your API token](SECURITY_MODEL.md#your-api-token).
+- The token is stored unencrypted [in your user folder](SECURITY_MODEL.md#your-api-token). If it may have leaked, press **Revoke** next to it on the **API tokens** page. `secrex token delete` alone does not stop it from working. A token cannot add or delete public keys. Revoking a token from `secrex init` does not delete the public key that was published with it; the public keys page of the website shows and deletes it. See [Your API token](SECURITY_MODEL.md#your-api-token).
 - Secrex never needs your account password in the terminal. Do not enter it there.
 
 Secrex keeps one token per server name. Without `--host`, `secrex token set`, `secrex token status`, and `secrex token delete` are about `secrex.scaletag.top`.
@@ -1047,6 +1076,20 @@ The change works in terminals you open afterwards, not in the one that is alread
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
+### Check a downloaded release
+
+`secrex verify-release` checks the files of a release on GitHub with the public key in the CLI that you already have. It uses no network. The signature algorithm is ML-DSA-65.
+
+For example, before Alex copies a new release to a computer without internet, Alex downloads all archives of the release, `SHA256SUMS.txt`, and `SHA256SUMS.txt.mldsa65.sig` to the folder `./release`, and runs:
+
+```sh
+secrex verify-release --tag secrex-0123456789ab ./release
+```
+
+It checks the signature of `SHA256SUMS.txt`, then the SHA-256 of every archive in that list, and then that the name of every archive starts with `secrex_<tag>_`. If everything matches, the first line is `Signature: valid (ML-DSA-65)`. If something does not match, the exit code is `5`. If a file is missing, it is `6`. Releases without the file `SHA256SUMS.txt.mldsa65.sig` cannot be checked this way.
+
+### Uninstall
+
 To uninstall:
 
 1. Delete the saved API token, if there is one:
@@ -1078,11 +1121,11 @@ When a command ends, it gives scripts a number that says what happened.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `2` | Wrong option, input format, link, or server name, or content that is too large |
+| `2` | Wrong option, input format, link, or server name, content that is too large, or fingerprints that were not confirmed |
 | `3` | Network problem, including a server or proxy without TLS 1.3 and X25519MLKEM768 |
 | `4` | The server refused the request, for example because the secret is unavailable, the API token or preset key was rejected, a code or setup code was used or has expired, `secrex init` could not publish the public key, or there are too many requests |
-| `5` | The content could not be decrypted, no private key matches the secret, or the passphrase of the private key is wrong |
-| `6` | A file could not be read or written, or part of the received content could not be saved |
+| `5` | The content could not be decrypted, no private key matches the secret, or the secret has the old format for public keys. With `--to` or `--to-code`: a public key does not match the fingerprint. With `verify-release`: something does not match |
+| `6` | A file could not be read or written, a record of saved fingerprints is damaged, or part of the received content could not be saved |
 | `7` | With `--email-to` or `--email`: the secret was created, but the email was not sent or could not be confirmed, or a later step on this computer failed |
 | `130` | `secrex receive --wait` or the menu of `secrex -it` was stopped with Ctrl+C |
 

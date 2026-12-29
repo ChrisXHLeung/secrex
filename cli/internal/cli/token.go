@@ -119,7 +119,7 @@ func isRejectedToken(err error) bool {
 func rejectedTokenError(token sendToken, err error) error {
 	return &Error{
 		Code:    ExitServer,
-		Message: fmt.Sprintf("server error (HTTP 401): %s is invalid or has been revoked, so no secret was created; %s", token.name, token.fix),
+		Message: fmt.Sprintf("server error (HTTP 401): %s is invalid, has expired, or has been revoked, so no secret was created; %s", token.name, token.fix),
 		Err:     err,
 	}
 }
@@ -240,8 +240,9 @@ func (a *App) printTokenHelp(w io.Writer) {
   secrex token delete [--host <host>]
 
 Saves, shows, or deletes the API token for a host (secrex.scaletag.top only).
-'secrex send', 'inbox', 'key', 'keygen --publish', and 'status' use it. No
-other command does.
+'secrex send', 'inbox', 'key list', and 'status' use it. No other command
+does. A token expires after the time chosen on the website, or after 90 days
+if 'secrex init' created it.
 
 Examples:
   secrex token set

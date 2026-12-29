@@ -108,7 +108,7 @@ func (a *App) checkCredential(ctx context.Context, origin string, token sendToke
 	switch {
 	case token.value != "" && isRejectedToken(err):
 		report.CredentialValid = new(bool)
-		return statusFailure(fmt.Sprintf("server error (HTTP 401): %s is invalid or has been revoked", token.name), err)
+		return statusFailure(fmt.Sprintf("server error (HTTP 401): %s is invalid, has expired, or has been revoked", token.name), err)
 	case err != nil:
 		return statusFailure("could not check the server: "+err.Error(), err)
 	case !supported:
@@ -131,7 +131,7 @@ func (a *App) checkCredential(ctx context.Context, origin string, token sendToke
 	switch {
 	case isRejectedToken(err): // revoked since the last request
 		report.CredentialValid, report.Scope = new(bool), nil
-		return statusFailure(fmt.Sprintf("server error (HTTP 401): %s is invalid or has been revoked", token.name), err)
+		return statusFailure(fmt.Sprintf("server error (HTTP 401): %s is invalid, has expired, or has been revoked", token.name), err)
 	case client.SkewOf(err) != client.NoSkew:
 		report.CloudKeyMatch = matchUnsupported
 		return nil
@@ -160,8 +160,7 @@ func statusFailure(message string, err error) error {
 	return &Error{Code: code, Message: message + retryHint(err), Err: err}
 }
 
-// localKeyStatus reads the private key that 'secrex receive' tries first. It never asks for a passphrase and changes
-// nothing.
+// localKeyStatus reads the private key that 'secrex receive' tries first. It changes nothing.
 func (a *App) localKeyStatus() localKeyStatus {
 	path, err := defaultIdentityPath()
 	if err != nil {
@@ -181,7 +180,7 @@ func (a *App) localKeyStatus() localKeyStatus {
 		return status
 	}
 	defer crypto.Wipe(data)
-	keys, err := recipient.ParsePrivateKeys(data, func() []byte { return nil }, a.passphraseFor(path))
+	keys, err := recipient.ParsePrivateKeys(data)
 	if err != nil {
 		status.Error = err.Error()
 		return status
@@ -248,7 +247,7 @@ func (a *App) printStatus(r statusReport, jsonOut bool) error {
 	fmt.Fprintf(w, "Host:        %s\nCLI version: %s\nServer:      %s\nCredential:  %s\nScope:       %s\n", r.Host, r.CLIVersion, server, credential, scope)
 	fmt.Fprintf(w, "Private key: %s\n", key)
 	if r.LocalKey.Fingerprint != nil {
-		fmt.Fprintf(w, "Fingerprint: %s\n", *r.LocalKey.Fingerprint)
+		fmt.Fprintf(w, "Fingerprint: %s\n", protocol.ShowFingerprint(*r.LocalKey.Fingerprint))
 	}
 	fmt.Fprintf(w, "Public key:  %s\n", match)
 	return nil

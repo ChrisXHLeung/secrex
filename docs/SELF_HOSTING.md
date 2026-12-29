@@ -108,7 +108,7 @@ Tell your recipients to use `--host` too. The command that `secrex send` shows f
 
 Anyone who can reach your server can create secrets on it. There are no user accounts. To keep it private, restrict access with a firewall or VPN.
 
-`secrex token`, `secrex key`, `secrex keygen --publish`, `--to`, `--email`, and `--email-to` are useful only with the closed-source server at `secrex.scaletag.top`. Every other CLI feature works with yours.
+`secrex token`, `secrex key`, `secrex keygen --publish`, `secrex pin`, `--to`, `--email`, and `--email-to` are useful only with the closed-source server at `secrex.scaletag.top`. Every other CLI feature works with yours.
 
 ## Back up
 
@@ -145,9 +145,9 @@ Start it again with the `docker run` command from step 3. Your data stays in the
 - An older CLI cannot open a secret with an attachment from the current CLI. The server answers `426` and keeps the secret unopened.
 - Secrets that were already stored before the update can still be opened.
 
-**Sending to a public key also needs both.** An older server refuses `--to-key` with `400`, and nothing is stored. An older CLI cannot open such a secret: it asks for a password, no password is right, and the secret stays unopened.
+**Sending to a public key needs a current CLI.** The server accepts only the current format of a secret for public keys. If an earlier CLI sends with `--to-key` or `--to-code`, it gets `400`, and nothing is stored. For example, after an update of the server, a backup job with an earlier CLI fails until the install command has run on that computer. Secrets that an earlier CLI sent before the update stay stored until they expire and open only with an earlier CLI. An earlier CLI cannot open secrets in the current format.
 
-**`secrex receive --wait` and `--to-code` need both as well.** With an older server, both commands say that this server does not support waiting for a secret with a code, and nothing is created. All other commands work as before. An older CLI works with the current server as before.
+**`secrex receive --wait` and `--to-code` need both as well.** With an older server, both commands say that this server does not support waiting for a secret with a code, and nothing is created. All other commands work as before. With the current server, an earlier CLI can still create a code. `secrex send --to-code` of the current version does not accept it, because the fingerprint is missing.
 
 ## Other settings
 
@@ -183,7 +183,7 @@ With `TRUST_PROXY_HOPS=1`, the server takes the client address from the header `
 | `413` when sending attachments | Raise the request size limit in your reverse proxy to 10 MB, and update the server and the CLI. |
 | `400` when sending attachments | The server is an older version. [Update](#update) it. |
 | `this CLI requires TLS 1.3 with X25519MLKEM768` | The reverse proxy does not support both. See [Add HTTPS](#4-add-https). |
-| `400` when sending with `--to-key` | The server is an older version. [Update](#update) it. |
+| `400` when sending with `--to-key` or `--to-code` | The CLI is an earlier version and uses the old format. Run the install command again on that computer. |
 | `this server does not support waiting for a secret with a code` | The server is an older version. [Update](#update) it. |
 | `429` with `--wait` or `--to-code` although few people use the server | All clients share the limits. Set `TRUST_PROXY_HOPS`; see [Client addresses](#client-addresses). |
 | `410` or `The attachment is no longer available.` | The file is missing from `attachments`, for example after restoring only the database. The sender must send the secret again. |

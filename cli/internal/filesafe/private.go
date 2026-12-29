@@ -144,3 +144,23 @@ func RemovePrivateFile(dir, name string) (bool, error) {
 	}
 	return true, nil
 }
+
+// ListPrivateDir returns the names of everything in dir, or nothing if it does not exist. A symlink is rejected.
+func ListPrivateDir(dir string) ([]string, error) {
+	err := checkPrivateDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	return names, nil
+}

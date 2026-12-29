@@ -108,7 +108,7 @@ secrex revoke --host secrex.example.com --revoke-file revoke.txt
 
 自己部署的服务器没有用户账户，能访问你服务器的人都可以在上面创建内容。如果只想自己人用，请用防火墙或 VPN 限制访问。
 
-`secrex token`、`secrex key`、`secrex keygen --publish`、`--to`、`--email` 和 `--email-to` 只对 `secrex.scaletag.top` 的闭源 Server 有用，CLI 的其余功能都可以配合你的服务器使用。
+`secrex token`、`secrex key`、`secrex keygen --publish`、`secrex pin`、`--to`、`--email` 和 `--email-to` 只对 `secrex.scaletag.top` 的闭源 Server 有用，CLI 的其余功能都可以配合你的服务器使用。
 
 ## 备份
 
@@ -145,9 +145,9 @@ docker rm -f secrex
 - 旧版 CLI 打不开新版 CLI 发的带附件的密信。服务器会返回 `426`，密信仍是未打开的状态。
 - 更新之前已经存在服务器上的密信仍然可以打开。
 
-**用公钥发送也需要两者都是新版。** 旧服务器会用 `400` 拒绝 `--to-key`，不会保存任何内容。旧版 CLI 打不开这种密信：它会询问密码，但输入什么都不对，密信仍是未打开的状态。
+**用公钥发送需要新版 CLI。** 服务器只接受现在的公钥密信格式。旧版 CLI 用 `--to-key` 或 `--to-code` 发送时会得到 `400`，不会保存任何内容。例如，服务器更新之后，装着旧版 CLI 的备份任务会失败，直到在那台电脑上重新运行安装命令。旧版 CLI 在更新之前发出的密信会保留到过期，只能用旧版 CLI 打开。旧版 CLI 也打不开新格式的密信。
 
-**`secrex receive --wait` 和 `--to-code` 也需要两者都是新版。** 连接旧服务器时，这两条命令都会提示服务器不支持用短码等待密信，不会创建任何内容。其他命令照常可用。旧版 CLI 可以照常使用新服务器。
+**`secrex receive --wait` 和 `--to-code` 也需要两者都是新版。** 连接旧服务器时，这两条命令都会提示服务器不支持用短码等待密信，不会创建任何内容。其他命令照常可用。旧版 CLI 仍能在新服务器上创建短码，但新版的 `secrex send --to-code` 不接受它，因为缺少指纹。
 
 ## 其他设置
 
@@ -183,7 +183,7 @@ docker rm -f secrex
 | 发送附件时出现 `413` | 把反向代理的请求大小上限调到 10 MB，并更新服务器和 CLI。 |
 | 发送附件时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
 | `this CLI requires TLS 1.3 with X25519MLKEM768` | 反向代理没有同时支持这两项，见[配置 HTTPS](#4-配置-https)。 |
-| 用 `--to-key` 发送时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
+| 用 `--to-key` 或 `--to-code` 发送时出现 `400` | CLI 版本较旧，使用的是旧格式。请在那台电脑上重新运行安装命令。 |
 | `this server does not support waiting for a secret with a code` | 服务器版本较旧，请[更新](#更新)。 |
 | 使用的人不多，`--wait` 或 `--to-code` 却出现 `429` | 全部客户端共用了限制。设置 `TRUST_PROXY_HOPS`，见[客户端地址](#客户端地址)。 |
 | `410` 或 `The attachment is no longer available.` | `attachments` 里缺少对应的文件，例如只恢复了数据库。请发件人重新发送。 |

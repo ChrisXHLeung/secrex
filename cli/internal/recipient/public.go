@@ -1,6 +1,6 @@
 // Package recipient encrypts the master secret of a secret for the post-quantum public keys of its recipients, and
-// decrypts it with one of their private keys, which can also be of the older types. It uses the age file format
-// (age-encryption.org/v1). Its errors never contain any part of a key.
+// decrypts it with one of their private keys. The keys have the text form of the age package, which only creates and
+// checks them. The encryption is HPKE with ML-KEM-768, X25519, and AES-256-GCM. Its errors never contain any part of a key.
 package recipient
 
 import (
@@ -10,8 +10,7 @@ import (
 	"strings"
 
 	"filippo.io/age"
-
-	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
+	"filippo.io/hpke"
 )
 
 // TypePostQuantum is the only type of public keys that a secret can be encrypted for, named after how the keys start.
@@ -22,8 +21,8 @@ var (
 	ErrPrivateKey = errors.New("this is a private key, not a public key")
 	// ErrOldType indicates a public key without protection against quantum computers.
 	ErrOldType = errors.New("only post-quantum public keys (age1pq1...) are accepted; age1... and SSH keys are not")
-	// ErrTooMany indicates that the encrypted master secret would exceed the limit of the servers.
-	ErrTooMany = errors.New("there are too many public keys")
+	// ErrTooMany indicates more than MaxKeys different public keys.
+	ErrTooMany = fmt.Errorf("there are too many public keys; one secret can have at most %d", MaxKeys)
 	// ErrNoKeys indicates that no usable public key was given.
 	ErrNoKeys = errors.New("no public key was found")
 	// ErrNotPostQuantum indicates something else where a post-quantum public key belongs.
@@ -32,12 +31,26 @@ var (
 
 // PublicKeys is a set of post-quantum public keys without duplicates.
 type PublicKeys struct {
-	recipients []age.Recipient
-	seen       map[string]bool
+	keys []publicKey
+	seen map[string]bool
+}
+
+type publicKey struct {
+	key  hpke.PublicKey
+	text string
 }
 
 // Len returns the number of keys.
-func (k *PublicKeys) Len() int { return len(k.recipients) }
+func (k *PublicKeys) Len() int { return len(k.keys) }
+
+// Texts returns the text of each key, in the order in which they were added.
+func (k *PublicKeys) Texts() []string {
+	texts := make([]string, len(k.keys))
+	for i, key := range k.keys {
+		texts[i] = key.text
+	}
+	return texts
+}
 
 // Counts returns the number of keys of each type.
 func (k *PublicKeys) Counts() map[string]int { return map[string]int{TypePostQuantum: k.Len()} }
@@ -77,7 +90,7 @@ func (k *PublicKeys) AddLines(text []byte) (added int, err error) {
 		return 0, ErrPrivateKey
 	}
 	text = bytes.TrimPrefix(text, []byte("\ufeff"))
-	var keys []*age.HybridRecipient
+	var keys []publicKey
 	for i, raw := range strings.Split(string(text), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || line[0] == '#' {
@@ -97,7 +110,7 @@ func (k *PublicKeys) AddLines(text []byte) (added int, err error) {
 
 // AddPostQuantum adds one key.
 func (k *PublicKeys) AddPostQuantum(publicKey string) error {
-	key, err := age.ParseHybridRecipient(publicKey)
+	key, err := newPublicKey(publicKey)
 	if err != nil {
 		return ErrNotPostQuantum
 	}
@@ -118,68 +131,50 @@ func SinglePostQuantum(text []byte) (string, error) {
 	case set.Len() > 1:
 		return "", errors.New("there is more than one public key")
 	}
-	return set.recipients[0].(fmt.Stringer).String(), nil
+	return set.keys[0].text, nil
 }
 
-func (k *PublicKeys) add(key *age.HybridRecipient) {
-	id := key.String()
-	if k.seen[id] {
+func (k *PublicKeys) add(key publicKey) {
+	if k.seen[key.text] {
 		return
 	}
 	if k.seen == nil {
 		k.seen = map[string]bool{}
 	}
-	k.seen[id] = true
-	k.recipients = append(k.recipients, key)
+	k.seen[key.text] = true
+	k.keys = append(k.keys, key)
 }
 
-// parse reads one post-quantum key. The errors of the age package quote the whole line, so they are replaced.
-func parse(line string) (*age.HybridRecipient, error) {
+// newPublicKey reads the text of a post-quantum key. The age package checks it. Its errors quote the whole text, so callers
+// must not repeat them.
+func newPublicKey(text string) (publicKey, error) {
+	parsed, err := age.ParseHybridRecipient(text)
+	if err != nil {
+		return publicKey{}, err
+	}
+	text = parsed.String()
+	payload, err := keyPayload(text, TypePostQuantum, publicKeyBytes)
+	if err != nil {
+		return publicKey{}, err
+	}
+	key, err := kem().NewPublicKey(payload)
+	if err != nil {
+		return publicKey{}, err
+	}
+	return publicKey{key: key, text: text}, nil
+}
+
+// parse reads one post-quantum key.
+func parse(line string) (publicKey, error) {
 	if !strings.HasPrefix(line, TypePostQuantum) {
 		if LooksLikeKey(line) {
-			return nil, ErrOldType
+			return publicKey{}, ErrOldType
 		}
-		return nil, errors.New("this is not a public key")
+		return publicKey{}, errors.New("this is not a public key")
 	}
-	key, err := age.ParseHybridRecipient(line)
+	key, err := newPublicKey(line)
 	if err != nil {
-		return nil, errors.New("this post-quantum public key (age1pq1...) is incomplete or has a typing error")
+		return publicKey{}, errors.New("this post-quantum public key (age1pq1...) is incomplete or has a typing error")
 	}
 	return key, nil
-}
-
-// NewEnvelope creates a random master secret and encrypts it for all keys. The envelope is a binary age file
-// that contains only the 32 bytes of the master secret. The caller must wipe master.
-func (k *PublicKeys) NewEnvelope() (master, envelope []byte, err error) {
-	if k.Len() == 0 {
-		return nil, nil, ErrNoKeys
-	}
-	if master, err = crypto.NewMaster(); err != nil {
-		return nil, nil, err
-	}
-	envelope, err = seal(master, k.recipients)
-	if err == nil && len(envelope) > crypto.MaxRecipientEnvelopeBytes {
-		err = ErrTooMany
-	}
-	if err != nil {
-		crypto.Wipe(master)
-		return nil, nil, err
-	}
-	return master, envelope, nil
-}
-
-func seal(master []byte, recipients []age.Recipient) ([]byte, error) {
-	failed := errors.New("failed to encrypt for the public keys")
-	var out bytes.Buffer
-	w, err := age.Encrypt(&out, recipients...)
-	if err != nil {
-		return nil, failed
-	}
-	if _, err := w.Write(master); err != nil {
-		return nil, failed
-	}
-	if err := w.Close(); err != nil {
-		return nil, failed
-	}
-	return out.Bytes(), nil
 }

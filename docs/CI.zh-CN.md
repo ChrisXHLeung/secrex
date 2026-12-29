@@ -99,7 +99,7 @@ secrex keygen --out ci-identity.txt > ci-public.txt
           secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-如果收件人正在用 [`secrex receive --wait`](CLI_GUIDE.zh-CN.md#用短码发送) 等待，用 `--to-code` 写对方的短码，对方的命令会自动接收密信。在 `secrex.scaletag.top` 上，`--to sam@example.com` 发给[账户的公钥](CLI_GUIDE.zh-CN.md#账户的公钥)，有没有 token 都可以，见[发给账户](#发给账户)。使用 `--to-key` 和 `--to-code` 时，`secrex.json` 里没有 `password`，而是有 `publicKeys`。使用 `--to` 时，这两个都没有，而是有 `inboxAttempted`。
+如果收件人正在用 [`secrex receive --wait`](CLI_GUIDE.zh-CN.md#用短码发送) 等待，用 `--to-code` 写对方的完整短码（里面有公钥的指纹），对方的命令会自动接收密信。在 `secrex.scaletag.top` 上，`--to sam@example.com` 发给[账户的公钥](CLI_GUIDE.zh-CN.md#账户的公钥)，有没有 token 都可以，见[发给账户](#发给账户)。使用 `--to-key` 和 `--to-code` 时，`secrex.json` 里没有 `password`，而是有 `publicKeys`。使用 `--to` 时，这两个都没有，而是有 `inboxAttempted`。
 
 **接收的 job** 用这个 step：
 
@@ -114,7 +114,7 @@ secrex keygen --out ci-identity.txt > ci-public.txt
 - `SECREX_IDENTITY` 的值是私钥本身，不是路径。`--identity <path|->` 优先于它。如果设置了但内容为空，会报错，密信仍是未打开的状态。
 - `SECREX_IDENTITY` 不能和 `SECREX_KEY` 或 `--key-file` 一起用，`--to-key`、`--to-code` 和 `--to` 也不能，否则退出码是 `2`。
 - `secrex receive --wait` 会自己生成密钥。同时设置了 `SECREX_IDENTITY` 或 `SECREX_KEY` 时，退出码是 `2`。
-- 带口令的 SSH 私钥不能在 job 里使用，因为 Secrex 在那里无法询问口令，退出码是 `2`。
+- 私钥必须以 `AGE-SECRET-KEY-PQ-1` 开头。使用 SSH 或其他私钥时，退出码是 `2`。
 - 每封密信都用同一对密钥，只有 `SECREX_ID` 会变。
 
 公钥必须以 `age1pq1` 开头，详见[公钥](CLI_GUIDE.zh-CN.md#公钥)。
@@ -170,6 +170,7 @@ secrex send --attach certificates --email-to sam@example.com --json > "$RUNNER_T
 
 - 空的 `SECREX_TOKEN` 当作没有设置，token 前后的空格和换行会被忽略。格式不对会报错，不会改用已保存的 token，也不会以访客身份发送。
 - `SECREX_TOKEN` 默认属于 `secrex.scaletag.top`。如果你的 token 属于其他服务器，请把 `SECREX_TOKEN_HOST` 设为那台服务器。发送到别的服务器时，不会使用这个 token，Secrex 会显示一句提示，然后使用为目标服务器保存的 token，没有就以访客身份发送。
+- token 的有效期是 30、90、180 或 365 天，在创建时选择。到期后，job 以退出码 `4` 结束，提示 `HTTP 401`，什么都不会发出。例如，每周备份使用 1 月 1 日创建的 90 天 token，从 4 月 1 日起会失败，直到 `SECREX_TOKEN` 换成新的 token。
 
 GitHub Actions OIDC（`--oidc-rule` 和 `SECREX_OIDC_RULE`）已移除。写了这个选项或设置了这个变量时，除 `version` 和帮助以外的所有命令都会在发出网络请求之前以退出码 `2` 结束。请改用 API token。
 
@@ -178,11 +179,13 @@ GitHub Actions OIDC（`--oidc-rule` 和 `SECREX_OIDC_RULE`）已移除。写了�
 `--to` 用这个邮箱对应账户已发布的公钥加密；如果你的账户为这个邮箱[确认过](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)公钥，就只用那一个。没有密码。按上面的方法设置 `SECREX_TOKEN` 后：
 
 ```sh
-secrex send --attach certificates --to sam@example.com --email --json > "$RUNNER_TEMP/secrex.json"
+secrex send --attach certificates --to sam@example.com --expect-fingerprint "$RECIPIENT_FINGERPRINT" --email --json > "$RUNNER_TEMP/secrex.json"
 ```
 
+- `RECIPIENT_FINGERPRINT` 是收件人公钥的指纹，可以来自仓库的变量。收件人用 `secrex status` 或 `secrex key list` 能看到它，中间有没有空格都可以。job 没有终端，Secrex 无法[询问指纹](CLI_GUIDE.zh-CN.md#核对账户的公钥)，所以没有这个选项、也没有保存过记录时，退出码是 `2`。
+- 账户有几个公钥时，每个指纹写一次这个选项。服务器给出的公钥有别的指纹时，退出码是 `5`。两种情况都不会发送。
 - `--email` 会把 ID 发到这个邮箱，文件里的 `email` 是发送结果。每个账户 24 小时内最多发 10 封邮件。不加 `--email` 仅投站内收件箱、不发邮件，也不计入这个配额。
-- 服务器可以把密信列入收件人的[收件箱](CLI_GUIDE.zh-CN.md#收件箱)，那里会显示发送它的账户。文件里的 `inboxAttempted` 是 `true`。不管这个邮箱有没有账户，输出都一样。
+- 服务器可以把密信列入收件人的[收件箱](CLI_GUIDE.zh-CN.md#收件箱)，那里会显示发送它的账户。文件里的 `inboxAttempted` 是 `true`。
 - 密信最多保留 1 天，默认也是 1 天。
 - 不能同时设置 `SECREX_KEY`，否则退出码是 `2`。
 
@@ -192,7 +195,7 @@ job 可以用 `secrex inbox --json` 和 `SECREX_TOKEN` 里的 API token 列出�
 
 ### 预设 key
 
-把预设 key 放在 `SECREX_KEY` 里时，收件人已经知道它，Secrex 也始终不会显示它。这个 key 必须先加到网站上，否则不会发送。如果设置了 `SECREX_KEY` 但内容为空（例如 CI 里缺少这个 secret），同样会报错。
+把预设 key 放在 `SECREX_KEY` 里时，收件人已经知道它，Secrex 也始终不会显示它。这个 key 必须先加到网站上，否则不会发送。也可以用 `secrex keygen --preset --out key.txt` 在本机生成，再加到网站上。如果设置了 `SECREX_KEY` 但内容为空（例如 CI 里缺少这个 secret），同样会报错。
 
 没有设置 `SECREX_KEY` 时，Secrex 为每封密信随机生成新密码，它只出现在输出文件里。
 
@@ -208,7 +211,8 @@ job 可以用 `secrex inbox --json` 和 `SECREX_TOKEN` 里的 API token 列出�
 
 - **接收时退出码 `4`**：ID 或 key 不对，或者密信已经被打开、撤回或到期。这几种情况，服务器的回答都一样。key 不对不会用掉密信。
   使用 `SECREX_IDENTITY` 或 `--identity` 时，也可能是密信需要的是密码。
-- **用私钥接收时退出码 `5`**：私钥和密信对不上。密信仍是未打开的状态，提示以 `Ciphertext was NOT deleted.` 结尾。
+- **用私钥接收时退出码 `5`**：私钥和密信对不上，或密信由旧版 Secrex 以[旧格式](CLI_GUIDE.zh-CN.md#用私钥打开)发出。密信仍是未打开的状态，提示以 `Ciphertext was NOT deleted.` 结尾。
+- **用 `--to` 或 `--to-code` 发送时退出码 `5`**：服务器给出的公钥和指纹不一致，没有发送。
 - **接收时退出码 `6`**：有一部分内容没能保存。日志里会写明缺了什么，以及在什么时间之前可以重新接收，最多是打开后 5 分钟。见[有内容没能保存时](CLI_GUIDE.zh-CN.md#有内容没能保存时)。
 - **使用 `--email-to` 或 `--email` 发送时退出码 `7`**：密信已经创建，但邮件没有发出或无法确认。文件里的 `id` 就是密信的 ID。如果文件里的 `email` 是 `unconfirmed`，收件人可能收到了邮件，也可能没有收到。
 - **输出文件写不进去**，例如磁盘已满：密信已经创建，但输出里的值会丢失。使用 `--email-to` 或 `--email` 时，报错会说明邮件有没有发出，以及要不要重新发送。

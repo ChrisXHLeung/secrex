@@ -8,7 +8,12 @@ const LIFETIME_MINUTES = new Set([15, 60, 1440, 10080]);
 const WAIT_MINUTES = new Set([15, 60]);
 const MAX_BODY_BYTES = 65536;
 const MAX_ATTACHMENT_BYTES = 5500000;
-const MAX_RECIPIENT_ENVELOPE_BYTES = 32768;
+// A recipient envelope: the magic bytes, the number of entries in one byte, and the entries, all of the same size.
+const ENVELOPE_MAGIC = Buffer.from("SXPQ256\x01", "latin1");
+const ENVELOPE_HEADER_BYTES = ENVELOPE_MAGIC.length + 1;
+const ENVELOPE_ENTRY_BYTES = 1168;
+const MAX_ENVELOPE_ENTRIES = 28;
+const MAX_RECIPIENT_ENVELOPE_BYTES = ENVELOPE_HEADER_BYTES + MAX_ENVELOPE_ENTRIES * ENVELOPE_ENTRY_BYTES;
 const byteLength = value => Buffer.byteLength(value, "base64url");
 
 export function canonical(value, min, max = min) {
@@ -21,6 +26,18 @@ export function canonical(value, min, max = min) {
   }
   const bytes = Buffer.from(value, "base64url");
   return bytes.length >= min && bytes.length <= max && bytes.toString("base64url") === value;
+}
+
+function isRecipientEnvelope(value) {
+  if (!canonical(value, ENVELOPE_HEADER_BYTES + ENVELOPE_ENTRY_BYTES, MAX_RECIPIENT_ENVELOPE_BYTES)) return false;
+  const bytes = Buffer.from(value, "base64url");
+  const entries = bytes[ENVELOPE_MAGIC.length];
+  return (
+    bytes.subarray(0, ENVELOPE_MAGIC.length).equals(ENVELOPE_MAGIC) &&
+    entries >= 1 &&
+    entries <= MAX_ENVELOPE_ENTRIES &&
+    bytes.length === ENVELOPE_HEADER_BYTES + entries * ENVELOPE_ENTRY_BYTES
+  );
 }
 
 function readFields(value, fields) {
@@ -123,6 +140,10 @@ export function createSecrexRouter(
     const { expiresInMinutes, waitCode, ...envelope } = req.body;
     const hasAttachment = Object.hasOwn(envelope, "attachment") || Object.hasOwn(envelope, "attachmentNonce");
     const hasRecipientEnvelope = Object.hasOwn(envelope, "recipientEnvelope");
+    // Only new secrets are checked. The ones that an older version stored can still be opened until they expire.
+    if (hasRecipientEnvelope && !isRecipientEnvelope(envelope.recipientEnvelope)) {
+      throw new AppError(400, "The recipient envelope is invalid or has an old format. Update the Secrex CLI and try again.");
+    }
     const input = readFields(envelope, {
       id: [16],
       claim: [32],

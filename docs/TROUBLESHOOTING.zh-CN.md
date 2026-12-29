@@ -50,7 +50,8 @@
 
 | 看到的提示或现象 | 含义和处理方法 |
 | --- | --- |
-| `invalid code: a code has 12 letters and digits` | 短码不完整或有误，请重新复制。没有发出任何请求。 |
+| `incomplete code: copy the whole code` | 短码在前 12 个字母和数字之后，还有一个点和 64 个字符的指纹。请复制完整。没有发出任何请求。如果收件人只看到 12 个字符，说明对方的 CLI 是旧版。 |
+| `does not belong to this code` | 服务器给出的公钥和短码里的指纹不一致。没有发送，退出码是 `5`。 |
 | `this code was already used or cancelled, or has expired, or it was never valid on this server` | 没有创建密信。收件人重新运行 `secrex receive --wait`，会得到新的短码。如果收件人用了 `--host`，发件人也要用同样的。 |
 | `this server does not support waiting for a secret with a code` | 服务器版本较旧，管理员可以[更新](SELF_HOSTING.zh-CN.md#更新)。没有创建任何内容。 |
 | `it is not known whether the secret was created` | 发送时网络断了。如果收件人的命令显示了密信，就是已经发出；否则用新的短码重新发送。 |
@@ -66,17 +67,17 @@
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
-| `This server may be an older version that does not support --to-key` | 需要服务器的管理员[更新](SELF_HOSTING.zh-CN.md#更新)。使用密码仍然可以发送。 |
+| `The recipient envelope is invalid or has an old format` | 发送用的 CLI 是旧版。重新运行安装命令，再发送一次。没有保存任何内容。 |
 | `no file with this name can be read` | 检查路径，或公钥的开头，公钥必须以 `age1pq1` 开头。 |
 | `this is a private key, not a public key` | 改用公钥。`secrex keygen` 生成的，在以 `# public key:` 开头的那一行。 |
-| `only post-quantum public keys (age1pq1...) are accepted` | 收件人用 `secrex keygen` 生成密钥对。以 `age1` 但不是 `age1pq1` 开头的公钥，以及 SSH 公钥，不能再用来发送；以前发给它们的密信仍能用对应的私钥打开。 |
-| `there are too many public keys` | 分成几封密信，每封用一部分公钥。 |
+| `only post-quantum public keys (age1pq1...) are accepted` | 收件人用 `secrex keygen` 生成密钥对。以 `age1` 但不是 `age1pq1` 开头的公钥，以及 SSH 公钥，不能再用来发送。 |
+| `there are too many public keys` | 一封密信最多用 28 个公钥。分成几封密信，每封用一部分公钥。 |
 | `--to-github was removed` | GitHub 上的公钥是 SSH 公钥。请用 `--to-key`，写以 `age1pq1` 开头的公钥。 |
 | 运行 `secrex keygen` 后出现 `already exists and was not changed` | 这个位置已经有私钥，它的公钥在以 `# public key:` 开头的那一行。要生成另一对密钥，用 `--out`。 |
-| `no private key for this secret was found` | 用 `--identity` 指定存放私钥的文件。这条提示上面几行列出了试过哪些文件。 |
+| `no private key for this secret was found` | 用 `--identity` 指定存放私钥的文件。这条提示上面显示了默认位置，以及那里的私钥为什么没有用上。 |
 | `does not match any public key that this secret was sent to` | 换一个私钥，或问发件人用的是哪个公钥。 |
-| `there is no unread secret for a public key with this ID` | 如果发件人给了你密码，去掉 `--identity`，或取消设置 `SECREX_IDENTITY`。否则检查 ID 和 `--host`。密信也可能已经被打开、撤回或过期。 |
-| `it has a passphrase, which cannot be asked for` | 在终端里运行，或使用没有口令的私钥。 |
+| `only post-quantum private keys (AGE-SECRET-KEY-PQ-1...) are supported` | SSH 私钥和以 `AGE-SECRET-KEY-1` 开头的私钥不再可用。收件人用 `secrex keygen` 生成密钥对，发件人再把内容发给新的公钥。 |
+| `this secret has the old format of public key encryption` | 这封密信由旧版 Secrex 发出。用旧版可以打开，或者由发件人重新发送。密信仍是未读。 |
 | `could not check how to open the secret` | 连不上服务器，或服务器的回答不正常。请重新运行命令。 |
 
 ## 账户的公钥
@@ -86,7 +87,7 @@
 | 看到的提示或现象 | 含义和处理方法 |
 | --- | --- |
 | `no public key is published for` | 服务器为这个邮箱返回的公钥列表是空的。什么都没有发出，退出码是 `4`。`secrex.scaletag.top` 不会这样回答，见下一条。 |
-| `secrex send --to` 发送成功，但没有人能打开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥，也没有用到你的账户为它确认过的公钥。`secrex send` 不会显示这一点。收件人先用 `secrex init`、`secrex keygen --publish` 或 `secrex key publish` 发布公钥，或者[向你的账户投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)并由你确认，然后你重新发送内容。只有用你账户的 token 发送时，才会用到确认过的公钥。 |
+| `secrex send --to` 发送成功，但没有人能打开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥，也没有用到你的账户为它确认过的公钥。这时确认过的指纹不属于收件人。收件人先用 `secrex init` 或在网站上发布公钥，或者[向你的账户投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)并由你确认，然后你重新发送内容。只有用你账户的 token 发送时，才会用到确认过的公钥。 |
 | `secrex send --to` 发送成功，但收件人的私钥不匹配 | 一种可能的原因：你的账户为这个邮箱确认过公钥，而收件人用的是另一个私钥。`secrex send` 不会显示这一点。密信过期之前，与确认过的公钥对应的私钥仍然能打开它：`secrex receive <ID> --identity <path>`。如果收件人已经没有这个私钥，就用同一个邮箱重新[投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)，由你确认，然后你重新发送内容。收件人只把公钥发布到自己的账户没有用，因为你的账户只会取得确认过的那一个。 |
 | `--expires can be at most 1d with --to` | 改用 `15m`、`1h` 或 `1d`，或不写 `--expires`。 |
 | `Choose one recipient mode` | 密信没有发出。`--to`、`--to-key` 和 `--to-code` 只能选一种。 |
@@ -95,15 +96,17 @@
 | `HTTP 401` 之后有 `so no secret was created` | 服务器不接受 token，`secrex send --to` 在查询公钥时就会这样。提示里写了怎样更换 token。 |
 | `this server does not accept this token for getting public keys` | 什么都没有发出。服务器版本较旧。 |
 | `this server does not support public keys of accounts` | 你连接的是开源 Server，或版本较旧。可以用 `--to-key` 或 `--to-code`。 |
-| `The key pair was created, and the private key is saved in` | 公钥没有发布。运行 `secrex key publish` 可以发布。 |
 | `This command submits the public key without creating a new pair` | 密钥对已经保存。提示里的命令会提交它的公钥。 |
 | `it is not known whether the public key was submitted` | 没有收到服务器的回答，回答无效，或服务器出错。提示里的命令会再次提交同一个公钥。 |
 | `this server does not support delivering public keys with --to and --from` | 你连接的是开源 Server，或版本较旧。公钥没有提交。 |
 | `--message does not accept a value` 或 `the only argument can be a public key` | 什么都没有生成或提交。只写 `--message`，Secrex 会询问留言，或从 stdin 读取。 |
-| `may have been published` 或 `may have been deleted` | 没有收到服务器的回答。`secrex key list` 会显示已发布的公钥。 |
-| `this public key is already published for your account` | `secrex key list` 里可以看到它。 |
-| `your account already has 5 public keys` | 用 `secrex key delete` 和 `secrex key list` 里的 ID 可以删除一个。 |
-| `your account has no public key with this ID` | 从 `secrex key list` 里复制 ID。 |
+| `does not change the public keys of your own account` | 账户的公钥在 <https://secrex.scaletag.top/public-keys> 添加和删除，`secrex init` 也会添加一个。 |
+| `no fingerprint is saved for sam@example.com on this computer, and there is no terminal to confirm one` | 加上 `--expect-fingerprint` 和收件人给的指纹，每个公钥写一次。没有发送。 |
+| `the fingerprints were not confirmed` | 回答不是 `y`。没有发送，也没有保存。 |
+| `does not match the saved fingerprints` | 收件人换了公钥，或者服务器给出的公钥不是收件人的。收件人电脑上 `secrex status` 显示的指纹可以说明是哪一种。`secrex pin delete sam@example.com` 删除已保存的指纹，下一次 `secrex send --to` 会重新询问。没有发送。 |
+| `does not match --expect-fingerprint` | 服务器给出的公钥和指定的指纹不同。账户有几个公钥时，每个都要写一次这个选项。没有发送。 |
+| `failed to read the fingerprints for sam@example.com` | 保存的记录损坏或无法读取。记录损坏时，提示里有删除它的命令。没有发送。 |
+| `HTTP 401`，并提示 `is invalid, has expired, or has been revoked` | API token 不能再用。网站的 **API token** 页面会显示每个 token 的到期时间。在那里创建一个新的，用 `secrex token set` 保存。 |
 
 ## 设置电脑和收件箱
 
@@ -117,7 +120,7 @@
 | `this server does not support 'secrex init'` 或 `this server does not support 'secrex inbox'` | 你连接的是开源 Server，或版本较旧。 |
 | `It is not known whether the server accepted the setup code` | 没有收到服务器的回答，或服务器出错。token 没有保存。如果接入码不能再用，请在网站上生成新的。 |
 | `the API token could not be saved` | 接入码已经用掉。提示里写了文件为什么写不进去。请在网站上生成新的接入码，再运行 `secrex init`。 |
-| `NOT published: account limit 5/5` | token 和私钥已经保存。在网站的公钥页面删除一个公钥，再运行 `secrex key publish`。 |
+| `NOT published: account limit 5/5` | token 和私钥已经保存。在网站的公钥页面删除一个公钥，再添加输出里显示的那一个。 |
 | `identity.txt cannot be used and was not changed` | 没有发出请求。这个文件里的后量子私钥（以 `AGE-SECRET-KEY-PQ-1` 开头）不是正好一个。把文件移到别处，就会生成新的私钥；也可以用 `--send-only`。 |
 | `your account already has as many active API tokens as it can have` | 没有保存任何内容。在网站的 **API token** 页面吊销一个。 |
 | `No waiting items from authenticated senders` | 目前没有未读密信是由有账户的发件人用 `--to` 发给你的。如果你有 ID，可以用 `secrex receive` 打开密信。 |

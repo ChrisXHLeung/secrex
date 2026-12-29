@@ -28,13 +28,14 @@ func defaultIdentityPath() (string, error) {
 	return filepath.Join(dir, identityFileName), nil
 }
 
-func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error {
+func (a *App) runKeygen(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	out := fs.String("out", "", "")
 	useStdout := fs.Bool("stdout", false, "")
 	publish := fs.Bool("publish", false, "")
-	nameFlag := fs.String("name", "", "")
+	_ = fs.String("name", "", "") // refused below
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
+	preset := fs.Bool("preset", false, "")
 	toOther := addDeliveryFlags(fs)
 	const noKey = "; no key was created"
 	if err := refuseMessageValue(fs, args, noKey); err != nil {
@@ -48,10 +49,12 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 		return err
 	}
 	switch {
+	case *preset && (*publish || toOther.given() || flagGiven(fs, "name") || flagGiven(fs, "host")):
+		return &Error{Code: ExitUsage, Message: "--preset can be used only with --out or --stdout" + noKey}
 	case *publish && *useStdout:
 		return &Error{Code: ExitUsage, Message: "--publish and --stdout cannot be used together" + noKey}
 	case !*publish && flagGiven(fs, "name"):
-		return &Error{Code: ExitUsage, Message: "keygen accepts --name only together with --publish" + noKey}
+		return &Error{Code: ExitUsage, Message: "keygen does not accept --name; the website names the public keys of your own account" + noKey}
 	case !*publish && flagGiven(fs, "host"):
 		return &Error{Code: ExitUsage, Message: "keygen accepts --host only together with --publish" + noKey}
 	case !*publish && toOther.given():
@@ -65,39 +68,35 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 		case path == "" || path == "-":
 			return &Error{Code: ExitUsage, Message: "--out requires the path of a new file; use --stdout for standard output" + noKey}
 		}
-	} else if !*useStdout {
+	} else if !*useStdout && !*preset {
 		var err error
 		if path, err = defaultIdentityPath(); err != nil {
 			return &Error{Code: ExitFile, Message: err.Error() + "; use --out <file>" + noKey, Err: err}
 		}
 	}
 
-	var origin, name string
-	var token sendToken
+	if *preset {
+		return a.generatePresetKey(path, noKey)
+	}
+
 	var d *delivery
 	if *publish {
-		var err error
-		if name, err = parseKeyName(fs, *nameFlag, noKey); err != nil {
-			return err
-		}
-		if origin, err = protocol.ValidateHost(*hostFlag); err != nil {
+		origin, err := protocol.ValidateHost(*hostFlag)
+		if err != nil {
 			return &Error{Code: ExitUsage, Message: err.Error() + noKey, Err: err}
 		}
 		if d, err = toOther.parse(fs, origin, noKey); err != nil {
 			return err
 		}
 		if d == nil {
-			if token, err = a.accountToken(origin, env, "keygen --publish", noKey); err != nil {
-				return err
-			}
-		} else {
-			// Nobody should type a message for nothing. Creating the file checks this again.
-			if _, err := os.Lstat(path); err == nil {
-				return existingKeyFileError(path, noKey, filesafe.ErrFileExists)
-			}
-			if err := d.readMessage(a, noKey); err != nil {
-				return err
-			}
+			return onlyOnWebsite("keygen --publish without "+toFlag+" and "+fromFlag, origin, noKey)
+		}
+		// Nobody should type a message for nothing. Creating the file checks this again.
+		if _, err := os.Lstat(path); err == nil {
+			return existingKeyFileError(path, noKey, filesafe.ErrFileExists)
+		}
+		if err := d.readMessage(a, noKey); err != nil {
+			return err
 		}
 	}
 
@@ -141,35 +140,41 @@ func (a *App) runKeygen(ctx context.Context, args []string, env secretEnv) error
 		if d != nil {
 			return afterwards(&Error{Code: ExitFile, Message: message + notSubmitted, Err: err})
 		}
-		if *publish {
-			message += notPublished
-		}
 		return &Error{Code: ExitFile, Message: message, Err: err}
 	}
-	if !*publish {
+	if d == nil {
 		return nil
 	}
-	if d != nil {
-		if err := d.submit(ctx, a, publicKey, a.stderr()); err != nil {
-			return afterwards(err)
-		}
-		return nil
+	if err := d.submit(ctx, a, publicKey, a.stderr()); err != nil {
+		return afterwards(err)
 	}
-	key, err := a.publishKey(ctx, origin, token, publicKey, name)
+	return nil
+}
+
+// generatePresetKey writes a new preset key to a new file, or to stdout if path is empty.
+func (a *App) generatePresetKey(path, noKey string) error {
+	key, err := crypto.GeneratePresetKey()
 	if err != nil {
-		argument := ""
-		if flagGiven(fs, "out") {
-			argument = " <public key>"
-		}
-		return &Error{
-			Code: ClassifyError(err),
-			Message: fmt.Sprintf("%v. The key pair was created, and the private key is saved in %s. 'secrex key publish%s%s' publishes the public key without creating a new pair",
-				err, saved, argument, hostArg(origin)),
-			Err: err,
-		}
+		return &Error{Code: ExitCrypto, Message: "failed to generate a preset key" + noKey, Err: err}
 	}
-	fmt.Fprintf(a.stderr(), "Published for your account on %s:\n", hostOf(origin))
-	a.printAccountKey(a.stderr(), key)
+	line := append(make([]byte, 0, len(key)+1), key...)
+	line = append(line, '\n')
+	defer crypto.Wipe(line)
+	crypto.Wipe(key)
+	if path == "" {
+		if _, err := a.stdout().Write(line); err != nil {
+			return &Error{Code: ExitFile, Message: "failed to write the preset key to stdout", Err: err}
+		}
+		return nil
+	}
+	saved, err := filesafe.CreatePrivateFile(path, line)
+	if errors.Is(err, filesafe.ErrFileExists) {
+		return existingKeyFileError(path, noKey, err)
+	}
+	if err != nil {
+		return &Error{Code: ExitFile, Message: fmt.Sprintf("cannot save the preset key in %s: %v%s", path, err, noKey), Err: err}
+	}
+	fmt.Fprintf(a.stderr(), "Preset key: saved to %s (0600)\n", saved)
 	return nil
 }
 
@@ -184,16 +189,19 @@ func existingKeyFileError(path, consequence string, err error) error {
 func (a *App) printKeygenHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   secrex keygen [--out <file> | --stdout]
-  secrex keygen --publish [--name <name>] [--host <host>] [--out <file>]
+  secrex keygen --preset [--out <file> | --stdout]
   secrex keygen --publish --to <email> --from <your email> [--message]
                 [--host <host>] [--out <file>]
 
 Creates a post-quantum key pair. Senders use the public key with
 'secrex send --to-key'; 'secrex receive' finds the private key by itself.
+With --preset, creates a preset key instead. Without --publish, uses no
+network.
 
-Examples:
+Examples (replace EMAIL and YOUR_EMAIL):
   secrex keygen
-  secrex keygen --publish --name laptop
+  secrex keygen --preset --out preset.txt
+  secrex keygen --publish --to EMAIL --from YOUR_EMAIL
 
 Output:
   The private key is saved in secrex/identity.txt in your configuration
@@ -202,22 +210,27 @@ Output:
   overwritten. stdout has only the public key, which starts with age1pq1.
   With --stdout, stdout has the content of a private key file instead.
 
-Publish for your account (secrex.scaletag.top only):
-  With --publish, 'secrex send --to' finds the public key. This needs an
-  API token (see 'secrex key --help'). If the key cannot be published, the
-  key pair stays saved, and 'secrex key publish' publishes it later.
+For your own account (secrex.scaletag.top only):
+  Add the public key at https://secrex.scaletag.top/public-keys. 'secrex init'
+  creates a key pair and adds its public key in one step.
+
+Preset key:
+  --preset makes 256 random bits, written as 64 characters: 13 groups of 4
+  with hyphens. The key goes to stdout, or with --out to a new 0600 file. To
+  send with it (secrex send --key-file), first save it at
+  https://secrex.scaletag.top/preset-keys. The recipient opens the secret with
+  the same key: secrex receive SECREX_ID --key-file preset.txt
 
 Publish for someone else (secrex.scaletag.top only):
 `+deliveryHelp+`  - If the public key cannot be submitted, the key pair stays saved, and the
     error shows the command that submits it later.
 
 Flags:
-  --out <file>    Save the private key in this new 0600 file. A missing
-                  folder is created
+  --out <file>    Save the key in this new 0600 file. A missing folder is
+                  created
   --stdout        Write the private key to stdout and save nothing
-  --publish       Also publish the public key
-  --name <name>   Name of the published key, 1 to 64 characters (only with
-                  --publish, not with --to)
+  --preset        Create a preset key and no key pair
+  --publish       Deliver the public key (needs --to and --from)
   --to <email>    Deliver the public key to this account (only with
                   --publish, needs --from)
   --from <email>  Your own email address (only with --to)
@@ -227,8 +240,8 @@ Flags:
   -h, --help      Show this help
 
 Exit codes:
-  0  Created (and published, if asked)
-  2  Wrong flags or input
+  0  Created (and delivered, if asked)
+  2  Wrong flags or input; nothing was created
   3  Network error
   4  The server refused the public key; the key pair stays saved
   5  Key error

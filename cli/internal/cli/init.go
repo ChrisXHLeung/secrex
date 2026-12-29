@@ -194,7 +194,7 @@ func (a *App) prepareLocalKey() (localKey, error) {
 	}
 	defer crypto.Wipe(data)
 	publicKey := ""
-	keys, err := recipient.ParsePrivateKeys(data, func() []byte { return nil }, a.passphraseFor(path))
+	keys, err := recipient.ParsePrivateKeys(data)
 	if err == nil {
 		defer keys.Wipe()
 		publicKey, err = keys.PostQuantumPublicKey()
@@ -308,21 +308,22 @@ func (a *App) reportInit(origin, oldToken string, answer protocol.InitResponse, 
 	case status == protocol.PubkeyLimitReached:
 		fmt.Fprintf(w, "Pubkey:   NOT published: account limit %d/%d\nSetup code is consumed. Do not re-run 'secrex init'.\n",
 			protocol.MaxAccountKeys, protocol.MaxAccountKeys)
+		fmt.Fprintf(w, "Public key:\n%s\n", key.publicKey)
 		return &Error{
 			Code: ExitServer,
-			Message: fmt.Sprintf("the API token and the private key are saved, but the public key was not published. Delete a public key at %s/public-keys, then run 'secrex key publish%s'",
-				origin, host),
+			Message: fmt.Sprintf("the API token and the private key are saved, but the public key was not published. Delete a public key at %s/public-keys, then add this one there",
+				origin),
 		}
 	case status != protocol.PubkeyPublished && status != protocol.PubkeyExisting,
 		!protocol.IsValidAccountKeyID(answer.KeyID), answer.Fingerprint != fingerprint:
-		fmt.Fprintf(w, "Pubkey:   unknown\nSetup code is consumed. Do not re-run 'secrex init'.\n")
+		fmt.Fprintf(w, "Pubkey:   unknown\nSetup code is consumed. Do not re-run 'secrex init'.\nPublic key:\n%s\n", key.publicKey)
 		return &Error{
 			Code: ExitNetwork,
-			Message: fmt.Sprintf("the API token and the private key are saved, but the answer of the server about the public key is not valid. 'secrex key list%s' shows the published keys, and 'secrex key publish%s' publishes this one",
-				host, host),
+			Message: fmt.Sprintf("the API token and the private key are saved, but the answer of the server about the public key is not valid. 'secrex key list%s' shows the published keys, and %s/public-keys adds this one",
+				host, origin),
 		}
 	}
-	fmt.Fprintf(w, "Pubkey:   %s\n  ID:          %s\n  Fingerprint: %s\n", status, answer.KeyID, fingerprint)
+	fmt.Fprintf(w, "Pubkey:   %s\n  ID:          %s\n  Fingerprint: %s\n", status, answer.KeyID, protocol.ShowFingerprint(fingerprint))
 	fmt.Fprintf(w, "\nNext:\n  secrex send --to <email> --email%s\n  secrex inbox%s\n  secrex receive <ID>%s\n", host, host, host)
 	return nil
 }
@@ -361,7 +362,7 @@ Exit codes:
   3  Network error; the code may be used. The request is not repeated
   4  The server refused the code, or 5 public keys are already published:
      the token and private key are saved; delete a key on the website,
-     then run 'secrex key publish'
+     then add the public key that was shown there
   5  Key error
   6  Local file error
 `)

@@ -30,13 +30,11 @@ var (
 	ErrResponseTooLarge = errors.New("HTTP response exceeded size limit")
 )
 
-// Request represents a request to a Secrex API endpoint: a JSON POST request, GET without a Body, or DELETE.
+// Request represents a request to a Secrex API endpoint: a JSON POST request, or GET without a Body.
 type Request struct {
-	Origin string
-	Path   string
-	Body   []byte
-	// Delete makes this a DELETE request. Body must be nil then.
-	Delete         bool
+	Origin         string
+	Path           string
+	Body           []byte
 	RevokeVerifier string
 	// APIToken is an API token. protocol.CheckEndpoint says where it is permitted.
 	APIToken string
@@ -53,10 +51,7 @@ type Request struct {
 }
 
 func (r Request) method() string {
-	switch {
-	case r.Delete:
-		return "DELETE"
-	case r.Body != nil:
+	if r.Body != nil {
 		return "POST"
 	}
 	return "GET"
@@ -101,9 +96,6 @@ func (e *Error) Unwrap() error {
 }
 
 func checkCredentials(req Request) error {
-	if req.Delete && req.Body != nil {
-		return errors.New("a DELETE request cannot have a body")
-	}
 	tokenUse, ok := protocol.CheckEndpoint(req.method(), req.Path)
 	if !ok {
 		return errors.New("this method is not permitted for this API path")

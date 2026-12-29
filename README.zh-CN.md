@@ -32,10 +32,10 @@ secrex receive --wait --host secrex.example.com
 屏幕上会显示一个短码（`Code`）：
 
 ```text
-Code: ABCD-EFGH-2345
+Code: ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 It works for one secret, until 2030-01-01T09:15:00Z. The sender runs:
 
-  secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
+  secrex send --to-code ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --host secrex.example.com
 
 Waiting for the secret. Press Ctrl+C to stop.
 ```
@@ -43,7 +43,7 @@ Waiting for the secret. Press Ctrl+C to stop.
 收件人把短码告诉发件人，发件人运行上面显示的命令：
 
 ```sh
-secrex send --to-code ABCD-EFGH-2345 --host secrex.example.com
+secrex send --to-code ABCD-EFGH-2345.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --host secrex.example.com
 ```
 
 发件人输入文字，几秒后文字就会出现在收件人的终端里。不需要转告密码，也不需要转告 ID。短码的有效期是 15 分钟，加上 `--expires 1h` 则是 1 小时。要发送文件或文件夹，加上 `--attach certificates`。详细说明见[用短码发送](docs/CLI_GUIDE.zh-CN.md#用短码发送)。
@@ -60,7 +60,7 @@ secrex -it --host secrex.example.com
 Secrex 1.2.3 - secrex.example.com
 Mode: basic - accounts exist only on secrex.scaletag.top
 
-  1) Send      With a password, a short code, or a public key
+  1) Send      With a password, a code, or a public key
   2) Receive   Open a secret, or wait for one
   3) Account   Status, API token, and keys
   4) More      Cancel a secret, or close a reading session
@@ -171,7 +171,7 @@ secrex send --to-key partner.pub --attach certificates --host secrex.example.com
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-`secrex keygen` 生成的是后量子混合密钥（ML-KEM-768 加 X25519）。Secrex 只用这种公钥加密。它在哪里找私钥，见[公钥](docs/CLI_GUIDE.zh-CN.md#公钥)。
+`secrex keygen` 生成的是后量子混合密钥（ML-KEM-768 加 X25519）。Secrex 只用这种公钥加密。详细说明见[公钥](docs/CLI_GUIDE.zh-CN.md#公钥)。
 
 ## 撤回密信
 
@@ -230,7 +230,7 @@ CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后
 
 使用 `--to-key` 时，用一个随机密钥代替密码。CLI 用收件人的公钥加密这个密钥，Server 转交的是加密后的密钥，只有对应的私钥能解开。
 
-使用 `--to-code` 时，公钥由收件人的 `secrex receive --wait` 交给 Server，再由 Server 提供给发件人。CLI 无法核实这个公钥是谁的。见[安全与隐私](docs/SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
+使用 `--to-code` 时，公钥由收件人的 `secrex receive --wait` 交给 Server，再由 Server 提供给发件人。短码里有这个公钥的指纹。发件人的 CLI 会用它核对服务器给出的公钥，不一致时不发送。见[安全与隐私](docs/SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
 
 CLI 只用 TLS 1.3 和后量子混合密钥交换 X25519MLKEM768 建立连接。它保护哪些部分、不保护哪些部分，见[后量子密码学](docs/SECURITY_MODEL.zh-CN.md#后量子密码学)。
 
@@ -240,12 +240,12 @@ CLI 只用 TLS 1.3 和后量子混合密钥交换 X25519MLKEM768 建立连接。
 
 - **账户和 API token**，用 [`secrex init`](docs/CLI_GUIDE.zh-CN.md#设置一台电脑) 或 `secrex token set` 保存在电脑上。网站会列出发送过的密信，以及每封有没有被读过。
 - **[`secrex status`](docs/CLI_GUIDE.zh-CN.md#检查这台电脑)**，检查电脑上的 token 和公钥。
-- **[账户的公钥](docs/CLI_GUIDE.zh-CN.md#账户的公钥)**，只要知道账户的邮箱就能发送。
+- **[账户的公钥](docs/CLI_GUIDE.zh-CN.md#账户的公钥)**，只要知道账户的邮箱就能发送。第一次发送时，CLI 显示公钥的指纹，并保存你确认过的指纹。
 - **[没有账户的人投递的公钥](docs/CLI_GUIDE.zh-CN.md#没有账户时投递公钥)**，由账户主人在网站上确认。
 - **[收件箱](docs/CLI_GUIDE.zh-CN.md#收件箱)**，列出发给账户的未读密信。
 - **[邮件](docs/CLI_GUIDE.zh-CN.md#发邮件给收件人)**，把 ID 发到收件人的邮箱，邮件里没有密码。
 - **[预设 key](docs/CLI_GUIDE.zh-CN.md#使用预设-key)**，约定一个 key，用于多封密信。
-- **网站有 9 种语言**，登录时可以选用两步验证。
+- **网站有 9 种语言**，登录和修改账户公钥时可以选用两步验证。
 
 注册和使用方法见 <https://secrex.scaletag.top/help>。
 

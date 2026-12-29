@@ -99,7 +99,7 @@ secrex keygen --out ci-identity.txt > ci-public.txt
           secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-To send to a person who waits with [`secrex receive --wait`](CLI_GUIDE.md#send-with-a-code), use `--to-code` with their code; the recipient's command then receives the secret by itself. On `secrex.scaletag.top`, `--to sam@example.com` sends to the [public keys of an account](CLI_GUIDE.md#public-keys-of-an-account), with or without a token; see [Send to an account](#send-to-an-account). With `--to-key` and `--to-code`, `secrex.json` has `publicKeys` instead of `password`. With `--to`, it has neither, but `inboxAttempted`.
+To send to a person who waits with [`secrex receive --wait`](CLI_GUIDE.md#send-with-a-code), use `--to-code` with their whole code, which includes the fingerprint of their public key; the recipient's command then receives the secret by itself. On `secrex.scaletag.top`, `--to sam@example.com` sends to the [public keys of an account](CLI_GUIDE.md#public-keys-of-an-account), with or without a token; see [Send to an account](#send-to-an-account). With `--to-key` and `--to-code`, `secrex.json` has `publicKeys` instead of `password`. With `--to`, it has neither, but `inboxAttempted`.
 
 **The job that receives** uses this step:
 
@@ -114,7 +114,7 @@ To send to a person who waits with [`secrex receive --wait`](CLI_GUIDE.md#send-w
 - `SECREX_IDENTITY` holds the private key itself, not a path. `--identity <path|->` is used before it. If it is set but empty, that is an error, and the secret stays unopened.
 - `SECREX_IDENTITY` cannot be used together with `SECREX_KEY` or `--key-file`, and `--to-key`, `--to-code`, and `--to` cannot either. The exit code is then `2`.
 - `secrex receive --wait` creates its own key. Together with `SECREX_IDENTITY` or `SECREX_KEY`, the exit code is `2`.
-- An SSH private key with a passphrase cannot be used in a job, because Secrex cannot ask for the passphrase there. The exit code is `2`.
+- The private key must start with `AGE-SECRET-KEY-PQ-1`. For SSH and other private keys, the exit code is `2`.
 - The key pair stays the same for every secret; only `SECREX_ID` changes.
 
 The public key must start with `age1pq1`. More about keys: [Public keys](CLI_GUIDE.md#public-keys).
@@ -170,6 +170,7 @@ The recipient gets an email with the ID and enters the preset key. If the recipi
 
 - An empty `SECREX_TOKEN` counts as not set. Spaces and line breaks around the token are ignored. A token in the wrong format is an error; Secrex then uses neither a saved token nor a guest.
 - `SECREX_TOKEN` belongs to `secrex.scaletag.top`. If yours is for another host, set `SECREX_TOKEN_HOST` to that host. When you send to any other host, the token is not used and Secrex prints a note. It then uses the token saved for that host, or sends as a guest.
+- A token is valid for 30, 90, 180, or 365 days, as chosen when it was created. After that, the job ends with exit code `4` and `HTTP 401`, and nothing is sent. For example, a weekly backup with a 90-day token created on January 1 fails from April 1 on, until `SECREX_TOKEN` has a new token.
 
 GitHub Actions OIDC (`--oidc-rule` and `SECREX_OIDC_RULE`) was removed. Every command except `version` and the help ends with exit code `2` if either is given, before any network request. An API token takes its place.
 
@@ -178,11 +179,13 @@ GitHub Actions OIDC (`--oidc-rule` and `SECREX_OIDC_RULE`) was removed. Every co
 `--to` encrypts for the published public keys of the account with this email address, or only for the one that your account has [confirmed](CLI_GUIDE.md#deliver-a-public-key-without-an-account) for it. There is no password. With `SECREX_TOKEN` set as above:
 
 ```sh
-secrex send --attach certificates --to sam@example.com --email --json > "$RUNNER_TEMP/secrex.json"
+secrex send --attach certificates --to sam@example.com --expect-fingerprint "$RECIPIENT_FINGERPRINT" --email --json > "$RUNNER_TEMP/secrex.json"
 ```
 
+- `RECIPIENT_FINGERPRINT` is the fingerprint of the recipient's public key, for example from a variable of the repository. The recipient sees it with `secrex status` or `secrex key list`; spaces do not matter. A job has no terminal in which Secrex could [ask about the fingerprint](CLI_GUIDE.md#check-the-public-keys-of-an-account), so without this option and without a saved record, the exit code is `2`.
+- For an account with several public keys, the option is given once for each. If the server returns a key with another fingerprint, the exit code is `5`. In both cases, nothing is sent.
 - `--email` emails the ID to this address, and `email` in the file shows the result. An account can send 10 emails in 24 hours. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward this limit.
-- The server can list the secret in the [inbox](CLI_GUIDE.md#inbox) of the recipient, which shows the account that sent it. `inboxAttempted` in the file is `true`. The output is the same whether or not the address has an account.
+- The server can list the secret in the [inbox](CLI_GUIDE.md#inbox) of the recipient, which shows the account that sent it. `inboxAttempted` in the file is `true`.
 - The secret expires after 1 day at most, which is also the default.
 - `SECREX_KEY` cannot be set at the same time. The exit code is then `2`.
 
@@ -192,7 +195,7 @@ To save a token on a runner that keeps its files, a job can also run `secrex ini
 
 ### The preset key
 
-With a preset key in `SECREX_KEY`, the recipient already knows the key, and Secrex never prints it. The key must first be on the website; otherwise nothing is sent. If `SECREX_KEY` is set but empty, for example because the CI secret is missing, that is an error too.
+With a preset key in `SECREX_KEY`, the recipient already knows the key, and Secrex never prints it. The key must first be on the website; otherwise nothing is sent. `secrex keygen --preset --out key.txt` makes one without the website, which is then added there. If `SECREX_KEY` is set but empty, for example because the CI secret is missing, that is an error too.
 
 Without `SECREX_KEY`, Secrex creates a new random password for every secret, which is only in the output file.
 
@@ -208,7 +211,8 @@ To replace a key, delete it on the website, add a new one, and change `SECREX_KE
 
 - **Exit code `4` when receiving**: the ID or key is wrong, or the secret was already opened, was cancelled, or has expired. The server gives the same answer in all of these cases. A wrong key does not use up the secret.
   With `SECREX_IDENTITY` or `--identity`, the secret may also need a password instead.
-- **Exit code `5` when receiving with a private key**: the private key does not match the secret. It stays unopened, and the message ends with `Ciphertext was NOT deleted.`
+- **Exit code `5` when receiving with a private key**: the private key does not match the secret, or an earlier version of Secrex sent it in the [old format](CLI_GUIDE.md#open-with-a-private-key). It stays unopened, and the message ends with `Ciphertext was NOT deleted.`
+- **Exit code `5` when sending with `--to` or `--to-code`**: the public key from the server does not match the fingerprint. Nothing was sent.
 - **Exit code `6` when receiving**: part of the content could not be saved. The log shows what is missing and until when the secret can be received again, at most 5 minutes after opening. See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved).
 - **Exit code `7` when sending with `--email-to` or `--email`**: the secret was created, but the email was not sent or could not be confirmed. The ID is in the file, as `id`. If `email` in the file is `unconfirmed`, the recipient may or may not have received the email.
 - **The output file cannot be written**, for example because the disk is full: the secret exists, but the values in the output are lost. With `--email-to` or `--email`, the error says whether the email was sent and whether to send the secret again.

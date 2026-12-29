@@ -110,9 +110,9 @@ func (m *menu) main() error {
 	for {
 		m.refresh()
 		fmt.Fprintf(m.w, "\nSecrex %s - %s\n%s\n\n", version, hostOf(m.origin), m.mode)
-		send := "With a password, a short code, or a public key"
+		send := "With a password, a code, or a public key"
 		if m.full {
-			send = "To an account, a short code, a password, or a public key"
+			send = "To an account, a code, a password, or a public key"
 		}
 		fmt.Fprint(m.w, "  1) Send      "+send+"\n"+
 			"  2) Receive   Open a secret, or wait for one\n"+
@@ -242,7 +242,7 @@ func (m *menu) pick(title string, items ...menuItem) error {
 }
 
 func (m *menu) receiveMenu() error {
-	items := []menuItem{{"Open by ID or link", "", m.receive}, {"Wait with a short code", "", m.wait}}
+	items := []menuItem{{"Open by ID or link", "", m.receive}, {"Wait with a code", "", m.wait}}
 	if m.full {
 		items = append([]menuItem{{"Browse inbox", m.needsFullToken(), m.inbox}}, items...)
 	}
@@ -264,7 +264,7 @@ func (m *menu) accountMenu() error {
 	}
 	return m.pick("Account",
 		menuItem{"Check status", "", m.status},
-		menuItem{"Manage public keys", "", m.keys},
+		menuItem{"Public keys", "", m.keys},
 		menuItem{"API token", "", func() error {
 			return m.pick("API token",
 				menuItem{"Replace the saved token", "", m.setToken},
@@ -716,119 +716,20 @@ func (m *menu) typedName(prompt string) (string, error) {
 }
 
 func (m *menu) keys() error {
-	limited := m.needsFullToken()
-	return m.pick("Public keys",
-		menuItem{"List published keys", limited, m.listKeys},
-		menuItem{"Publish this computer's public key", limited, m.publishKey},
-		menuItem{"Create a key pair", "", m.keygen},
-		menuItem{"Delete a published key", limited, m.deleteKey})
+	return m.pick("Public keys (the website adds and deletes them: "+m.origin+"/public-keys)",
+		menuItem{"List public keys", m.needsFullToken(), m.listKeys},
+		menuItem{"Create a key pair", "", m.keygen})
 }
 
 func (m *menu) keygen() error {
-	publish := false
-	name := ""
-	return walk(func() (err error) {
-		if !m.full || m.canOnlySend() {
-			return errSkip
-		}
-		publish, err = m.yes("Also publish the public key for your account?")
+	if err := m.confirm("Create a key pair now?"); err != nil {
 		return err
-	}, func() (err error) {
-		if !publish {
-			return errSkip
-		}
-		name, err = m.keyName("Name of the key", name)
-		return err
-	}, func() error {
-		question := "Create a key pair now?"
-		if publish {
-			question = "Create a key pair and publish its public key now?"
-		}
-		if err := m.confirm(question); err != nil {
-			return err
-		}
-		var args []string
-		if publish {
-			args = append(m.hostArgs(), "--publish")
-			if name != "" {
-				args = append(args, "--name="+name)
-			}
-		}
-		return m.run(func() error { return m.a.runKeygen(m.ctx, args, m.env) })
-	})
+	}
+	return m.run(func() error { return m.a.runKeygen(m.ctx, nil) })
 }
 
 func (m *menu) listKeys() error {
 	return m.stay(func() error { return m.a.runKey(m.ctx, append([]string{"list"}, m.hostArgs()...), m.env) })
-}
-
-func (m *menu) publishKey() error {
-	name := ""
-	return walk(func() (err error) {
-		fmt.Fprintf(m.w, "\nPublish the public key of secrex/%s for your account\n", identityFileName)
-		name, err = m.keyName("Name of the key", name)
-		return err
-	}, func() error {
-		if err := m.confirm("Publish it now?"); err != nil {
-			return err
-		}
-		args := append([]string{"publish"}, m.hostArgs()...)
-		if name != "" {
-			args = append(args, "--name="+name)
-		}
-		return m.run(func() error { return m.a.runKey(m.ctx, args, m.env) })
-	})
-}
-
-// deleteKey lists the keys first.
-func (m *menu) deleteKey() error {
-	var keys []protocol.AccountKey
-	var failure error
-	shown := m.stay(func() error {
-		token, err := m.a.accountToken(m.origin, m.env, "key delete", "; nothing was deleted")
-		if err == nil {
-			keys, err = m.a.client().ListAccountKeys(m.ctx, m.origin, token.value)
-			if err != nil {
-				err = accountKeyFailure(err, token, m.origin, "; nothing was deleted", "")
-			}
-		}
-		failure = err
-		return err
-	})
-	if failure != nil {
-		return shown
-	}
-	if len(keys) == 0 {
-		fmt.Fprintf(m.w, "No public key is published for your account on %s.\n", hostOf(m.origin))
-		return errStay
-	}
-	const row = "%3s  %-20s  %-22s  %-16s  %s\n"
-	var chosen protocol.AccountKey
-	err := walk(func() error {
-		fmt.Fprintf(m.w, row, "#", "ID", "NAME", "FINGERPRINT", "CREATED")
-		for i, key := range keys {
-			created, _, _ := strings.Cut(formatExpiryISO(key.CreatedAt), "T")
-			fmt.Fprintf(m.w, row, strconv.Itoa(i+1), key.ID, shorten(cleanText(key.Name), 22), shorten(key.Fingerprint, 16), created)
-		}
-		fmt.Fprintln(m.w, "  b) Finish without deleting")
-		i, err := m.number("Delete which one? Type its number, or b: ", len(keys))
-		if err == nil {
-			chosen = keys[i]
-		}
-		return err
-	}, func() error {
-		return m.confirm("The private key on this computer stays. Delete " + chosen.ID + "?")
-	})
-	if errors.Is(err, errBack) {
-		fmt.Fprintln(m.w, "Nothing was deleted.")
-		return errStay
-	}
-	if err != nil {
-		return err
-	}
-	return m.run(func() error {
-		return m.a.runKey(m.ctx, append(append([]string{"delete"}, m.hostArgs()...), chosen.ID), m.env)
-	})
 }
 
 // number asks for the number of a row and returns its index. b goes back.
@@ -1072,8 +973,8 @@ func (a *App) printInteractiveHelp(w io.Writer) {
   secrex -it [--host <host>]
 
 Opens a menu for people at a terminal:
-  1 Send     To an account, a short code, a password, or a public key
-  2 Receive  Open a secret, browse the inbox, or wait with a short code
+  1 Send     To an account, a code, a password, or a public key
+  2 Receive  Open a secret, browse the inbox, or wait with a code
   3 Account  Status, API token, and keys
   4 More     Cancel an unread secret, or close a saved reading session
   q Quit
@@ -1086,9 +987,9 @@ Examples:
 
 Basic and full mode:
   Basic  Without an API token, or with your own server. Send with a password,
-         a short code, or a public key. Open and wait for secrets
+         a code, or a public key. Open and wait for secrets
   Full   With an API token for secrex.scaletag.top. Also send by email
-         address, browse the inbox, and manage public keys
+         address, browse the inbox, and list public keys
 
   The first screen shows the mode and the reason, without asking the server.
   In basic mode on secrex.scaletag.top, '3 Account' takes an API token or a
@@ -1102,6 +1003,9 @@ Sending in 3 steps:
   The options are email, expiry, an attachment, and files for the cancel code
   and the password. A new password is shown once after sending, or saved to
   the file.
+  The first send to an email address then shows the fingerprints of the public
+  keys from the server. Confirming them saves them on this computer (see
+  'secrex pin --help').
 
 In the menu:
   Number, then Enter   Choose. Enter alone takes the choice in [brackets]
@@ -1121,8 +1025,7 @@ After an action:
   opened, an API token saved or deleted, a setup code, and every action that
   you do not confirm.
   The menu ends with the exit code of the action after: send, open, wait,
-  creating, publishing, or deleting a key, canceling a secret, and closing a
-  session.
+  creating a key pair, canceling a secret, and closing a session.
 
 Flags:
   --host <host>  HTTPS host (default: secrex.scaletag.top)
@@ -1133,7 +1036,7 @@ Exit codes:
   2    Wrong arguments or input, no terminal, or the input ended
   3    Network error
   4    The server refused the request
-  5    Decryption or key error
+  5    Decryption or key error, or an unknown public key from the server
   6    Local file error
   7    Secret created, but its email was not sent or not confirmed
   130  Stopped with Ctrl+C in the menu or while waiting for a secret

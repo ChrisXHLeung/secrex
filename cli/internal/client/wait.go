@@ -67,7 +67,8 @@ func (c *Client) CreateWait(ctx context.Context, origin, publicKey, token string
 	return Wait{Origin: origin, Code: code, Token: token, ExpiresAt: answer.ExpiresAt}, nil
 }
 
-// WaitKey returns the public key of the recipient who waits under code. The caller must check the key.
+// WaitKey returns the public key of the recipient who waits under code, which has the form of protocol.ParseWaitCode. The
+// caller must check the key.
 func (c *Client) WaitKey(ctx context.Context, origin, code string) (string, error) {
 	resp, err := c.transport().Do(ctx, transport.Request{
 		Origin: origin, Path: protocol.WaitPath + "/" + code, MaxResponseBytes: maxWaitResponseBytes,
