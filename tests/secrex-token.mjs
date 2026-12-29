@@ -1,7 +1,7 @@
 // CI checks for the CLI: API token, preset keys, public keys, codes of receive --wait, keys of an account, public keys
 // delivered without an account, init, inbox, GitHub Actions OIDC, --message, --email-to, typed input, receive and attachments, run against a mock server on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomInt, sign as cryptoSign } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
@@ -6207,33 +6207,72 @@ async function updateSelfRefused() {
   ];
 
   try {
-    // D4.1-D4.7
+    const installHint = 'Command that installs the latest version: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash';
+    // D4.1-D4.7 (including B1 two-scenario assertions and D4.3 anti-replay prefix check).
     for (const [name, opts, extraExpected = {}] of [
       ['D4.1: bad ML-DSA-65 signature', { tamperSig: true }],
       ['D4.2: bad archive SHA-256', { tamperArchiveAfterSums: true }],
-      ['D4.3: tag mismatch in SHA256SUMS.txt', { sumsTag: 'secrex-999999999999' }],
+      ['D4.3: tag mismatch in SHA256SUMS.txt', { sumsTag: 'secrex-999999999999', includeInfo: false }, {
+        stderr_includes: `error: verification failed: secrex_secrex-999999999999_${platformArchiveSuffix} does not belong to ${fx.newTag}; nothing was changed`,
+        has_install_hint: true,
+        no_seq_msg: true,
+        no_missing_file_msg: true,
+      }],
       ['D4.4: downgrade (lower sequence)', { tag: 'secrex-050505050505', seq: '5' }, {
         last_error_line: `error: installed version ${fx.oldTag} is newer than the current latest release secrex-050505050505; nothing was changed`,
         no_verify_err: true, no_install_hint: true,
       }],
       ['D4.5: same sequence, different tag', { tag: 'secrex-333333333333', seq: fx.oldSeq }],
-      ['D4.6: missing secrex_<tag>_release.txt', { includeInfo: false }],
+      ['D4.6 (B1-1): signed release without release.txt in SHA256SUMS.txt is treated as older', { includeInfo: false }, {
+        stderr_includes: `error: installed version ${fx.oldTag} is newer than the current latest release ${fx.newTag} (it has no sequence number); nothing was changed`,
+        no_verify_err: true, no_install_hint: true, no_info_or_archive_req: true,
+      }],
+      ['D4.6b (B1-2): release.txt listed in SHA256SUMS.txt but missing (404) fails verification', { dropInfoFile: true }, {
+        stderr_includes: `error: verification failed: the release ${fx.newTag} has no file secrex_${fx.newTag}_release.txt; nothing was changed`,
+        has_install_hint: true,
+      }],
       ['D4.7: release.txt commit prefix mismatches tag', { commit: 'a'.repeat(40) }],
     ]) {
       const rel = fx.makeReleaseFiles(opts);
+      const remoteTag = opts.tag ?? fx.newTag;
+      if (opts.dropInfoFile) rel.files.delete(`secrex_${remoteTag}_release.txt`);
       srv.reset();
-      srv.state.latestTag = opts.tag ?? fx.newTag;
+      srv.state.latestTag = remoteTag;
       srv.state.files = rel.files;
       const res = await run(home, ['--update'], { command: inst.secrexPath, env: proxyEnv });
       const actual = { exit_code: res.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir) };
       const expected = { exit_code: 5, unchanged: true, temp_residue: [] };
       if (extraExpected.last_error_line) {
         expected.last_error_line = extraExpected.last_error_line;
-        expected.no_verify_err = true;
-        expected.no_install_hint = true;
         actual.last_error_line = res.stderr.trimEnd().split('\n').at(-1);
+      }
+      if (extraExpected.stderr_includes) {
+        expected.stderr_includes = true;
+        actual.stderr_includes = res.stderr.includes(extraExpected.stderr_includes);
+      }
+      if (extraExpected.no_verify_err) {
+        expected.no_verify_err = true;
         actual.no_verify_err = !res.stderr.includes('verification failed');
-        actual.no_install_hint = !res.stderr.includes('curl -fsSL');
+      }
+      if (extraExpected.no_install_hint) {
+        expected.no_install_hint = true;
+        actual.no_install_hint = !res.stderr.includes('curl -fsSL') && !res.stderr.includes('Command that installs the latest version:');
+      }
+      if (extraExpected.has_install_hint) {
+        expected.has_install_hint = true;
+        actual.has_install_hint = res.stderr.includes(installHint);
+      }
+      if (extraExpected.no_seq_msg) {
+        expected.no_seq_msg = true;
+        actual.no_seq_msg = !res.stderr.includes('no sequence number');
+      }
+      if (extraExpected.no_missing_file_msg) {
+        expected.no_missing_file_msg = true;
+        actual.no_missing_file_msg = !res.stderr.includes('has no file');
+      }
+      if (extraExpected.no_info_or_archive_req) {
+        expected.no_info_or_archive_req = true;
+        actual.no_info_or_archive_req = !srv.log.some(e => e.url.includes('release.txt') || e.url.includes(rel.archiveName));
       }
       check(name, expected, actual, res);
     }
@@ -6372,22 +6411,136 @@ async function updateSelfFiles() {
       }
     }
 
-    // D6.2: obstacle directory at secrex-verify -> exit 6, secrex still usable; removing obstacle allows --update to succeed.
-    const instObs = fx.installOld('u3-obstacle');
-    rmSync(instObs.verifyPath);
-    mkdirSync(instObs.verifyPath);
-    const obsFail = await run(home, ['--update'], { command: instObs.secrexPath, env: proxyEnv });
-    const stillWorks = await run(home, ['--version'], { command: instObs.secrexPath });
-    rmSync(instObs.verifyPath, { recursive: true });
+    // D6.2: real Replace() second-file failure on secrex[.exe] after secrex-verify[.exe] is upgraded -> exit 6, then retry succeeds.
+    const installHint = 'Command that installs the latest version: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash';
+    const instObs = fx.installOld('u3-replace-fail');
+    srv.reset();
+    let obsFail;
+    let afterFailVerify;
+    let afterFailSecrex;
+    let secrexUnchangedHash;
+    let residueAfterFail;
+    if (windows) {
+      const psScript = [
+        "$f = [IO.File]::Open($env:SECREX_LOCK_PATH, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read);",
+        "[Console]::Out.WriteLine('READY');",
+        "[Console]::Out.Flush();",
+        "$null = [Console]::In.ReadLine();",
+        "$f.Close()",
+      ].join(' ');
+      const locker = spawn('powershell', ['-NoProfile', '-Command', psScript], {
+        cwd: work,
+        env: { ...process.env, SECREX_LOCK_PATH: instObs.secrexPath },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let lockerOut = '';
+      let lockerErr = '';
+      locker.stderr.on('data', d => { lockerErr += d.toString(); });
+      try {
+        await new Promise((resolveReady, rejectReady) => {
+          const onData = d => {
+            lockerOut += d.toString();
+            if (lockerOut.includes('READY')) {
+              cleanup();
+              resolveReady();
+            }
+          };
+          const onClose = code => {
+            cleanup();
+            rejectReady(Error(`D6.2 Windows locker exited early (code=${code}): ${lockerErr.trim()}`));
+          };
+          const onErr = err => {
+            cleanup();
+            rejectReady(err);
+          };
+          const cleanup = () => {
+            locker.stdout.off('data', onData);
+            locker.off('close', onClose);
+            locker.off('error', onErr);
+          };
+          locker.stdout.on('data', onData);
+          locker.once('close', onClose);
+          locker.once('error', onErr);
+        });
+        obsFail = await run(home, ['--update'], { command: instObs.secrexPath, env: proxyEnv });
+        afterFailVerify = await run(home, ['--version'], { command: instObs.verifyPath });
+        afterFailSecrex = await run(home, ['--version'], { command: instObs.secrexPath });
+        secrexUnchangedHash = sha256Hex(read(instObs.secrexPath)) === instObs.oldSecrexHash;
+        residueAfterFail = tempResidue(instObs.dir);
+      } finally {
+        const closed = locker.exitCode !== null || locker.signalCode !== null
+          ? Promise.resolve()
+          : once(locker, 'close');
+        try { locker.stdin.end(); } catch {}
+        const timer = setTimeout(() => { try { locker.kill(); } catch {} }, 5000);
+        await closed;
+        clearTimeout(timer);
+      }
+    } else if (process.platform === 'darwin') {
+      const lock = spawnSync('chflags', ['uchg', instObs.secrexPath], { encoding: 'utf8' });
+      if (lock.status !== 0) {
+        throw Error(`D6.2 chflags uchg failed (status=${lock.status}): ${lock.stdout || ''} ${lock.stderr || ''}`.trim());
+      }
+      try {
+        obsFail = await run(home, ['--update'], { command: instObs.secrexPath, env: proxyEnv });
+        afterFailVerify = await run(home, ['--version'], { command: instObs.verifyPath });
+        afterFailSecrex = await run(home, ['--version'], { command: instObs.secrexPath });
+        secrexUnchangedHash = sha256Hex(read(instObs.secrexPath)) === instObs.oldSecrexHash;
+        residueAfterFail = tempResidue(instObs.dir);
+      } finally {
+        const unlock = spawnSync('chflags', ['nouchg', instObs.secrexPath], { encoding: 'utf8' });
+        if (unlock.status !== 0) {
+          throw Error(`D6.2 chflags nouchg failed (status=${unlock.status}): ${unlock.stdout || ''} ${unlock.stderr || ''}`.trim());
+        }
+      }
+    } else {
+      const lock = spawnSync('sudo', ['-n', 'chattr', '+i', instObs.secrexPath], { encoding: 'utf8' });
+      if (lock.status !== 0) {
+        throw Error(`D6.2 sudo chattr +i failed (status=${lock.status}): ${lock.stdout || ''} ${lock.stderr || ''}`.trim());
+      }
+      try {
+        obsFail = await run(home, ['--update'], { command: instObs.secrexPath, env: proxyEnv });
+        afterFailVerify = await run(home, ['--version'], { command: instObs.verifyPath });
+        afterFailSecrex = await run(home, ['--version'], { command: instObs.secrexPath });
+        secrexUnchangedHash = sha256Hex(read(instObs.secrexPath)) === instObs.oldSecrexHash;
+        residueAfterFail = tempResidue(instObs.dir);
+      } finally {
+        const unlock = spawnSync('sudo', ['-n', 'chattr', '-i', instObs.secrexPath], { encoding: 'utf8' });
+        if (unlock.status !== 0) {
+          throw Error(`D6.2 sudo chattr -i failed (status=${unlock.status}): ${unlock.stdout || ''} ${unlock.stderr || ''}`.trim());
+        }
+      }
+    }
+    srv.reset();
     const obsRetry = await run(home, ['--update'], { command: instObs.secrexPath, env: proxyEnv });
     const obsNewVer = await run(home, ['--version'], { command: instObs.secrexPath });
     const obsNewVerify = await run(home, ['--version'], { command: instObs.verifyPath });
-    check('D6.2: secrex-verify replacement blocked exits 6, then succeeds after clearing obstacle', {
-      blocked_exit: 6, still_works: `secrex ${fx.oldTag}\n`, retry_exit: 0,
-      new_secrex: `secrex ${fx.newTag}\n`, new_verify: `secrex-verify ${fx.newTag}\n`, temp_residue: [],
+    check('D6.2: Replace() secrex failure after secrex-verify upgrade exits 6, then retry succeeds', {
+      blocked_exit: 6,
+      has_cannot_replace: true,
+      has_partial_msg: true,
+      has_install_hint: true,
+      verify_upgraded_on_fail: `secrex-verify ${fx.newTag}\n`,
+      secrex_unchanged_hash: true,
+      secrex_still_old: `secrex ${fx.oldTag}\n`,
+      temp_residue_after_fail: [],
+      retry_exit: 0,
+      new_secrex: `secrex ${fx.newTag}\n`,
+      new_verify: `secrex-verify ${fx.newTag}\n`,
+      temp_residue_after_retry: [],
     }, {
-      blocked_exit: obsFail.exit_code, still_works: stillWorks.stdout, retry_exit: obsRetry.exit_code,
-      new_secrex: obsNewVer.stdout, new_verify: obsNewVerify.stdout, temp_residue: tempResidue(instObs.dir),
+      blocked_exit: obsFail.exit_code,
+      has_cannot_replace: obsFail.stderr.includes('error: cannot replace the programs:'),
+      has_partial_msg: obsFail.stderr.includes(`; secrex-verify is now version ${fx.newTag}, but secrex is still version ${fx.oldTag}`),
+      has_install_hint: obsFail.stderr.includes(installHint),
+      verify_upgraded_on_fail: afterFailVerify.stdout,
+      secrex_unchanged_hash: secrexUnchangedHash,
+      secrex_still_old: afterFailSecrex.stdout,
+      temp_residue_after_fail: residueAfterFail,
+      retry_exit: obsRetry.exit_code,
+      new_secrex: obsNewVer.stdout,
+      new_verify: obsNewVerify.stdout,
+      temp_residue_after_retry: tempResidue(instObs.dir),
     }, obsFail);
 
     // D6.3: non-Windows SIGTERM during archive download -> exit 130, no temp residue, secrex still usable, retry succeeds.
