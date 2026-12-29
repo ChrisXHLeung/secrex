@@ -33,7 +33,7 @@ jobs:
           node-version: '24.24.0'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.5'
           cache: false
       - name: Download and verify the Go modules
         working-directory: cli
@@ -102,7 +102,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.5'
           cache: false
       - name: Download and verify the Go modules
         working-directory: cli
@@ -120,7 +120,7 @@ jobs:
             [[ "$2" == "$3" ]] || { result=FAIL; failed=1; }
             printf '[%s] %s | expected: %s | actual: %s\n' "$result" "$1" "$2" "$3"
           }
-          report 'go version' 'go1.26.12' "$(go env GOVERSION)"
+          report 'go version' 'go1.27.5' "$(go env GOVERSION)"
           report 'module settings' '-mod=readonly sum.golang.org' "$(go env GOFLAGS) $(go env GOSUMDB)"
           report 'no exceptions from the checksum database' '' "$(go env GONOSUMDB)$(go env GOPRIVATE)"
           # go mod verify compares the modules with go.sum, and this compares go.sum with the public database.
@@ -171,7 +171,7 @@ jobs:
           node-version: '24.24.0'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.5'
           cache: false
       - name: Download and verify the Go modules
         working-directory: cli
@@ -220,6 +220,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Record the OpenSSL used by this runner
+        if: runner.os != 'macOS'
+        run: |
+          set -euo pipefail
+          command -v openssl
+          openssl version
       - name: Install and update from the real release
         if: runner.os != 'macOS'
         run: bash tests/cli-install.sh install

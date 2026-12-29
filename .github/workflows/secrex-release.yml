@@ -222,7 +222,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      checksums_b64: ${{ steps.archives.outputs.checksums_b64 }}
     env:
       GOTOOLCHAIN: local
       # Build only the modules listed in go.mod and go.sum, and never change those files.
@@ -238,7 +240,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.5'
           cache: false
 
       - name: Download and verify the Go modules
@@ -250,6 +252,7 @@ jobs:
           go mod verify
 
       - name: Cross-compile CLI release archives and checksums
+        id: archives
         shell: bash
         env:
           TAG: ${{ needs.verify-trusted-main.outputs.release_tag }}
@@ -300,25 +303,167 @@ jobs:
               "secrex_${TAG}_windows_amd64.zip" > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
+          echo "checksums_b64=$(base64 -w0 "${DIST_DIR}/SHA256SUMS.txt")" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release and verify uploaded asset digests
+      - name: Upload the unsigned release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cli-release-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-release-checksum:
+    needs:
+      - verify-trusted-main
+      - build-publish-cli-release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: release-signing
+    permissions:
+      contents: read
+    outputs:
+      signature_b64: ${{ steps.export.outputs.signature_b64 }}
+    steps:
+      - name: Check OpenSSL, the checksum, the embedded public key, and that no signature exists yet
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify-trusted-main.outputs.release_tag }}
+          TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          CHECKSUMS_B64: ${{ needs.build-publish-cli-release.outputs.checksums_b64 }}
+        run: |
+          set -euo pipefail
+          version="$(openssl version | awk '{print $2}')"
+          lowest="$(printf '%s\n%s\n' 3.5.0 "$version" | sort -V | head -1)"
+          if [[ "$lowest" != 3.5.0 ]]; then
+            echo "::error::OpenSSL $version is older than 3.5."
+            exit 1
+          fi
+          mkdir -p dist
+          printf '%s' "$CHECKSUMS_B64" | base64 -d > dist/SHA256SUMS.txt
+          [[ -s dist/SHA256SUMS.txt ]] || { echo "::error::SHA256SUMS.txt is missing."; exit 1; }
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/ChrisXHLeung/secrex/contents/cli/internal/releaseverify/mldsa65.pub.pem?ref=${TARGET_SHA}" \
+            > dist/mldsa65.pub.pem
+          echo "5d61f847f9bc963d1914b3f91b7b9db1cb89da386f670e7dc1d1ef4302a214f6  dist/mldsa65.pub.pem" | sha256sum -c
+          if gh release view "$TAG" --repo ChrisXHLeung/secrex >/dev/null 2>&1; then
+            if gh release view "$TAG" --repo ChrisXHLeung/secrex --json assets --jq '.assets[].name' | grep -qx 'SHA256SUMS.txt.mldsa65.sig'; then
+              echo "::error::SHA256SUMS.txt.mldsa65.sig already exists on ${TAG}; refusing to overwrite it."
+              exit 1
+            fi
+          fi
+
+      - name: Sign SHA256SUMS.txt
+        shell: bash
+        env:
+          SECREX_RELEASE_MLDSA_KEY: ${{ secrets.SECREX_RELEASE_MLDSA_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SECREX_RELEASE_MLDSA_KEY:-}" ]]; then
+            echo "::error::SECREX_RELEASE_MLDSA_KEY is empty."
+            exit 1
+          fi
+          key_dir="$(mktemp -d)"
+          chmod 0700 "$key_dir"
+          trap 'rm -rf -- "$key_dir"' EXIT
+          umask 077
+          KEY_FILE="$key_dir/key.pem"
+          printf '%s' "$SECREX_RELEASE_MLDSA_KEY" > "$KEY_FILE"
+          chmod 0600 "$KEY_FILE"
+          if [[ ! -s "$KEY_FILE" ]]; then
+            echo "::error::The signing key file is empty."
+            exit 1
+          fi
+          openssl pkey -in "$KEY_FILE" -pubout -out "$key_dir/derived.pub"
+          cmp -s "$key_dir/derived.pub" dist/mldsa65.pub.pem || {
+            echo "::error::The key does not match the embedded ML-DSA-65 public key."
+            exit 1
+          }
+          openssl pkeyutl -sign -inkey "$KEY_FILE" -rawin \
+            -in dist/SHA256SUMS.txt -out dist/SHA256SUMS.txt.mldsa65.sig \
+            -pkeyopt context-string:secrex-release-v1
+          size="$(wc -c < dist/SHA256SUMS.txt.mldsa65.sig)"
+          if [[ "$size" -ne 3309 ]]; then
+            echo "::error::Signature is ${size} bytes, expected 3309."
+            exit 1
+          fi
+          openssl pkeyutl -verify -pubin -inkey dist/mldsa65.pub.pem -rawin \
+            -in dist/SHA256SUMS.txt -sigfile dist/SHA256SUMS.txt.mldsa65.sig \
+            -pkeyopt context-string:secrex-release-v1
+
+      - name: Export the signature
+        id: export
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "signature_b64=$(base64 -w0 dist/SHA256SUMS.txt.mldsa65.sig)" >> "$GITHUB_OUTPUT"
+
+  publish-cli-release:
+    needs:
+      - verify-trusted-main
+      - build-publish-cli-release
+      - sign-release-checksum
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the release files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-release-dist
+          path: dist
+
+      - name: Publish GitHub Release and verify the signature
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify-trusted-main.outputs.release_tag }}
           TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
           CI_RUN_ID: ${{ needs.verify-trusted-main.outputs.ci_run_id }}
+          SIGNATURE_B64: ${{ needs.sign-release-checksum.outputs.signature_b64 }}
         run: |
           set -euo pipefail
           DIST_DIR="${GITHUB_WORKSPACE}/dist"
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          version="$(openssl version | awk '{print $2}')"
+          lowest="$(printf '%s\n%s\n' 3.5.0 "$version" | sort -V | head -1)"
+          if [[ "$lowest" != 3.5.0 ]]; then
+            echo "::error::OpenSSL $version is older than 3.5."
+            exit 1
+          fi
+          [[ -s "${DIST_DIR}/SHA256SUMS.txt" ]] || { echo "::error::Downloaded SHA256SUMS.txt is missing."; exit 1; }
+          [[ -s "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" ]] || { echo "::error::Linux archive is missing."; exit 1; }
+          [[ -s "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" ]] || { echo "::error::macOS archive is missing."; exit 1; }
+          [[ -s "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" ]] || { echo "::error::Windows archive is missing."; exit 1; }
+          printf '%s' "$SIGNATURE_B64" | base64 -d > "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig"
+          if [[ "$(wc -c < "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig")" -ne 3309 ]]; then
+            echo "::error::The received signature is not 3309 bytes."
+            exit 1
+          fi
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/ChrisXHLeung/secrex/contents/cli/internal/releaseverify/mldsa65.pub.pem?ref=${TARGET_SHA}" \
+            > "${DIST_DIR}/mldsa65.pub.pem"
+          openssl pkeyutl -verify -pubin -inkey "${DIST_DIR}/mldsa65.pub.pem" -rawin \
+            -in "${DIST_DIR}/SHA256SUMS.txt" -sigfile "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" \
+            -pkeyopt context-string:secrex-release-v1
+
+          refuse_existing_signature() {
+            if gh release view "$TAG" --repo ChrisXHLeung/secrex >/dev/null 2>&1 \
+              && gh release view "$TAG" --repo ChrisXHLeung/secrex --json assets --jq '.assets[].name' | grep -qx 'SHA256SUMS.txt.mldsa65.sig'; then
+              echo "::error::SHA256SUMS.txt.mldsa65.sig already exists on ${TAG}; refusing to overwrite it."
+              exit 1
+            fi
+          }
+          refuse_existing_signature
 
           cat > "$NOTES_FILE" <<EOF
           Secrex CLI release for verified \`main\` commit \`${TARGET_SHA}\`.
 
           - Commit SHA: \`${TARGET_SHA}\`
           - Passing CI Run ID: \`${CI_RUN_ID}\`
-          - Toolchain: Go 1.26.12 (\`CGO_ENABLED=0 -trimpath\`)
+          - Toolchain: Go 1.27.5 (\`CGO_ENABLED=0 -trimpath\`)
 
           ### SHA-256 Checksums
           \`\`\`
@@ -336,6 +481,7 @@ jobs:
               echo "::error::Tag ${TAG} already exists on different commit ${EXISTING_SHA} (expected ${TARGET_SHA})."
               exit 1
             fi
+            refuse_existing_signature
             echo "Release ${TAG} already exists on exact commit ${TARGET_SHA}; updating assets with --clobber."
             gh release upload "$TAG" \
               "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" \
@@ -344,12 +490,16 @@ jobs:
               "${DIST_DIR}/SHA256SUMS.txt" \
               --repo ChrisXHLeung/secrex \
               --clobber
+            gh release upload "$TAG" \
+              "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" \
+              --repo ChrisXHLeung/secrex
           else
             gh release create "$TAG" \
               "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" \
               "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" \
               "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" \
               "${DIST_DIR}/SHA256SUMS.txt" \
+              "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" \
               --repo ChrisXHLeung/secrex \
               --target "$TARGET_SHA" \
               --title "Secrex ${TAG}" \
@@ -357,11 +507,18 @@ jobs:
           fi
 
           VERIFY_DIR="$(mktemp -d)"
-          trap 'rm -rf -- "$VERIFY_DIR"' EXIT
+          BIN_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "$VERIFY_DIR" "$BIN_DIR"' EXIT
           gh release download "$TAG" --repo ChrisXHLeung/secrex --dir "$VERIFY_DIR"
           cmp -s "${DIST_DIR}/SHA256SUMS.txt" "${VERIFY_DIR}/SHA256SUMS.txt"
+          cmp -s "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" "${VERIFY_DIR}/SHA256SUMS.txt.mldsa65.sig"
+          openssl pkeyutl -verify -pubin -inkey "${DIST_DIR}/mldsa65.pub.pem" -rawin \
+            -in "${VERIFY_DIR}/SHA256SUMS.txt" -sigfile "${VERIFY_DIR}/SHA256SUMS.txt.mldsa65.sig" \
+            -pkeyopt context-string:secrex-release-v1
           (
             cd "$VERIFY_DIR"
             sha256sum -c SHA256SUMS.txt
           )
+          tar -xzf "${VERIFY_DIR}/secrex_${TAG}_linux_amd64.tar.gz" -C "$BIN_DIR" secrex
+          "$BIN_DIR/secrex" verify-release --tag "$TAG" "$VERIFY_DIR"
           echo "Verified all uploaded GitHub Release assets for ${TAG}."
