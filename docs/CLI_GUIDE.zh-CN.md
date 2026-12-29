@@ -1088,6 +1088,14 @@ secrex verify-release --tag secrex-0123456789ab ./release
 
 它先核对 `SHA256SUMS.txt` 的签名，再核对清单里每个压缩包的 SHA-256，最后核对每个压缩包的文件名是否以 `secrex_<tag>_` 开头。全部相符时，第一行是 `Signature: valid (ML-DSA-65)`。有不相符的内容时，退出码是 `5`；缺少文件时是 `6`。没有 `SHA256SUMS.txt.mldsa65.sig` 的发布不能这样核对。
 
+`--public-key <文件>` 改用 PEM 文件里的 ML-DSA-65 公钥，不用 CLI 自带的公钥。例如，同事把发布用的公钥交给了 Alex，文件名是 `release-key.pem`：
+
+```sh
+secrex verify-release --tag secrex-0123456789ab --public-key release-key.pem ./release
+```
+
+文件里没有有效的 ML-DSA-65 公钥时，退出码是 `5`；文件无法读取时是 `6`。
+
 ### 卸载
 
 卸载：

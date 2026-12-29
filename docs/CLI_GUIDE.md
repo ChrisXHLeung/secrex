@@ -1088,6 +1088,14 @@ secrex verify-release --tag secrex-0123456789ab ./release
 
 It checks the signature of `SHA256SUMS.txt`, then the SHA-256 of every archive in that list, and then that the name of every archive starts with `secrex_<tag>_`. If everything matches, the first line is `Signature: valid (ML-DSA-65)`. If something does not match, the exit code is `5`. If a file is missing, it is `6`. Releases without the file `SHA256SUMS.txt.mldsa65.sig` cannot be checked this way.
 
+`--public-key <file>` uses an ML-DSA-65 public key from a PEM file instead of the one in the CLI. For example, Alex got the public key of the releases from a colleague as `release-key.pem`:
+
+```sh
+secrex verify-release --tag secrex-0123456789ab --public-key release-key.pem ./release
+```
+
+If the file has no valid ML-DSA-65 public key, the exit code is `5`. If it cannot be read, it is `6`.
+
 ### Uninstall
 
 To uninstall:

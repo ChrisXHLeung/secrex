@@ -38,6 +38,8 @@ func PublicKeyPEM() []byte { return bytes.Clone(publicKeyPEM) }
 var (
 	// ErrInvalid indicates files that were read, but are not a release signed for the public key.
 	ErrInvalid = errors.New("verification failed")
+	// ErrPublicKey indicates data that is not one ML-DSA-65 public key in PEM form.
+	ErrPublicKey = errors.New("invalid ML-DSA-65 public key")
 	// ErrTag indicates a tag that no release can have.
 	ErrTag = errors.New("a tag has only letters, digits, dots, and hyphens")
 	// ErrUnreadable indicates a file that is missing or cannot be read.
@@ -55,25 +57,24 @@ func invalid(format string, args ...any) error {
 
 // parsePublicKey reads a PEM file with exactly one ML-DSA-65 public key in SPKI form.
 func parsePublicKey(data []byte) (*mldsa.PublicKey, error) {
-	malformed := errors.New("invalid ML-DSA-65 public key")
 	block, rest := pem.Decode(data)
 	if block == nil || block.Type != "PUBLIC KEY" || len(block.Headers) > 0 || len(bytes.TrimSpace(rest)) > 0 {
-		return nil, malformed
+		return nil, ErrPublicKey
 	}
 	var spki struct {
 		Algorithm pkix.AlgorithmIdentifier
 		Key       asn1.BitString
 	}
 	if rest, err := asn1.Unmarshal(block.Bytes, &spki); err != nil || len(rest) > 0 {
-		return nil, malformed
+		return nil, ErrPublicKey
 	}
 	if !spki.Algorithm.Algorithm.Equal(oidMLDSA65) || len(spki.Algorithm.Parameters.FullBytes) > 0 ||
 		len(spki.Key.Bytes) != mldsa.MLDSA65PublicKeySize || spki.Key.BitLength != 8*mldsa.MLDSA65PublicKeySize {
-		return nil, malformed
+		return nil, ErrPublicKey
 	}
 	key, err := mldsa.NewPublicKey(mldsa.MLDSA65(), spki.Key.Bytes)
 	if err != nil {
-		return nil, malformed
+		return nil, ErrPublicKey
 	}
 	return key, nil
 }

@@ -403,12 +403,14 @@ Writes `secrex <version>` to stdout without any network request. A build that se
 
 ```sh
 ./secrex verify-release --tag secrex-0123456789ab ./example-release
+./secrex verify-release --tag secrex-0123456789ab --public-key ./example-release-key.pem ./example-release
 ```
 
 - Checks the files of a GitHub Release of this repository without any network request. The public key for ML-DSA-65 is part of the program; the context is `secrex-release-v1`.
+- **`--public-key <file>`** uses the public key in this file instead of the one in the program: exactly one PEM block `BEGIN PUBLIC KEY` with an ML-DSA-65 key, at most 16,384 bytes. An empty value, `-`, or a second `--public-key` exits with `2`. A file that is missing, too large, or a folder exits with `6`. A file with anything else exits with `5`.
 - The folder needs `SHA256SUMS.txt`, `SHA256SUMS.txt.mldsa65.sig` (3,309 bytes), and every archive in the list. The signature is checked first, then the SHA-256 of every archive, and then that the name of every archive starts with `secrex_<tag>_`.
 - **Output**: `Signature: valid (ML-DSA-65)`, `Tag:`, and one `SHA-256:   matches <file>` line for each archive.
-- **Exit codes**: `0` everything matches, `2` arguments or the tag, `5` the signature, a SHA-256, or a name does not match, `6` a file is missing or cannot be read.
+- **Exit codes**: `0` everything matches, `2` arguments or the tag, `5` the signature, a SHA-256, or a name does not match, or the file of `--public-key` has no valid key, `6` a file is missing or cannot be read.
 
 ### 15. `-it` — Menu for people at a terminal
 
