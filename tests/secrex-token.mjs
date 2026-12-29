@@ -5159,19 +5159,30 @@ async function credentialStatus() {
 // ---- Post-quantum TLS, proxy, and removed OIDC ----
 async function startConnectProxy(targetFor) {
   let connects = 0;
+  const sockets = new Set();
+  const track = socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+    return socket;
+  };
   const server = http.createServer((req, res) => { res.writeHead(405); res.end(); });
+  server.on('connection', track);
   server.on('connect', (req, clientSocket, head) => {
     connects++;
+    track(clientSocket);
     const [host, portText] = req.url.split(':');
     const [targetHost, targetPort] = targetFor ? targetFor(host, Number(portText) || 443) : [host, Number(portText) || 443];
-    const target = net.connect(targetPort, targetHost, () => {
+    const target = track(net.connect(targetPort, targetHost, () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head.length) target.write(head);
       target.pipe(clientSocket);
       clientSocket.pipe(target);
-    });
-    target.on('error', () => clientSocket.destroy());
-    clientSocket.on('error', () => target.destroy());
+    }));
+    const teardown = () => { clientSocket.destroy(); target.destroy(); };
+    target.on('error', teardown);
+    target.on('close', () => clientSocket.destroy());
+    clientSocket.on('error', teardown);
+    clientSocket.on('close', () => target.destroy());
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -5179,7 +5190,11 @@ async function startConnectProxy(targetFor) {
     url: `http://127.0.0.1:${server.address().port}`,
     connects: () => connects,
     reset: () => { connects = 0; },
-    close: () => new Promise(resolveClose => server.close(resolveClose)),
+    close: () => {
+      for (const socket of sockets) socket.destroy();
+      server.closeAllConnections?.();
+      return new Promise(resolveClose => server.close(resolveClose));
+    },
   };
 }
 
@@ -5208,6 +5223,7 @@ async function pqcTransportRefused() {
       }, result);
     } finally {
       await proxy.close();
+      server.closeAllConnections?.();
       await new Promise(resolveClose => server.close(resolveClose));
     }
   }
