@@ -98,6 +98,7 @@ async function tls() {
   // preserve the exact request headers and bytes. Never log paths or bodies.
   proxy = https.createServer({
     key: read(join(tmp, 'site.key')), cert: read(join(tmp, 'site.pem')),
+    minVersion: 'TLSv1.3', ecdhCurve: 'X25519MLKEM768:X25519',
   }, (req, res) => {
     if (redirect) {
       statuses.push(307);
@@ -218,9 +219,9 @@ function invoke([command, ...flags], target = host, trust = ca, env = {}) {
 function execute(args, trust, env, input = '', closeStdout = false, command = bin, secretStdout = false) {
   return new Promise(resolve => {
     const child = execFile(command, args, {
-      // Longer than the 120 seconds that the CLI gives curl.
+      // Longer than the 120 seconds that the CLI gives a request.
       cwd: tmp, timeout: 140_000, encoding: 'buffer',
-      env: { PATH: process.env.PATH, CURL_CA_BUNDLE: trust, NO_PROXY: '*', ...env },
+      env: { PATH: process.env.PATH, ...(command === oldBin ? { CURL_CA_BUNDLE: trust } : { SSL_CERT_FILE: trust }), NO_PROXY: '*', ...env },
     }, (error, stdout, stderr) => {
       // send prints the secret ID on purpose; it must not appear anywhere else.
       logs.push(secretStdout ? '' : stdout.toString().replace(/^Secret ID: {3}[\w-]+$/m, ''), stderr);
@@ -430,7 +431,7 @@ async function email() {
 
   // It has no preset keys either. Nothing may be created then, and the server must not get the check value.
   checkHeaders = 0;
-  const key = remember(`Ci preset key ${token()}`);
+  const key = remember('000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFG');
   file('preset.key', key);
   const args = ['send', '--message-file', 'message', '--url-out', 'preset.url'];
   const unsupported = /this server does not support preset keys; no secret was created/;
@@ -463,7 +464,7 @@ async function typedPassword() {
   const result = join(tmp, 'typed.result');
   const spec = file('typed.spec', JSON.stringify({
     argv: [bin, 'receive', id, '--host', host], cwd: tmp, result,
-    env: { PATH: process.env.PATH, CURL_CA_BUNDLE: ca, NO_PROXY: '*' },
+    env: { PATH: process.env.PATH, SSL_CERT_FILE: ca, NO_PROXY: '*' },
     steps: [{ text: prompt, send: `${token()}\r` },
       { after: '(2 tries left)', text: prompt, send: `${text(join(tmp, 'typed.pw'))}\r` }],
   }));
@@ -1165,7 +1166,7 @@ async function newCliWithOldServer() {
   await cli('new-cli.file.old-server', sendArgs('file-to-old', ['--attach', 'sample.bin']), 4, 400,
     /This server may be an older version .* No secret was created\./);
   await cli('new-cli.public-key.old-server', ['send', '--message-file', 'message', '--url-out', 'key-to-old.url', '--to-key', recipientPublicKey],
-    4, 400, /may be an older version that does not support --to-key and --to-github\..* No secret was created\./);
+    4, 400, /may be an older version that does not support --to-key\..* No secret was created\./);
 }
 
 async function run() {

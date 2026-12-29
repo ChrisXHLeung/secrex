@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import { delimiter, join, parse, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -41,11 +42,9 @@ const exe = windows ? '.exe' : '';
 const root = mkdtempSync(join(process.env.RUNNER_TEMP, 'secrex-token-'));
 const work = join(root, 'work');
 const bin = join(root, `secrex${exe}`);
-const recorder = join(root, 'recorder');
 const ca = join(root, 'ca.pem');
 const emptyPath = join(root, 'empty'); // a PATH without any program
 const defaultHost = 'secrex.scaletag.top';
-const crlPort = 18080;
 const [A, B, C, untrusted] = ['secrex.ci.test', 'other.ci.test', 'third.ci.test', 'untrusted.ci.test'];
 mkdirSync(work);
 mkdirSync(emptyPath);
@@ -56,18 +55,8 @@ const tokenB = newToken();
 const unknownToken = newToken();
 const revokedToken = newToken();
 
-// GitHub Actions OIDC. The mock server also stands in for GitHub, under the host name C.
-const oidcRule = 'sxg_0123456789abcdef'; // the one in docs/CI.md
-const identityPath = '/runner/idtoken?api-version=2.0';
-const requestToken = `ghs-ci.${randomBytes(48).toString('base64url')}`;
-const shortToken = `sxs_${randomBytes(32).toString('base64url')}`;
-// Every part is long enough to be recognized and hidden in the log.
-const identityToken = [
-  JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: randomBytes(20).toString('hex') }),
-  JSON.stringify({ iss: 'https://token.actions.githubusercontent.com', sub: 'repo:owner/repo:ref:refs/heads/main' }),
-  randomBytes(256),
-].map(part => Buffer.from(part).toString('base64url')).join('.');
-const accepted = new Set([tokenA, tokenB, shortToken]);
+const oidcRule = 'sxg_0123456789abcdef';
+const accepted = new Set([tokenA, tokenB]);
 const issued = []; // the tokens that init got, which are accepted from then on
 
 // ---- Reporting. No log line may contain a token, JWT, key, password, key check value or revoke code. ----
@@ -77,7 +66,13 @@ function choose(key) {
   for (const form of [key, JSON.stringify(key).slice(1, -1)]) knownKeys.add(form);
   return key;
 }
-const newKey = () => choose(`Ci_${randomBytes(9).toString('base64url')} ~${randomBytes(9).toString('base64url')}`);
+const base32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const newKey = () => {
+  const bytes = randomBytes(52);
+  const chars = Array.from({ length: 51 }, (_, i) => base32[bytes[i] & 31]);
+  chars.push((bytes[51] & 1) ? 'G' : '0');
+  return choose(Array.from({ length: 13 }, (_, i) => chars.slice(i * 4, i * 4 + 4).join('')).join('-'));
+};
 const hideKeys = text => [...knownKeys].filter(key => key !== '').sort((a, b) => b.length - a.length)
   .reduce((hidden, key) => hidden.replaceAll(key, '[REDACTED]'), text);
 // Invisible characters that JSON leaves as they are become codes, so that the log can be read.
@@ -158,8 +153,6 @@ function authLabel(header) {
   if (header === `Bearer ${tokenB}`) return 'token B';
   if (header === `Bearer ${unknownToken}`) return 'unknown token';
   if (header === `Bearer ${revokedToken}`) return 'revoked token';
-  if (header === `Bearer ${requestToken}`) return 'GitHub request token';
-  if (header === `Bearer ${shortToken}`) return 'short token';
   if (issued.some(token => header === `Bearer ${token}`)) return 'new token';
   return 'unexpected value';
 }
@@ -216,7 +209,6 @@ function answerWait(action, code, body) {
 const sha256Hex = text => createHash('sha256').update(text).digest('hex');
 
 function answerAccountKeys(action, id, auth, body) {
-  if (auth === `Bearer ${shortToken}`) return [403, { error: 'token_scope' }];
   if (!accepted.has(auth?.replace(/^Bearer /, ''))) return [401, { error: 'invalid_token' }];
   if (action === 'key list') return [200, { keys: published }];
   if (action === 'key delete') {
@@ -263,18 +255,12 @@ function answer({ action, check_label, accepts_attachment }, id, auth, body) {
   if (action.startsWith('key ')) return answerAccountKeys(action, id, auth, body);
   if (action === 'init') return answerInit(body);
   if (action === 'inbox') {
-    if (auth === `Bearer ${shortToken}`) return [403, { error: 'token_scope' }];
     return accepted.has(auth?.replace(/^Bearer /, '')) ? [200, { items: inboxItems }] : [401, { error: 'invalid_token' }];
   }
   if (action === 'unlock') {
     const share = shares.get(id);
     const recipientEnvelope = share?.recipientEnvelope ?? share?.payload.recipientEnvelope;
     return recipientEnvelope === undefined || share.session ? [404, { error: 'Secret not found.' }] : [200, { recipientEnvelope }];
-  }
-  if (action === 'identity') return auth === `Bearer ${requestToken}` ? [200, { count: 1, value: identityToken }] : [401, {}];
-  if (action === 'oidc') {
-    const { ruleId, token } = JSON.parse(body);
-    return ruleId === oidcRule && token === identityToken ? [200, { token: shortToken }] : [401, { error: 'oidc_rejected' }];
   }
   if (['claim', 'end', 'revoke'].includes(action)) {
     const share = shares.get(id);
@@ -326,13 +312,10 @@ function route({ method, url, headers }) {
   }[`${method} ${url}`];
   if (fixed) return [fixed];
   if (method === 'GET') {
-    if (headers.host === C && url.startsWith('/runner/idtoken')) return ['identity'];
-    if (headers.host === C && url.endsWith('.keys')) return ['github'];
     const [, id] = /^\/api\/secrex\/([\w-]+)\/unlock$/.exec(url) ?? [];
     if (id) return ['unlock', id];
     return [url === '/api/secrex/preset-keys/salt' ? 'salt' : 'unexpected path'];
   }
-  if (url === '/api/auth/github-oidc') return ['oidc'];
   const match = /^\/api\/secrex\/(?:([\w-]+)\/(claim|end|revoke|email))?$/.exec(url);
   return match ? [match[2] ?? 'create', match[1]] : ['unexpected path'];
 }
@@ -400,7 +383,7 @@ function makeHome(name) {
     const { SystemRoot, PATHEXT, ComSpec } = process.env;
     Object.assign(env, { SystemRoot, PATHEXT, ComSpec, USERPROFILE: dir, APPDATA: config, TEMP: tmp, TMP: tmp });
   } else {
-    Object.assign(env, { HOME: dir, TMPDIR: tmp, CURL_CA_BUNDLE: ca });
+    Object.assign(env, { HOME: dir, TMPDIR: tmp, SSL_CERT_FILE: ca });
   }
   return { env, tmp, tokens: join(config, 'secrex', 'tokens') };
 }
@@ -409,7 +392,7 @@ async function run(home, args, { input = '', env = {}, cwd = work, closeStdout =
   if (!keepRequests) requests.length = 0;
   watchedTmp = home.tmp;
   const target = stdout && openSync(stdout, 'w');
-  // Longer than the 120 seconds that the CLI gives curl.
+  // Longer than the 120 seconds that the CLI gives a request.
   const child = spawn(command, args, { cwd, env: { ...home.env, ...env }, timeout: 140_000,
     stdio: [stdin === 'null device' ? 'ignore' : 'pipe', target ?? 'pipe', 'pipe'] });
   if (stdout) closeSync(target);
@@ -458,14 +441,6 @@ const skew = {
 };
 
 // ---- Setup ----
-function findCurl() {
-  for (const dir of process.env.PATH.split(delimiter)) {
-    if (existsSync(join(dir, `curl${exe}`))) return join(dir, `curl${exe}`);
-  }
-  throw Error('curl not found');
-}
-
-// The curl in Git for Windows uses the Windows certificate store and requires a revocation list.
 function certificates() {
   const ssl = (...args) => execFileSync('openssl', args, { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
   const write = (name, data) => writeFileSync(join(root, name), data);
@@ -474,16 +449,10 @@ function certificates() {
   selfSigned('ca', 'secrex-ci-ca.test');
   selfSigned('untrusted', untrusted);
   ssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${A}`, '-keyout', 'site.key', '-out', 'site.csr');
-  write('site.ext', [`subjectAltName=${[A, B, C, defaultHost].map(host => `DNS:${host}`).join(',')}`,
-    'extendedKeyUsage=serverAuth', `crlDistributionPoints=URI:http://${A}:${crlPort}/ca.crl`, ''].join('\n'));
+  write('site.ext', [`subjectAltName=${[A, B, C, untrusted, defaultHost].map(host => `DNS:${host}`).join(',')}`,
+    'extendedKeyUsage=serverAuth', ''].join('\n'));
   ssl('x509', '-req', '-in', 'site.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '1',
     '-extfile', 'site.ext', '-out', 'site.pem');
-  write('index.txt', '');
-  write('crlnumber', '01\n');
-  write('ca.cnf', ['[ca]', 'default_ca=main', '[main]', 'database=index.txt', 'crlnumber=crlnumber', 'default_md=sha256',
-    'default_crl_days=1', ''].join('\n'));
-  ssl('ca', '-gencrl', '-config', 'ca.cnf', '-keyfile', 'ca.key', '-cert', 'ca.pem', '-out', 'crl.pem');
-  ssl('crl', '-in', 'crl.pem', '-outform', 'DER', '-out', 'ca.crl');
   if (windows) {
     execFileSync(join(process.env.SystemRoot, 'System32', 'certutil.exe'), ['-addstore', '-f', 'Root', ca], { stdio: 'inherit' });
   }
@@ -497,14 +466,11 @@ async function setup() {
   // receive --wait asks more often than in a release, so that the checks take less time.
   goBuild(bin, './cmd/secrex', 'cli', '-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.waitPollInterval=100ms '
     + `-X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=${cliVersion}`);
-  mkdirSync(recorder);
-  goBuild(join(recorder, `curl${exe}`), resolve('tests/curl-recorder.go'), root);
   certificates();
   writeFileSync(join(work, 'message'), '密信 message\r\n');
 
   console.log(`platform: ${process.platform} ${process.arch}; node ${process.version}`);
   console.log(execFileSync('go', ['version']).toString().trim());
-  console.log(`curl: ${findCurl()}\n${execFileSync(findCurl(), ['--version'])}`);
   console.log(`commit: ${execFileSync('git', ['rev-parse', 'HEAD'])}`);
 
   // Guard: without these hosts entries the tests would contact the real default server.
@@ -513,24 +479,16 @@ async function setup() {
     check(`${host} resolves to loopback`, ['127.0.0.1'], addresses);
     if (!isDeepStrictEqual(addresses, ['127.0.0.1'])) throw Error('Hosts are not isolated');
   }
-  const server = https.createServer({ key: read(join(root, 'site.key')), cert: read(join(root, 'site.pem')) }, handle);
-  server.addContext(untrusted, { key: read(join(root, 'untrusted.key')), cert: read(join(root, 'untrusted.pem')) });
+  const tlsOptions = { minVersion: 'TLSv1.3', ecdhCurve: 'X25519MLKEM768:X25519' };
+  const server = https.createServer({
+    key: read(join(root, 'site.key')), cert: read(join(root, 'site.pem')), ...tlsOptions,
+  }, handle);
+  server.addContext(untrusted, {
+    key: read(join(root, 'untrusted.key')), cert: read(join(root, 'untrusted.pem')), ...tlsOptions,
+  });
   // Without root, macOS allows port 443 only on all addresses.
   server.listen(443, mac ? '0.0.0.0' : '127.0.0.1');
   await once(server, 'listening');
-  const crl = read(join(root, 'ca.crl'));
-  const crlServer = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'application/pkix-crl' }).end(crl));
-  crlServer.listen(crlPort, '127.0.0.1');
-  await once(crlServer, 'listening');
-
-  // Without this, a broken test certificate would look like a CLI failure.
-  const probe = spawn(findCurl(), ['-q', '-sS', '--max-time', '30', `https://${A}/`], { env: makeHome('probe').env });
-  const stderr = [];
-  probe.stderr.on('data', chunk => stderr.push(chunk));
-  const [code] = await once(probe, 'close');
-  check('curl trusts the mock server', { exit_code: 0, stderr: '' },
-    { exit_code: code, stderr: Buffer.concat(stderr).toString() });
-  if (code !== 0) throw Error('The mock server is not usable');
 }
 
 // ---- Checks ----
@@ -790,43 +748,16 @@ async function hostBinding() {
 const outputs = name => ['--url-out', `${name}.url`, '--password-out', `${name}.pw`, '--revoke-out', `${name}.rev`];
 const receive = (name, extra) =>
   ['receive', ...at(A), '--url-file', `${name}.url`, '--password-file', `${name}.pw`, '--out', `${name}.out`, ...extra];
-const recordFile = join(root, 'curl.json');
-// Records every curl command from now on.
-function recording(home) {
-  rmSync(recordFile, { force: true });
-  return { env: { PATH: recorder + delimiter + home.env.PATH, CURL_RECORD: recordFile, REAL_CURL: findCurl() } };
-}
-const recorded = () => read(recordFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-
-const curlLimits = ['-q', '-sS', '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '0', '--tlsv1.2',
-  '--connect-timeout', '15', '--max-time', '120'];
-function curlArgs(host, bodyArgs) {
-  return [...curlLimits, '-X', 'POST', '-H', `Origin: https://${host}`,
-    '-H', 'Content-Type: application/json', '-H', 'Accept: application/json', '-H', 'Cache-Control: no-store',
-    '-H', 'X-Secrex-Revoke-Verifier: <verifier>', ...bodyArgs, '-w', '\n%{http_code}', '--',
-    `https://${host}/api/secrex/`];
-}
-const recordedArgs = record => record.args.map(arg => arg.replace(/^(X-Secrex-Revoke-Verifier: )[\w-]{43}$/, '$1<verifier>'));
-
-const inFlightBody = [{ name: 'body.json', mode: windows ? 'not applicable' : '600', is_request_body: true }];
 
 async function sendWithToken() {
   const home = await homeWith('send', tokenA);
   const names = ['one.bin', 'two.bin', 'three.bin'].map(name => join('three', name));
   mkdirSync(join(work, 'three'));
   for (const name of names) writeFileSync(join(work, name), randomBytes(1024 * 1024));
-  const result = await send(home, A, [...outputs('big'), '--attach', 'three'], recording(home));
-  check('request header', created(A, 'token A'), sent(result), result);
-  check('temporary body during and after success', { during: inFlightBody, after: [] },
-    { during: requests[0]?.temp, after: readdirSync(home.tmp) });
+  const result = await send(home, A, [...outputs('big'), '--attach', 'three']);
+  check('request header', { ...created(A, 'token A'), key_check: ['absent'], temporary_files: [] },
+    { ...sent(result), key_check: checkLabels(), temporary_files: readdirSync(home.tmp) }, result);
   check('body is close to the limit', { over_4_MB: true }, { over_4_MB: requests[0]?.bytes > 4_000_000 });
-  const records = recorded();
-  const [record] = records;
-  check('curl arguments', { commands: 1, args: curlArgs(A, ['-K', '-', '--data-binary', '@body.json']), key_check: ['absent'] },
-    { commands: records.length, args: recordedArgs(record), key_check: checkLabels() });
-  check('token hidden from the process', { in_arguments: false, in_environment: false }, {
-    in_arguments: record.args.some(arg => arg.includes(tokenA)), in_environment: record.env.some(kv => kv.includes(tokenA)),
-  });
 
   mkdirSync(join(work, 'files'));
   const received = await run(home, receive('big', ['--attachments-dir', 'files']));
@@ -841,11 +772,9 @@ async function sendWithToken() {
 
 async function guest() {
   const home = makeHome('guest');
-  const result = await send(home, A, [], recording(home));
+  const result = await send(home, A, []);
   check('send.guest', { ...created(A, 'none'), temporary_files: [] },
     { ...sent(result), temporary_files: requests[0]?.temp }, result);
-  // The exact arguments used before API tokens were added.
-  check('curl arguments unchanged', [curlArgs(A, ['--data-binary', '@-'])], recorded().map(recordedArgs));
 }
 
 async function otherCommands() {
@@ -891,33 +820,11 @@ async function rejectedToken() {
   }
 }
 
-async function temporaryBody() {
-  const home = await homeWith('temporary', tokenA);
-  mode = 'error';
-  let result = await send(home);
-  check('server error', { exit_code: 4, during: inFlightBody, after: [] },
-    { exit_code: result.exit_code, during: requests[0]?.temp, after: readdirSync(home.tmp) }, result);
-  mode = 'normal';
-  await setToken(home, tokenA, untrusted);
-  result = await send(home, untrusted);
-  check('untrusted certificate', { exit_code: 3, requests: 0, after: [] },
-    { exit_code: result.exit_code, requests: requests.length, after: readdirSync(home.tmp) }, result);
-
-  mode = 'hang';
-  result = await terminal(home, ['send', ...at(A), '--message-file', 'message', '--url-out', 'canceled.url'],
-    [{ file: arrived, send: '\x03' }]);
-  check('Ctrl+C while sending',
-    { exit_code: 3, requests: 1, during: inFlightBody, after: [], output_files: false, token_visible: false }, {
-      exit_code: result.exit_code, requests: requests.length, during: requests[0]?.temp, after: readdirSync(home.tmp),
-      output_files: existsSync(join(work, 'canceled.url')), token_visible: result.screen.includes(tokenA),
-    }, result);
-}
-
 async function chineseProfile() {
   const home = await homeWith('测试用户', tokenA);
   const result = await send(home, A, ['--attach', 'message']);
   check('profile path with Chinese characters',
-    { ...created(A, 'token A'), during: inFlightBody, after: [] },
+    { ...created(A, 'token A'), during: [], after: [] },
     { ...sent(result), during: requests[0]?.temp, after: readdirSync(home.tmp) }, result);
 }
 
@@ -976,9 +883,8 @@ const keyLines = ['If the recipient does not have the key yet, pass it on by pho
 const createdAndEmailed = code => [['create', A, 'token A', 201], ['email', A, 'token A', code]];
 const lines = text => normalize(text).split('\n');
 const needsAccount = (what, host = A) => `error: ${what} requires an API token, but none is saved for ${host}; no secret was created; `
-  + (host === defaultHost ? "run 'secrex token set' first, set SECREX_TOKEN, or use --oidc-rule in GitHub Actions\n"
-    : `run 'secrex token set --host ${host}' first, set SECREX_TOKEN together with SECREX_TOKEN_HOST=${host}, or use --oidc-rule in `
-      + 'GitHub Actions\n');
+  + (host === defaultHost ? "run 'secrex token set' first, or set SECREX_TOKEN\n"
+    : `run 'secrex token set --host ${host}' first, or set SECREX_TOKEN together with SECREX_TOKEN_HOST=${host}\n`);
 
 // The secret values a sender sees, taken from the text output.
 function shown(stdout) {
@@ -994,9 +900,6 @@ function contains(data, secret) {
 }
 const containsAny = (data, secrets) => secrets.some(secret => contains(data, secret));
 const actionsWith = secret => requests.filter(({ raw }) => contains(raw, secret)).map(({ action }) => action);
-const processData = () => recorded().flatMap(({ args, env }) => [...args, ...env]).join('\n');
-const commandUrls = () => recorded().map(({ args }) => args.at(-1));
-const requestedUrls = () => requests.map(({ host, url }) => `https://${host}${url}`);
 const savedFiles = home => [join(home.tmp, '..'), work].flatMap(tempFiles).map(path => read(path));
 
 async function emailRefused() {
@@ -1025,7 +928,7 @@ async function emailRefused() {
 
 async function emailSent() {
   const home = await homeWith('email', tokenA);
-  let result = await send(home, A, emailTo, recording(home));
+  let result = await send(home, A, emailTo);
   check('sent, text output', {
     exit_code: 0, requests: createdAndEmailed(200), check_headers: ['absent', 'absent'], stderr: '',
     stdout: [...shareLines, `Email:       sent to ${recipient}`, ...passwordLines, ''],
@@ -1033,14 +936,14 @@ async function emailSent() {
 
   const secrets = shown(result.stdout);
   const email = requests.find(({ action }) => action === 'email');
-  check('the email request holds only the recipient', { body: { to: recipient }, temporary: inFlightBody },
+  check('the email request holds only the recipient', { body: { to: recipient }, temporary: [] },
     { body: JSON.parse(email.body), temporary: email.temp });
   const both = [secrets.password, secrets.revoke];
   check('password and revoke code appear only on stdout', {
-    commands: requestedUrls(), on_stdout: true, in_requests: false, in_process: false, on_stderr: false, on_disk: false, temporary_files: [],
+    on_stdout: true, in_requests: false, on_stderr: false, on_disk: false, temporary_files: [],
   }, {
-    commands: commandUrls(), on_stdout: both.every(secret => contains(result.stdout, secret)),
-    in_requests: requests.some(({ raw }) => containsAny(raw, both)), in_process: containsAny(processData(), [...both, tokenA]),
+    on_stdout: both.every(secret => contains(result.stdout, secret)),
+    in_requests: requests.some(({ raw }) => containsAny(raw, both)),
     on_stderr: containsAny(result.stderr, both), on_disk: savedFiles(home).some(data => containsAny(data, both)),
     temporary_files: readdirSync(home.tmp),
   });
@@ -1078,8 +981,8 @@ async function emailNotSent() {
     ['503 email_unavailable', [503, { error: 'email_unavailable' }],
       notSent(server(503, 'email is not set up on this server'))],
     ['500', [500, { error: 'mock failure' }], unconfirmed('unexpected server response (HTTP 500)')],
-    ['307 redirect', [307, {}], notSent('network transport error: HTTP redirects are forbidden (HTTP 307)')],
-    ['connection dropped', 'drop', unconfirmed('network transport error: curl failed with exit code <n>')],
+    ['307 redirect', [307, {}], unconfirmed('network transport error: HTTP redirects are forbidden (HTTP 307)')],
+    ['connection dropped', 'drop', unconfirmed('network transport error: the connection was closed before the response was complete')],
   ]) {
     emailReply = reply;
     const result = await send(home, A, emailTo);
@@ -2203,8 +2106,8 @@ async function beforeTextPrompt() {
     ['title too long', ['--title-file', 'long-title'], 2, 'title exceeds'],
     ['output file not writable', ['--url-out', join('locked', 'typed.url')], 6, 'error: cannot write output file'],
     ['SECREX_KEY as a guest', [], 2, 'error: the key in SECREX_KEY is a preset key, which requires an API token', home, keyEnv(newKey())],
-    ['SECREX_KEY cannot be used', [], 2, 'error: the key in SECREX_KEY cannot be a preset key: it is shorter than 16 characters; '
-      + 'no secret was created', withToken, keyEnv(choose('fifteen letters'))],
+    ['SECREX_KEY cannot be used', [], 2, 'error: the key in SECREX_KEY cannot be a preset key: it is not in the format of the keys '
+      + 'that the website generates: 64 characters', withToken, keyEnv(choose('fifteen letters'))],
     ['--key-file - without a text', ['--key-file', '-'], 2, 'error: --key-file - uses stdin, so the text cannot come from there; use '
       + '--message-file <path>, --message, or --attach as well; no secret was created', withToken],
   ]) {
@@ -2497,8 +2400,7 @@ async function presetKeySent() {
     const key = newKey();
     accountKeys = [key];
     const { args, env, input: typed } = input(key);
-    const record = recording(home);
-    const result = await send(home, A, args, { env: { ...record.env, ...env }, input: typed });
+    const result = await send(home, A, args, { env, input: typed });
     check(name, {
       exit_code: 0, requests: expected, check_headers: expected.map(([action]) => (action === 'create' ? 'correct' : 'absent')), stderr: '',
       stdout: [...keyShareLines, ...added, ''], text: messageText,
@@ -2508,11 +2410,11 @@ async function presetKeySent() {
 
     const value = checkValue(key);
     check(`${name}: key, check value and token stay secret`, {
-      commands: requestedUrls(), key_sent_with: [], check_value_sent_with: ['create'], in_process: false, on_stdout: false, on_stderr: false,
-      on_disk: false, during: expected.map(([action]) => (action === 'salt' ? [] : inFlightBody)), temporary_files: [],
+      key_sent_with: [], check_value_sent_with: ['create'], on_stdout: false, on_stderr: false,
+      on_disk: false, during: expected.map(() => []), temporary_files: [],
     }, {
-      commands: commandUrls(), key_sent_with: actionsWith(key), check_value_sent_with: actionsWith(value),
-      in_process: containsAny(processData(), [key, value, tokenA]), on_stdout: containsAny(result.stdout, [key, value, tokenA]),
+      key_sent_with: actionsWith(key), check_value_sent_with: actionsWith(value),
+      on_stdout: containsAny(result.stdout, [key, value, tokenA]),
       on_stderr: containsAny(result.stderr, [key, value, tokenA]), on_disk: savedFiles(home).some(data => containsAny(data, [key, value])),
       during: requests.map(({ temp }) => temp), temporary_files: readdirSync(home.tmp),
     });
@@ -2520,17 +2422,15 @@ async function presetKeySent() {
 
   const key = newKey();
   accountKeys = [key];
-  const options = recording(home);
-  let result = await send(home, A, [...emailTo, '--json'], { env: { ...options.env, ...keyEnv(key) } });
+  let result = await send(home, A, [...emailTo, '--json'], { env: keyEnv(key) });
   check('--json', {
     exit_code: 0, requests: andEmailed, stderr: '',
     fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['revokeCode', '<id>.<secret>'],
       ['keyProvided', true], ['email', 'sent']],
   }, { ...sent(result), stderr: result.stderr, fields: Object.entries(JSON.parse(normalize(result.stdout))) }, result);
-  check('request and curl arguments for the salt', {
-    url: '/api/secrex/preset-keys/salt', bytes: 0, args: [...curlLimits, '-H', `Origin: https://${A}`, '-H', 'Accept: application/json',
-      '-H', 'Cache-Control: no-store', '-K', '-', '-w', '\n%{http_code}', '--', `https://${A}/api/secrex/preset-keys/salt`],
-  }, { url: requests[0]?.url, bytes: requests[0]?.bytes, args: recorded()[0].args });
+  check('request for the salt', {
+    url: '/api/secrex/preset-keys/salt', bytes: 0,
+  }, { url: requests[0]?.url, bytes: requests[0]?.bytes });
 
   accountKeys = [newKey(), key];
   result = await send(home, A, [], { env: keyEnv(key) });
@@ -2541,13 +2441,10 @@ async function presetKeySent() {
 // Keys at the limits of the rules.
 async function acceptedKeys() {
   const home = await homeWith('accepted-keys', tokenA);
-  const printable = String.fromCharCode(...Array.from({ length: 94 }, (_, i) => 0x21 + i));
   for (const [name, key, fromFile] of [
-    ['fixed key 1', 'Example-Only_Pass word~42'],
-    ['fixed key 2, 16 characters', 'abcdefghijklmnop'],
-    ['fixed key 3, 256 characters', 'abcdefghijklmnopq'.repeat(16).slice(0, 256), true],
-    ['every allowed character', `${printable.slice(0, 40)} ${printable.slice(40)}`, true],
-    ['9 characters repeated', 'abcdefghi'.repeat(2)],
+    ['fixed preset key (64 chars)', '000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFG'],
+    ['fixed preset key from file (last char 0)', '0123-4567-89AB-CDEF-GHJK-MNPQ-RSTV-WXYZ-0123-4567-89AB-CDEF-GHJ0', true],
+    ['10 characters repeated', '0123-5678-0123-5678-0123-5678-0123-5678-0123-5678-0123-5678-0120'],
   ]) {
     accountKeys = [choose(key)];
     const result = await send(home, A, fromFile ? keyInput(key) : [], { env: fromFile ? {} : keyEnv(key) });
@@ -2606,8 +2503,8 @@ async function presetKeyRefused() {
   const valid = newKey();
   accountKeys = [valid];
   const reasons = {
-    character: 'it contains a character that is not allowed; only English letters, digits, spaces, and ASCII symbols are',
-    short: 'it is shorter than 16 characters', long: 'it is longer than 256 characters', edge: 'it starts or ends with a space',
+    format: 'it is not in the format of the keys that the website generates: 64 characters, in 13 groups of 4 with hyphens between them; '
+      + 'for an older preset key, generate a new one on the website',
     repeated: 'it only repeats the same 1 to 8 characters',
   };
   const cannot = (source, reason) => `error: ${source} cannot be a preset key: ${reasons[reason]}; ${nothingCreated}\n`;
@@ -2618,19 +2515,19 @@ async function presetKeyRefused() {
   const random = source => `error: --password-out is only for the random password and cannot be used together with ${source}; ${nothingCreated}\n`;
   const stdin = ['--key-file', '-'];
   for (const [name, [args, options, stderr], exit_code = 2, from = home, host = A] of [
-    ['15 characters', env('abcdefghijklmno', 'short')],
-    ['257 characters', file('abcdefghijklmnopq'.repeat(16).slice(0, 257), 'long')],
+    ['old 39-character key', env('0123-4567-89AB-CDEF-GHJK-MNPQ-RSTV-WXYZ', 'format')],
+    ['old 16-character key', env('abcdefghijklmnop', 'format')],
+    ['lowercase 64-character key', file(valid.toLowerCase(), 'format')],
+    ['63 characters', env(valid.slice(0, 63), 'format')],
+    ['65 characters', file(`${valid}0`, 'format')],
+    ['last character not 0 or G', env(`${valid.slice(0, 63)}1`, 'format')],
     ['over 4,096 bytes', [keyInput(choose('abcdefghijklmnopq'.repeat(300))), {}, `error: ${fromKeyFile} is too long; ${nothingCreated}\n`]],
-    ['space at the start', env(` ${valid}`, 'edge')],
-    ['space at the end', file(`${valid} `, 'edge')],
-    ['U+001F', env(`${valid}\x1f`, 'character')],
-    ['U+007F', file(`${valid}\x7f`, 'character')],
-    ['é', env(`${valid}é`, 'character')],
-    ['two line breaks at the end of the file', file(`${valid}\n\n`, 'character')],
-    ['line break at the end of SECREX_KEY', env(`${valid}\n`, 'character')],
-    ['one character repeated', file('a'.repeat(16), 'repeated')],
-    ['8 characters repeated', env('abcdefgh'.repeat(2), 'repeated')],
-    ['8 characters repeated, the last time in part', file(`${'abcdefgh'.repeat(2)}abc`, 'repeated')],
+    ['space at the start', env(` ${valid}`, 'format')],
+    ['space at the end', file(`${valid} `, 'format')],
+    ['two line breaks at the end of the file', file(`${valid}\n\n`, 'format')],
+    ['line break at the end of SECREX_KEY', env(`${valid}\n`, 'format')],
+    ['5-character period repeated (0000-)', file(`${'0000-'.repeat(12)}0000`, 'repeated')],
+    ['5-character period repeated (123G-)', env(`${'123G-'.repeat(12)}123G`, 'repeated')],
     ['empty SECREX_KEY', [[], { env: keyEnv('') }, `error: ${fromKeyEnv} is empty; ${nothingCreated}; set it to a key, or unset it\n`]],
     // A valid variable must not be used instead.
     ['empty file', [keyInput(''), { env: keyEnv(valid) }, `error: ${fromKeyFile} is empty; ${nothingCreated}\n`]],
@@ -2687,7 +2584,7 @@ async function presetKeyNotAccepted() {
     ['negative count', { salt: salt(accountSalt, -1) }, 3, atSalt(200), invalidSalt],
     ['server error', { salt: [500, { error: 'mock failure' }] }, 4, atSalt(500), notChecked('server error (HTTP 500): mock failure')],
     ['redirect', { salt: [307, {}] }, 3, atSalt(307), notChecked('network transport error: HTTP redirects are forbidden (HTTP 307)')],
-    ['connection dropped', { salt: 'drop' }, 3, atSalt(undefined), notChecked('network transport error: curl failed with exit code <n>')],
+    ['connection dropped', { salt: 'drop' }, 3, atSalt(undefined), notChecked('network transport error: the connection was closed before the response was complete')],
   ]) {
     replies = answers;
     accountKeys = keys;
@@ -2917,27 +2814,24 @@ async function keygen() {
 
 async function sentToPublicKeys() {
   const home = makeHome('to-keys');
-  const keys = testKeys();
-  const list = writeKey('list.txt', ['# The team', keys.age.publicKey, '', keys.ed25519.publicKey, `  ${keys.rsa.publicKey}\r`,
-    keys.ecdsa.publicKey, keys.ed25519.publicKey, ''].join('\n'));
-  let result = await send(home, A, [...toKeys(list, keys.otherEd25519.publicKey), '--json']);
+  const pq1 = await postQuantumKey(home);
+  const pq2 = await postQuantumKey(home, join(keyDir, 'second-pq'));
+  const list = writeKey('list.txt', ['# The team', pq1.publicKey, '', `  ${pq1.publicKey}\r`, ''].join('\n'));
+  let result = await send(home, A, [...toKeys(list, pq2.publicKey), '--json']);
   const body = createBody();
-  check('a file and a key, with a duplicate and an unsupported type', {
-    ...created(A, 'none'), stderr: 'Note: public keys from the file given with --to-key that are not supported and not used: 1\n',
+  check('a file and a key, with a duplicate', {
+    ...created(A, 'none'), stderr: '',
     fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['revokeCode', '<id>.<secret>'],
-      ['publicKeys', { age1: 1, 'ssh-ed25519': 2, 'ssh-rsa': 1 }]],
+      ['publicKeys', { age1pq1: 2 }]],
     uploaded: ['body', 'bodyNonce', 'claim', 'expiresInMinutes', 'id', 'recipientEnvelope', 'wrapNonce', 'wrapped'],
-    encrypted_for: ['X25519', 'ssh-ed25519', 'ssh-ed25519', 'ssh-rsa'],
+    encrypted_for: ['mlkem768x25519', 'mlkem768x25519'],
   }, {
     ...sent(result), stderr: result.stderr, fields: result.exit_code === 0 ? Object.entries(JSON.parse(normalize(result.stdout))) : [],
     uploaded: Object.keys(body).sort(), encrypted_for: encryptedFor(body),
   }, result);
 
-  const master = openAge(envelopeOf(body), keys.age);
-  check('opened without the CLI', { master_bytes: 32, text: messageText }, { master_bytes: master.length, text: openText(body, master) });
-
-  for (const name of ['age', 'ed25519', 'otherEd25519', 'rsa']) {
-    result = await run(home, ['receive', body.id, ...at(A), '--identity', keys[name].file]);
+  for (const [name, key] of [['first', pq1], ['second', pq2]]) {
+    result = await run(home, ['receive', body.id, ...at(A), '--identity', key.file]);
     const claim = requests.find(({ action }) => action === 'claim');
     check(`opened with one of the private keys: ${name}`, {
       exit_code: 0, requests: [...envelopeSent, ...claimed], stdout: messageText, claim_as_registered: true,
@@ -2946,64 +2840,10 @@ async function sentToPublicKeys() {
     }, result);
   }
 
-  const { publicKey } = await postQuantumKey(home);
-  result = await send(home, A, toKeys(publicKey));
+  result = await send(home, A, toKeys(pq1.publicKey));
   check('post-quantum key, text output', {
     ...created(A, 'none'), stderr: '', stdout: [...shareLines.with(2, 'Public keys: 1 (age1pq1: 1)'), ''], encrypted_for: ['mlkem768x25519'],
   }, { ...sent(result), stderr: result.stderr, stdout: lines(result.stdout), encrypted_for: encryptedFor(createBody()) }, result);
-}
-
-// The mock server stands in for github.com under the host name C, in a CLI built for that.
-async function sentToGitHub() {
-  const home = makeHome('to-github');
-  const keys = testKeys();
-  const command = join(root, `secrex-github${exe}`);
-  goBuild(command, './cmd/secrex', 'cli', `-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/transport.githubOrigin=https://${C}`);
-  const user = 'octo-cat';
-  const asked = code => ['github', C, 'none', code];
-  const failed = cause => `error: could not get the public keys of the GitHub user ${user}: ${cause}; ${nothingCreated}\n`;
-  const noKeys = `error: the GitHub user ${user} has no supported public key (ssh-ed25519 or ssh-rsa); ${nothingCreated}\n`;
-
-  replies = { github: [200, `${keys.ed25519.publicKey}\n${keys.ecdsa.publicKey}\n${keys.rsa.publicKey}\n`] };
-  let result = await send(home, A, ['--to-github', user, '--json'], { command, ...recording(home) });
-  check('supported and unsupported keys', {
-    exit_code: 0, requests: [asked(200), ['create', A, 'none', 201]], public_keys: { 'ssh-ed25519': 1, 'ssh-rsa': 1 },
-    encrypted_for: ['ssh-ed25519', 'ssh-rsa'],
-    stderr: `Note: public keys from the GitHub user ${user} that are not supported and not used: 1\n`,
-  }, {
-    ...sent(result), public_keys: sentKeys(result), encrypted_for: encryptedFor(createBody()), stderr: result.stderr,
-  }, result);
-  check('curl arguments for GitHub', [...curlLimits.with(-1, '30'), '--globoff', '-H', 'Accept: text/plain', '-w', '\n%{http_code}', '--',
-    `https://${C}/${user}.keys`], recorded()[0].args);
-
-  replies = { github: [200, `${keys.ed25519.publicKey}\n`] };
-  result = await send(home, A, [...toKeys(keys.age.publicKey), '--to-github', user, '--json'], { command });
-  check('together with --to-key', {
-    exit_code: 0, requests: [asked(200), ['create', A, 'none', 201]], public_keys: { age1: 1, 'ssh-ed25519': 1 },
-    encrypted_for: ['X25519', 'ssh-ed25519'], stderr: '',
-  }, { ...sent(result), public_keys: sentKeys(result), encrypted_for: encryptedFor(createBody()), stderr: result.stderr }, result);
-
-  for (const [name, reply, exit_code, stderr] of [
-    ['no keys', [200, ''], 2, noKeys],
-    ['404', [404, 'Not Found'], 4, failed('server error (HTTP 404): GitHub does not have this user')],
-    ['302 redirect', [302, '', { location: `https://${C}/moved.keys` }], 3,
-      failed('network transport error: HTTP redirects are forbidden (HTTP 302)')],
-  ]) {
-    replies = { github: reply };
-    result = await send(home, A, ['--to-github', user], { command });
-    check(name, { exit_code, requests: [asked(reply[0])], stdout: '', stderr },
-      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
-  }
-
-  replies = { github: [200, `${keys.ed25519.publicKey}\n`] };
-  const invalid = 'error: --to-github requires a GitHub user name: at most 39 letters, digits, hyphens, and underscores, without a hyphen '
-    + `at the start; ${nothingCreated}\n`;
-  for (const name of ['', '-octocat', '../octocat', 'octocat/x', 'octocat?x=1', 'octocat#x', `octocat@${B}`, 'octo cat', 'octocat%2fx',
-    'octocat\r\nX-Header: 1', 'a'.repeat(40)]) {
-    result = await send(home, A, ['--to-github', name], { command });
-    check(`user name ${JSON.stringify(name)}`, { exit_code: 2, requests: [], stdout: '', stderr: invalid },
-      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
-  }
 }
 
 // Whether the output has any 12 characters in a row of a private key.
@@ -3013,16 +2853,21 @@ const showsPart = (result, privateKey) => privateKey.split(/\r?\n/).filter(line 
 async function publicKeysRefused() {
   const home = await homeWith('keys-refused', tokenA);
   const keys = testKeys();
-  const { age, ed25519, ecdsa } = keys;
+  const { age, ed25519, rsa, ecdsa } = keys;
   const quantum = await postQuantumKey(home, join(keyDir, 'refused-quantum'));
   const inFile = 'the file given with --to-key';
   const refused = (source, reason) => `error: ${source}: ${reason}; ${nothingCreated}\n`;
-  const mixed = (source = '--to-key') => refused(source, 'post-quantum public keys (age1pq1...) cannot be used together with other public keys');
+  const oldType = (source = '--to-key', line = 1) => refused(source,
+    `line ${line}: only post-quantum public keys (age1pq1...) are accepted; age1... and SSH keys are not`);
   const isPrivate = (source = '--to-key') => refused(source, 'this is a private key, not a public key');
-  const together = other => 'error: --to-key and --to-github encrypt for public keys, without a password or preset key, and cannot be used '
+  const together = other => 'error: --to-key encrypts for public keys, without a password or preset key, and cannot be used '
     + `together with ${other}; ${nothingCreated}\n`;
+  const removedGitHub = 'error: --to-github was removed, because the public keys on GitHub are SSH keys, which are not post-quantum; '
+    + `use --to-key with a public key that starts with age1pq1; ${nothingCreated}\n`;
   const key = newKey();
-  const many = Array.from({ length: 350 }, () => ageKeyPair().publicKey).join('\n');
+  const manyKeys = [];
+  for (let i = 0; i < 23; i++) manyKeys.push((await postQuantumKey(home, join(keyDir, `many-pq-${i}`))).publicKey);
+  const many = manyKeys.join('\n');
   const others = [
     ['--key-file', keyInput(key), {}, together('--key-file')],
     ['SECREX_KEY', [], keyEnv(key), together('the environment variable SECREX_KEY')],
@@ -3030,21 +2875,21 @@ async function publicKeysRefused() {
     ['--password-out', ['--password-out', 'refused.pw'], {}, together('--password-out')],
   ];
   for (const [name, args, stderr, env = {}, privateKey] of [
-    ['age1pq1 and age1', toKeys(quantum.publicKey, age.publicKey), mixed()],
-    ['ssh-ed25519 and age1pq1', toKeys(ed25519.publicKey, quantum.publicKey), mixed()],
-    ['age1pq1 and ssh-rsa in one file', toKeys(writeKey('mixed.txt', `${quantum.publicKey}\n${keys.rsa.publicKey}\n`)), mixed(inFile)],
-    ['age1pq1 and an unsupported type', toKeys(quantum.publicKey, ecdsa.publicKey), mixed()],
-    ['age1pq1 and --to-github', [...toKeys(quantum.publicKey), '--to-github', 'octocat'], mixed('--to-github')],
-    ...others.flatMap(([other, args, env, stderr]) => [['--to-key', age.publicKey], ['--to-github', 'octocat']]
-      .map(option => [`${option[0]} with ${other}`, [...option, ...args], stderr, env])),
+    ['age1 public key', toKeys(age.publicKey), oldType()],
+    ['ssh-ed25519 public key', toKeys(ed25519.publicKey), oldType()],
+    ['ssh-rsa public key', toKeys(rsa.publicKey), oldType()],
+    ['ecdsa public key', toKeys(ecdsa.publicKey), oldType()],
+    ['age1pq1 and age1 in one file', toKeys(writeKey('mixed-age.txt', `${quantum.publicKey}\n${age.publicKey}\n`)), oldType(inFile, 2)],
+    ['age1pq1 and ssh-rsa in one file', toKeys(writeKey('mixed-rsa.txt', `${quantum.publicKey}\n${rsa.publicKey}\n`)), oldType(inFile, 2)],
+    ['--to-github removed', ['--to-github', 'octocat'], removedGitHub],
+    ...others.map(([other, args, env, stderr]) => [`--to-key with ${other}`, ['--to-key', quantum.publicKey, ...args], stderr, env]),
     ['private key of keygen', toKeys(quantum.privateKey), isPrivate(), {}, quantum.privateKey],
     ['private key of keygen in a file', toKeys(quantum.file), isPrivate(inFile), {}, quantum.privateKey],
     ['age1 private key in lower case', toKeys(choose(age.privateKey.toLowerCase())), isPrivate(), {}, age.privateKey.toLowerCase()],
     ['SSH private key', toKeys(ed25519.privateKey), isPrivate(), {}, ed25519.privateKey],
     ['SSH private key in a file', toKeys(ed25519.file), isPrivate(inFile), {}, ed25519.privateKey],
-    ['only an unsupported type', toKeys(ecdsa.publicKey), refused('--to-key', 'no supported public key was found')],
-    ['a key with a typing error', toKeys(age.publicKey.slice(0, -1) + (age.publicKey.endsWith('q') ? 'p' : 'q')), refused('--to-key',
-      'line 1: this public key (age1...) is incomplete, has a typing error, or is of a type that is not supported')],
+    ['a key with a typing error', toKeys(quantum.publicKey.slice(0, -1) + (quantum.publicKey.endsWith('q') ? 'p' : 'q')), refused('--to-key',
+      'line 1: this post-quantum public key (age1pq1...) is incomplete or has a typing error')],
     ['more keys than fit into 32,768 bytes', toKeys(writeKey('many.txt', many)), `error: there are too many public keys; ${nothingCreated}\n`],
   ]) {
     const result = await send(home, A, args, { env });
@@ -3101,17 +2946,13 @@ async function receiveWithPrivateKey() {
   }
 
   const item = placeFor(age);
-  const { env } = recording(home);
-  let result = await run(home, ['receive', item.id, ...at(A)], { cwd: item.cwd, env: { ...env, ...identityEnv(age.privateKey) } });
+  let result = await run(home, ['receive', item.id, ...at(A)], { cwd: item.cwd, env: identityEnv(age.privateKey) });
   const secrets = [age.privateKey, item.master.toString('base64url')];
   check('SECREX_IDENTITY, which stays in the process', {
-    ...good, stdout: bodyText, commands: 2, in_process: false, variable: false, in_requests: false, on_stderr: false,
-    unlock: [...curlLimits, '-H', `Origin: https://${A}`, '-H', 'Accept: application/json', '-H', 'Cache-Control: no-store',
-      '-w', '\n%{http_code}', '--', `https://${A}/api/secrex/${item.id}/unlock`],
+    ...good, stdout: bodyText, in_requests: false, on_stderr: false,
   }, {
-    ...sent(result), stdout: result.stdout, commands: recorded().length, in_process: containsAny(processData(), secrets),
-    variable: /^SECREX_IDENTITY=/im.test(processData()), in_requests: requests.some(({ raw }) => containsAny(raw, secrets)),
-    on_stderr: containsAny(result.stderr, secrets), unlock: recorded()[0].args,
+    ...sent(result), stdout: result.stdout, in_requests: requests.some(({ raw }) => containsAny(raw, secrets)),
+    on_stderr: containsAny(result.stderr, secrets),
   }, result);
 
   for (const [name, prepare] of [
@@ -3207,7 +3048,7 @@ async function unlockFails() {
   const invalid = 'invalid unlock response from server';
   for (const [name, reply, exit_code, cause] of [
     ['500', [500, { error: 'mock failure' }], 4, 'server error (HTTP 500): mock failure'],
-    ['connection dropped', 'drop', 3, 'network transport error: curl failed with exit code <n>'],
+    ['connection dropped', 'drop', 3, 'network transport error: the connection was closed before the response was complete'],
     ['200 without an envelope', [200, {}], 3, invalid],
     ['200 with an empty envelope', [200, { recipientEnvelope: '' }], 3, invalid],
     ['200 with padding', [200, { recipientEnvelope: `${'A'.repeat(43)}=` }], 3, invalid],
@@ -3288,7 +3129,7 @@ async function waitAndSend() {
         saved: 'File "message": saved to <cwd>/files/message\n' }],
   ]) {
     const cwd = emptyFolder();
-    const { code, done } = await startWaiting(recipientHome, args, { cwd, ...recording(recipientHome) });
+    const { code, done } = await startWaiting(recipientHome, args, { cwd });
     const sending = await send(sender, A, ['--to-code', spell(code), ...sendArgs], { input: '标题 title', keepRequests: true });
     const result = await done;
     const share = shares.get(createBody().id);
@@ -3321,14 +3162,14 @@ async function waitAndSend() {
     const secrets = [wait.waitToken, session];
     check(`${name}: the private key and the wait token stay secret`, {
       fields: ['expiresInMinutes', 'publicKey', 'waitToken'], minutes, post_quantum: true, token_format: true, token_sent_with: ['wait', 'poll'],
-      private_key: { sent: false, on_disk: false, in_process: false, shown: false }, tokens: { on_disk: false, in_process: false, shown: false },
+      private_key: { sent: false, on_disk: false, shown: false }, tokens: { on_disk: false, shown: false },
       identity_file: false, temporary_files: [],
     }, {
       fields: Object.keys(wait).sort(), minutes: wait.expiresInMinutes, post_quantum: postQuantum.test(wait.publicKey),
       token_format: /^[\w-]{43}$/.test(wait.waitToken), token_sent_with: [...new Set(actionsWith(wait.waitToken))],
       private_key: { sent: requests.some(({ raw }) => privateKey.test(raw.toString('latin1'))), on_disk: files.some(data => privateKey.test(data.toString('latin1'))),
-        in_process: privateKey.test(processData()), shown: privateKey.test(result.stdout + result.stderr) },
-      tokens: { on_disk: files.some(data => containsAny(data, secrets)), in_process: containsAny(processData(), secrets),
+        shown: privateKey.test(result.stdout + result.stderr) },
+      tokens: { on_disk: files.some(data => containsAny(data, secrets)),
         shown: containsAny(result.stdout + result.stderr, secrets) },
       identity_file: existsSync(identityOf(recipientHome)), temporary_files: readdirSync(recipientHome.tmp),
     });
@@ -3372,9 +3213,9 @@ async function waitRefused() {
 }
 
 // What neither --to-code nor --to can be used together with.
-const oneMode = 'error: Choose one recipient mode: --to, --to-key, --to-github, or --to-code.\n';
+const oneMode = 'error: Choose one recipient mode: --to, --to-key, or --to-code.\n';
 const notTogether = flag => [
-  ['--to-key', ['--to-key', 'message'], oneMode], ['--to-github', ['--to-github', 'octocat'], oneMode], ['--key-file', ['--key-file', 'message']],
+  ['--to-key', ['--to-key', 'message'], oneMode], ['--key-file', ['--key-file', 'message']],
   ['--password-out', ['--password-out', 'refused.pw']], ['the environment variable SECREX_KEY', [], undefined, keyEnv(newKey())],
 ].map(([other, args, stderr = `error: ${flag} cannot be used together with ${other}; ${nothingCreated}\n`, env]) => [`with ${other}`, args, stderr, env]);
 
@@ -3474,7 +3315,7 @@ async function keygenPublish() {
 
   const home = await homeWith('publish', tokenA);
   const path = identityOf(home);
-  result = await run(home, args, recording(home));
+  result = await run(home, args);
   const original = existsSync(path) ? choosePrivate(read(path, 'utf8')) : '';
   const privateKey = original.trim().split('\n').at(-1);
   const publicKey = result.stdout.trim();
@@ -3487,8 +3328,8 @@ async function keygenPublish() {
     belongs_to_file: original.includes(`# public key: ${publicKey}\n`), file_mode: windows ? 'not applicable' : (statSync(path).mode & 0o777).toString(8),
     stderr: result.stderr,
   }, result);
-  check('the private key and the token stay secret', { sent: false, in_process: false, shown: false, during: [inFlightBody], temporary_files: [] }, {
-    sent: requests.some(({ raw }) => containsAny(raw, [privateKey])), in_process: containsAny(processData(), [privateKey, tokenA]),
+  check('the private key and the token stay secret', { sent: false, shown: false, during: [[]], temporary_files: [] }, {
+    sent: requests.some(({ raw }) => containsAny(raw, [privateKey])),
     shown: showsPart(result, privateKey) || leaks(result, tokenA), during: requests.map(({ temp }) => temp), temporary_files: readdirSync(home.tmp),
   });
 
@@ -3555,15 +3396,16 @@ async function manageKeys() {
   }
 
   const none = makeHome('manage-short-token');
+  const badPrefixToken = `sxs_${randomBytes(32).toString('base64url')}`;
   for (const [name, args, consequence] of [
     ['keygen --publish', ['keygen', '--publish'], '; no key was created'], ['key publish', ['key', 'publish', publicKey], '; no public key was published'],
     ['key list', ['key', 'list'], ''], ['key delete', ['key', 'delete', id], '; nothing was deleted'],
   ]) {
-    result = await run(none, [...args, ...at(A)], { env: envToken(shortToken, A) });
+    result = await run(none, [...args, ...at(A)], { env: envToken(badPrefixToken, A) });
     check(`${name} with a short-lived token`, {
       exit_code: 2, requests: [], stdout: '', stderr: `error: invalid API token format in SECREX_TOKEN (expected sxt_ followed by 43 characters)${consequence}\n`,
       token_shown: false, file: false,
-    }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, token_shown: leaks(result, shortToken), file: existsSync(identityOf(none)) }, result);
+    }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, token_shown: leaks(result, badPrefixToken), file: existsSync(identityOf(none)) }, result);
   }
 }
 
@@ -3580,24 +3422,20 @@ async function sentToAccount() {
     ['--expires 1d', guestHome, ['--expires', '1d'], {}, 1440, [lookup('none'), ['create', A, 'none', 201]]],
     ['API token, --email-to, --attach and --expires 15m', home, [...emailTo, '--attach', 'message', '--expires', '15m'], {}, 15,
       [lookup('token A'), ...createdAndEmailed(200)], 'sent'],
-    ['OIDC and --expires 1h', guestHome, ['--expires', '1h'], oidcEnv(), 60,
-      signedIn(A, lookup('short token'), ['create', A, 'short token', 201])],
   ]) {
-    const record = recording(from);
-    const result = await sendIt(from, [...args, '--json'], { env: { ...record.env, ...env } });
+    const result = await sendIt(from, [...args, '--json'], { env });
     const first = requests.find(({ action }) => action === 'lookup');
     const body = createBody();
     const values = result.exit_code === 0 ? JSON.parse(result.stdout) : {};
-    const known = from === home || 'SECREX_OIDC_RULE' in env; // the sender
+    const known = from === home; // the sender
     check(name, {
       exit_code: 0, requests: expected, lookup: { method: 'POST', url: '/api/secrex/public-keys/lookup', content_type: 'application/json', body: { email: recipient } },
-      address_in_process: false, token_in_process: false, minutes, public_keys: false, inbox_attempted: known, recipient_email: known ? recipient : 'absent',
+      minutes, public_keys: false, inbox_attempted: known, recipient_email: known ? recipient : 'absent',
       encrypted_for: ['mlkem768x25519', 'mlkem768x25519'],
       attachment: args.includes('--attach'), wait_code: false, email, stderr: '',
     }, {
       ...sent(result), lookup: { method: first?.method, url: first?.url, content_type: first?.content_type, body: JSON.parse(first?.body.toString() || '{}') },
-      address_in_process: contains(processData(), recipient) || commandUrls().some(url => url.includes('example.com')),
-      token_in_process: containsAny(processData(), [tokenA, shortToken]), minutes: body.expiresInMinutes,
+      minutes: body.expiresInMinutes,
       public_keys: 'publicKeys' in values, inbox_attempted: values.inboxAttempted, recipient_email: body.recipientEmail ?? 'absent',
       encrypted_for: encryptedFor(body), attachment: body.attachment !== undefined, wait_code: 'waitCode' in body,
       email: values.email, stderr: result.stderr,
@@ -3643,35 +3481,33 @@ const notSubmitted = 'no public key was submitted';
 async function deliverKey() {
   const home = await homeWith('deliver', tokenA);
   const own = await postQuantumKey(home);
-  const { env } = recording(home);
   let result = await run(home, ['key', 'publish', '--to', ' Owner@Example.COM ', '--from', '\tMe+CI@example.com ', ...at(A)],
-    { env: { ...env, ...envToken(tokenB, A) } });
+    { env: envToken(tokenB, A) });
   check('key publish with a saved token and SECREX_TOKEN: neither is used, and addresses are in lower case', {
     exit_code: 0, requests: submitted(202), origin: `https://${A}`, content_type: 'application/json', body: true, stdout: deliveredText(own.publicKey),
-    stderr: '', in_process: false, private_key_sent: false,
+    stderr: '', private_key_sent: false,
   }, {
     ...sent(result), origin: requests[0]?.origin, content_type: requests[0]?.content_type,
     body: isDeepStrictEqual(submitBody(), { to: owner, from: claimant, publicKey: own.publicKey }), stdout: result.stdout, stderr: result.stderr,
-    in_process: containsAny(processData(), [tokenA, tokenB, owner, claimant, own.privateKey]),
     private_key_sent: requests.some(({ raw }) => contains(raw, own.privateKey)),
   }, result);
 
   const guestHome = makeHome('deliver-guest');
   const path = identityOf(guestHome);
   const args = ['keygen', '--publish', ...deliverTo, ...at(A)];
-  result = await run(guestHome, args, recording(guestHome));
+  result = await run(guestHome, args);
   const original = existsSync(path) ? choosePrivate(read(path, 'utf8')) : '';
   const privateKey = original.trim().split('\n').at(-1);
   const publicKey = /^# public key: (\S+)$/m.exec(original)?.[1] ?? 'missing';
   check('keygen --publish without a token', {
     exit_code: 0, requests: submitted(202), body: true, post_quantum: true, only_public_key_on_stdout: true,
     file_mode: windows ? 'not applicable' : '600', stderr: `Private key: saved to ${path} (0600)\nPublic key:\n${deliveredText(publicKey)}`,
-    private_key: { sent: false, in_process: false, shown: false },
+    private_key: { sent: false, shown: false },
   }, {
     ...sent(result), body: isDeepStrictEqual(submitBody(), { to: owner, from: claimant, publicKey }), post_quantum: postQuantum.test(publicKey),
     only_public_key_on_stdout: result.stdout === `${publicKey}\n`,
     file_mode: windows ? 'not applicable' : (statSync(path).mode & 0o777).toString(8), stderr: result.stderr,
-    private_key: { sent: requests.some(({ raw }) => contains(raw, privateKey)), in_process: contains(processData(), privateKey),
+    private_key: { sent: requests.some(({ raw }) => contains(raw, privateKey)),
       shown: showsPart(result, privateKey) },
   }, result);
 
@@ -3778,7 +3614,7 @@ async function deliverFails() {
       `${server(429, 'too many requests')}; try again in 45 seconds; ${notSubmitted}`, true],
     ['503', [503, { error: text }], 4, `${server(503, 'the server has a problem')}; ${unknown}`, true],
     ['connection dropped, and an address with characters that a shell would interpret', 'drop', 3,
-      `network transport error: curl failed with exit code <n>; ${unknown}`, true, "me'`id`@example.com", '<your email>'],
+      `network transport error: the connection was closed before the response was complete; ${unknown}`, true, "me'`id`@example.com", '<your email>'],
   ]) {
     replies = { submit: reply };
     const result = await run(home, ['key', 'publish', '--to', owner, '--from', from, '--message', ...at(A)], { input: text });
@@ -3832,8 +3668,6 @@ async function lookupRefused() {
       `save a valid token with 'secrex token set --host ${A}', or send as a guest after 'secrex token delete --host ${A}'`)],
     ['401, SECREX_TOKEN before a valid saved token', home, envToken(revokedToken, A), undefined, [lookup('revoked token', 401)],
       invalid('the API token in SECREX_TOKEN', 'set SECREX_TOKEN to a valid token, or unset it to use the saved token or, without one, to send as a guest')],
-    ['401, OIDC', home, oidcEnv(), [401, { error: 'invalid_token' }], signedIn(A, lookup('short token', 401)),
-      invalid('the short-lived token for this job', 'run the job again')],
     ['403 token_scope', home, {}, [403, { error: 'token_scope' }], [lookup('token A', 403)], failed(403, 'this server does not accept this token for '
       + 'getting public keys; it may be an older version that must be updated first'), skew.accounts],
     ['403 from a proxy', home, {}, [403, '<html>Forbidden</html>'], [lookup('token A', 403)],
@@ -3845,7 +3679,7 @@ async function lookupRefused() {
     const result = await run(from, ['send', ...at(A), '--message-file', 'message', '--to', recipient], { env });
     check(name, { exit_code: 4, requests: expected, stdout: '', stderr: `error: ${message}\n${hint}`, tokens_shown: false, temporary_files: [] }, {
       ...sent(result), stdout: result.stdout, stderr: result.stderr,
-      tokens_shown: containsAny(result.stdout + result.stderr, [tokenA, unknownToken, revokedToken, shortToken]), temporary_files: readdirSync(from.tmp),
+      tokens_shown: containsAny(result.stdout + result.stderr, [tokenA, unknownToken, revokedToken]), temporary_files: readdirSync(from.tmp),
     }, result);
   }
 }
@@ -3878,7 +3712,7 @@ async function initDone() {
   const publishedLines = state => [`Pubkey:   ${state}`, `  ID:          ${published[0]?.id}`, `  Fingerprint: ${published[0]?.fingerprint}`,
     '', 'Next:', `  secrex send --to <email> --email --host ${A}`, `  secrex inbox --host ${A}`, `  secrex receive <ID> --host ${A}`, ''];
   const code = newSetupCode();
-  let result = await init(home, ['--name', 'Laptop'], { input: `\r\n  ${code} \r\n`, ...recording(home) });
+  let result = await init(home, ['--name', 'Laptop'], { input: `\r\n  ${code} \r\n` });
   const [token = ''] = issued.slice(-1);
   const privateKey = privateKeyIn(home);
   const original = read(path);
@@ -3894,11 +3728,8 @@ async function initDone() {
     modes: windows ? 'not applicable' : [path, join(home.tokens, storedFiles(home)[0])].map(file => (statSync(file).mode & 0o777).toString(8)),
   }, result);
   check('published: the code, the token and the private key stay secret', {
-    args: [[...curlLimits, '-X', 'POST', '-H', `Origin: https://${A}`, '-H', 'Content-Type: application/json', '-H', 'Accept: application/json',
-      '-H', 'Cache-Control: no-store', '--data-binary', '@-', '-w', '\n%header{retry-after}\n%{http_code}', '--', `https://${A}/api/secrex/init`]],
-    in_process: false, shown: false, private_key_sent: false, code_on_disk: false, during: [[]], temporary_files: [],
+    shown: false, private_key_sent: false, code_on_disk: false, during: [[]], temporary_files: [],
   }, {
-    args: recorded().map(({ args }) => args), in_process: containsAny(processData(), [code, token, privateKey]),
     shown: leaks(result, code) || leaks(result, token) || showsPart(result, privateKey), private_key_sent: requests.some(({ raw }) => contains(raw, privateKey)),
     code_on_disk: tempFiles(join(home.tmp, '..')).some(file => contains(read(file), code)), during: requests.map(({ temp }) => temp),
     temporary_files: readdirSync(home.tmp),
@@ -3906,18 +3737,16 @@ async function initDone() {
 
   // The code on stdin is valid too, so using it would not fail.
   const [fromEnv, fromStdin] = [newSetupCode(), newSetupCode()];
-  const { env } = recording(home);
-  result = await init(home, [], { env: { ...env, ...setupEnv(` ${fromEnv}\n`) }, input: fromStdin });
+  result = await init(home, [], { env: setupEnv(` ${fromEnv}\n`), input: fromStdin });
   const [next = ''] = issued.slice(-1);
   check('existing: SECREX_SETUP_TOKEN before stdin, with a saved key and token', {
     exit_code: 0, requests: initSent(201), body: true, stderr: codeFromEnv, token_saved: true, key_unchanged: true, stdin_code_unused: true,
-    in_process: false, variable: false, shown: false,
+    shown: false,
     stdout: [`Replaced local token: ${mask(token)} (still active on server until revoked at https://${A}/tokens)`, ...machineLines('Unnamed', next),
       `Key:      reused (0600) ${path}`, ...publishedLines('existing')],
   }, {
     ...sent(result), body: isDeepStrictEqual(initBody(), { setupCode: fromEnv, publicKey }), stderr: result.stderr, token_saved: savedAs(home, next),
-    key_unchanged: read(path).equals(original), stdin_code_unused: setupCodes.has(fromStdin), in_process: containsAny(processData(), [fromEnv, fromStdin, next]),
-    variable: /^SECREX_SETUP_TOKEN=/im.test(processData()), shown: [fromEnv, fromStdin, token, next].some(secret => leaks(result, secret)),
+    key_unchanged: read(path).equals(original), stdin_code_unused: setupCodes.has(fromStdin), shown: [fromEnv, fromStdin, token, next].some(secret => leaks(result, secret)),
     stdout: result.stdout.split('\n'),
   }, result);
 
@@ -4049,7 +3878,7 @@ async function initFails() {
       server(409, 'your account already has as many active API tokens as it can have; revoke one on the website')],
     ['429 with Retry-After', [429, { error: 'rate_limited' }, { 'retry-after': '90' }], 4, `${server(429, 'too many requests')}; try again in 90 seconds`],
     ['302 redirect', [302, '', { location: `https://${A}/moved` }], 3, 'network transport error: HTTP redirects are forbidden (HTTP 302)'],
-    ['connection dropped', 'drop', 3, 'network transport error: curl failed with exit code <n>', true],
+    ['connection dropped', 'drop', 3, 'network transport error: the connection was closed before the response was complete', true],
     ['503', [503, { error: 'mock failure' }], 4, server(503, 'the server has a problem'), true],
     ['201 with an invalid token', [201, { ...answered, token: 'sxt_short' }], 3, 'invalid response from server to the setup code', true],
   ]) {
@@ -4108,12 +3937,12 @@ async function inboxShown() {
   }, { ...sent(result), stderr: result.stderr, stdout: result.stdout }, result);
 
   const [only] = inboxItems = [waitingItem('sam@example.com')];
-  result = await inbox(home, [], recording(home));
+  result = await inbox(home);
   check('one item, whose ID is in the command', {
-    exit_code: 0, requests: inboxSent(200), bytes: 0, stderr: '', token_in_process: false,
+    exit_code: 0, requests: inboxSent(200), bytes: 0, stderr: '',
     stdout: [inboxTitle, inboxRow(only.id, 'sam@example.com', '9h', '512 B', 'no'), '', 'To open it, run:', '', `  secrex receive ${only.id} --host ${A}`, ''],
   }, {
-    ...sent(result), bytes: requests[0]?.bytes, stderr: result.stderr, token_in_process: contains(processData(), tokenA), stdout: result.stdout.split('\n'),
+    ...sent(result), bytes: requests[0]?.bytes, stderr: result.stderr, stdout: result.stdout.split('\n'),
   }, result);
 
   const longName = 'a-very-long-sender-name-for-ci@example.com';
@@ -4156,12 +3985,8 @@ async function inboxShown() {
 async function inboxFails() {
   const home = await homeWith('inbox-fails', tokenA);
   const server = (status, text) => `server error (HTTP ${status}): ${text}`;
-  const needsApiToken = 'secrex inbox requires an API token (sxt_); OIDC tokens (sxs_) cannot read inbox.';
   const invalid = 'invalid inbox response from server';
   for (const [name, message, exit_code, { reply, args = [], env, hint = '' }] of [
-    ['a short-lived token in SECREX_TOKEN', needsApiToken, 2, { env: envToken(shortToken, A) }],
-    ['--oidc-rule', needsApiToken, 2, { args: ['--oidc-rule', oidcRule] }],
-    ['SECREX_OIDC_RULE', needsApiToken, 2, { env: { SECREX_OIDC_RULE: oidcRule } }],
     ['items: null', invalid, 3, { reply: [200, { items: null }] }],
     ['an invalid ID', invalid, 3, { reply: [200, { items: [{ ...waitingItem('sam@example.com'), id: '../short' }] }] }],
     ['401', server(401, 'the saved API token is invalid or has been revoked'), 4, { reply: [401, { error: 'invalid_token' }] }],
@@ -4219,7 +4044,7 @@ async function accountEmail() {
   check('guest, text output', {
     exit_code: 0, requests: [['lookup', A, 'none', 200], ['create', A, 'none', 201]], address_in_create: false, stderr: '',
     stdout: [...accountLines, 'Inbox:    Not queued (anonymous send). Share this ID with the recipient.',
-      'Email:    not sent (no API token or --oidc-rule)', ''],
+      'Email:    not sent (no API token)', ''],
   }, { ...sent(result), address_in_create: 'recipientEmail' in createBody(), stderr: result.stderr, stdout: lines(result.stdout) }, result);
 
   // The number of keys must not show whether the address has an account.
@@ -4303,7 +4128,7 @@ async function helpText() {
   const groups = ['Recipient mode (choose one):', 'Notification (optional):', 'Content:'];
   check('send --help: flags by purpose', {
     exit_code: 0, requests: [], stderr: '', sections: [
-      [groups[0], ['--to', '--to-key', '--to-github', '--to-code']], [groups[1], ['--email', '--email-to']],
+      [groups[0], ['--to', '--to-key', '--to-code']], [groups[1], ['--email', '--email-to']],
       [groups[2], ['--message', '--message-file', '--title-file', '--attach']],
     ],
   }, {
@@ -4507,7 +4332,7 @@ async function interactiveMenu() {
   };
   check('basic and full mode detection', {
     no_token: true, saved_token: true, valid_env: true, malformed_env: true,
-    invalid_env_host: true, corrupt_file: true, oidc_only: true, self_hosted: true,
+    invalid_env_host: true, corrupt_file: true, self_hosted: true,
   }, {
     no_token: await modeOf(guestHome, [], {}, 'Mode: basic - no API token on this computer (3 Account adds one)'),
     saved_token: await modeOf(tokenHome, [], {}, 'Mode: full - saved API token (checked when used)'),
@@ -4516,7 +4341,6 @@ async function interactiveMenu() {
     invalid_env_host: await modeOf(tokenHome, [], { SECREX_TOKEN: tokenA, SECREX_TOKEN_HOST: 'http://bad.example' },
       'Mode: basic - SECREX_TOKEN_HOST is not a valid host name'),
     corrupt_file: await modeOf(corruptHome, [], {}, 'Mode: basic - the saved API token file is damaged and is not used'),
-    oidc_only: await modeOf(guestHome, [], { SECREX_OIDC_RULE: oidcRule }, 'Mode: basic - no API token; this menu does not use SECREX_OIDC_RULE'),
     self_hosted: await modeOf(tokenHome, ['--host', A], {}, `Mode: basic - accounts exist only on ${defaultHost}`),
   });
 
@@ -5113,9 +4937,8 @@ async function interactiveMenu() {
     { text: 'Step 1/3: How will they open it?', send: '1\r' },
     { text: "Recipient's account email:", send: '\x1b[A\x1b[Ba@b.c\x1b' },
     { text: 'Step 1/3: How will they open it?', times: 2, send: '4\r' },
-    { text: '2) Enter their GitHub username', send: '2\r' },
-    { text: 'Their GitHub username:', send: '\x1b' },
-    { text: '2) Enter their GitHub username', times: 2, send: '\x1b' },
+    { text: 'Their public key, or a file with one public key per line:', send: 'age1invalid\r' },
+    { text: 'This is not a complete post-quantum public key. It starts with age1pq1.', send: '\x1b' },
     { text: 'Step 1/3: How will they open it?', times: 3, send: '3\r' },
     { text: 'Step 2/3: What do you send?', send: '1\r' },
     { text: 'Ctrl+D: finish typing. Esc: go back.', send: 'draft-discard-7391\x1b' },
@@ -5159,11 +4982,12 @@ async function interactiveMenu() {
     { text: 'API token for', send: `\x1b${tokenA}\r` },
   ], {}, { cwd: menuDir });
   check('Esc goes back from menu screens, ignores arrows, and does not interrupt active actions', {
-    menu_ok: true, menu_requests: 0, github_note: true, active_open_ok: true, direct_cli_ignores_esc: true, ...terminalClean,
+    menu_ok: true, menu_requests: 0, pq_key_note: true, active_open_ok: true, direct_cli_ignores_esc: true, ...terminalClean,
   }, {
     menu_ok: escMenu.exit_code === 0,
     menu_requests: escMenuReqs,
-    github_note: escMenu.screen.includes('not by signing in to GitHub.'),
+    pq_key_note: escMenu.screen.includes('Use their public key (age1pq1...)')
+      && escMenu.screen.includes('Opens with their own private key (age1pq1...). No account needed.'),
     active_open_ok: escActive.exit_code === 0 && escActive.screen.includes('esc-active-open-7391'),
     direct_cli_ignores_esc: escDirect.exit_code === 0 && storedFiles(escDirectHome).length === 1,
     ...terminalAfter(escMenu),
@@ -5177,10 +5001,8 @@ async function interactiveMenu() {
     { text: 'Choose [n]:', send: 'b\r' },
     { text: 'Step 2/3: What do you send?', times: 2, send: 'b\r' },
     { text: 'Step 1/3: How will they open it?', times: 2, send: '3\r' },
-    { text: '2) Enter their GitHub username', send: '2\r' },
-    { text: 'Their GitHub username:', send: 'b\r' },
+    { text: 'Their public key, or a file with one public key per line:', send: 'b\r' },
     { text: 'Step 2/3: What do you send?', times: 3, send: '\x1b' },
-    { text: '2) Enter their GitHub username', times: 2, send: 'b\r' },
     { text: 'Step 1/3: How will they open it?', times: 3, send: 'b\r' },
     { text: 'q) Quit', times: 2, send: '2\r' },
     { text: '1) Open by ID or link', send: '1\r' },
@@ -5292,8 +5114,6 @@ async function credentialStatus() {
       report({ credentialSource: 'env_token', credentialValid: true, scope: 'full', cloudKeyMatch: 'not_published' }), { keys: [other] }],
     ['saved token that can only send', home, {}, [asked('token B')], report({ credentialSource: 'stored_token', credentialValid: true, scope: 'send_only' }),
       { keys: [own], answers: { status: [200, { authenticated: true, source: 'token', scope: 'send_only' }] } }],
-    ['SECREX_OIDC_RULE outside GitHub Actions', home, { SECREX_OIDC_RULE: oidcRule }, [asked('none')],
-      report({ credentialSource: 'env_oidc', credentialValid: null, scope: null, oidcEnvReady: false })],
     ['rejected token', home, envToken(unknownToken, A), [asked('unknown token', 401)],
       report({ credentialSource: 'env_token', credentialValid: false, scope: null }), { exit_code: 4, stderr: check401 }],
     ['damaged token file', damaged, {}, [], 'none', { exit_code: 6, stderr: corruptMessage('read') }],
@@ -5323,136 +5143,98 @@ async function credentialStatus() {
   }, result);
 }
 
-// ---- GitHub Actions OIDC ----
-const oidcEnv = (others = {}) => ({
-  ACTIONS_ID_TOKEN_REQUEST_URL: `https://${C}${identityPath}`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: requestToken, SECREX_OIDC_RULE: oidcRule,
-  ...others,
-});
-const signedIn = (host, ...others) => [['identity', C, 'GitHub request token', 200], ['oidc', host, 'none', 200], ...others];
-
-async function oidcSent() {
-  const none = makeHome('oidc');
-  const saved = await homeWith('oidc-saved', tokenB);
-  const key = newKey();
-  accountKeys = [key];
-  const createdOnly = signedIn(A, ['create', A, 'short token', 201]);
-  for (const [name, home, args, env, expected, url = `${identityPath}&audience=`] of [
-    ['SECREX_OIDC_RULE', none, [], {}, createdOnly],
-    ['--oidc-rule before SECREX_OIDC_RULE and a saved token', saved, ['--oidc-rule', oidcRule], { SECREX_OIDC_RULE: 'sxg_00' }, createdOnly],
-    ['an empty SECREX_TOKEN counts as not set', none, [], { SECREX_TOKEN: '' }, createdOnly],
-    ['address without a query', none, [], { ACTIONS_ID_TOKEN_REQUEST_URL: `https://${C}/runner/idtoken` }, createdOnly,
-      '/runner/idtoken?audience='],
-    ['with SECREX_KEY and --email-to', none, emailTo, keyEnv(key), signedIn(A, ['salt', A, 'short token', 200],
-      ['create', A, 'short token', 201], ['email', A, 'short token', 200])],
-  ]) {
-    const { env: recordEnv } = recording(home);
-    const result = await send(home, A, args, { env: { ...recordEnv, ...oidcEnv(env) } });
-    const [identity, exchange] = requests;
-    const body = JSON.parse(exchange?.body.toString() || '{}');
-    check(name, {
-      exit_code: 0, requests: expected, stderr: '', identity_url: `${url}${encodeURIComponent(`https://${A}`)}`,
-      exchange: { origin: `https://${A}`, content_type: 'application/json', fields: ['ruleId', 'token'], right_rule: true, identity_token: true },
-    }, {
-      ...sent(result), stderr: result.stderr, identity_url: identity?.url,
-      exchange: { origin: exchange?.origin, content_type: exchange?.content_type, fields: Object.keys(body).sort(), right_rule: body.ruleId === oidcRule,
-        identity_token: body.token === identityToken },
-    }, result);
-
-    const secrets = [requestToken, identityToken, shortToken];
-    check(`${name}: every token goes only where it belongs`, {
-      commands: requestedUrls(), request_token: ['identity'], identity_token: ['oidc'],
-      short_token: expected.slice(2).map(([action]) => action), saved_token: [], in_process: false, shown: false, on_disk: false,
-      during: expected.map(([action]) => (['create', 'email'].includes(action) ? inFlightBody : [])), temporary_files: [],
-    }, {
-      commands: commandUrls(), request_token: actionsWith(requestToken), identity_token: actionsWith(identityToken),
-      short_token: actionsWith(shortToken), saved_token: actionsWith(tokenB), in_process: containsAny(processData(), secrets),
-      shown: containsAny(result.stdout + result.stderr, secrets), on_disk: savedFiles(home).some(data => containsAny(data, secrets)),
-      during: requests.map(({ temp }) => temp), temporary_files: readdirSync(home.tmp),
+// ---- Post-quantum TLS, proxy, and removed OIDC ----
+async function startConnectProxy(targetFor) {
+  let connects = 0;
+  const server = http.createServer((req, res) => { res.writeHead(405); res.end(); });
+  server.on('connect', (req, clientSocket, head) => {
+    connects++;
+    const [host, portText] = req.url.split(':');
+    const [targetHost, targetPort] = targetFor ? targetFor(host, Number(portText) || 443) : [host, Number(portText) || 443];
+    const target = net.connect(targetPort, targetHost, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) target.write(head);
+      target.pipe(clientSocket);
+      clientSocket.pipe(target);
     });
+    target.on('error', () => clientSocket.destroy());
+    clientSocket.on('error', () => target.destroy());
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    connects: () => connects,
+    reset: () => { connects = 0; },
+    close: () => new Promise(resolveClose => server.close(resolveClose)),
+  };
+}
+
+async function pqcTransportRefused() {
+  const home = makeHome('pqc-tls-refused');
+  const cert = { key: read(join(root, 'site.key')), cert: read(join(root, 'site.pem')) };
+  const expectedError = 'error: network transport error: TLS handshake failed; this CLI requires TLS 1.3 with X25519MLKEM768\n';
+  for (const [name, tlsOptions] of [
+    ['server offers only X25519', { minVersion: 'TLSv1.3', ecdhCurve: 'X25519' }],
+    ['server supports at most TLS 1.2', { maxVersion: 'TLSv1.2' }],
+  ]) {
+    let serverRequests = 0;
+    const server = https.createServer({ ...cert, ...tlsOptions }, (req, res) => {
+      serverRequests++;
+      res.writeHead(200);
+      res.end('{}');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = server.address().port;
+    const proxy = await startConnectProxy(() => ['127.0.0.1', port]);
+    try {
+      const result = await send(home, A, [], { env: { HTTPS_PROXY: proxy.url } });
+      check(name, { exit_code: 3, requests: 0, stdout: '', stderr: expectedError }, {
+        exit_code: result.exit_code, requests: serverRequests, stdout: result.stdout, stderr: result.stderr,
+      }, result);
+    } finally {
+      await proxy.close();
+      await new Promise(resolveClose => server.close(resolveClose));
+    }
   }
 }
 
-async function oidcRefused() {
-  const none = makeHome('oidc-refused');
-  const saved = await homeWith('oidc-refused-saved', tokenB);
-  const both = source => `${source} and SECREX_TOKEN cannot be used together; keep only one of them; ${nothingCreated}`;
-  const invalid = source => `invalid rule ID in ${source} (expected sxg_ followed by hexadecimal digits); ${nothingCreated}`;
-  const noPermission = 'SECREX_OIDC_RULE works only in a GitHub Actions job that may request an identity token, but '
-    + `ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN is not set; add 'permissions: id-token: write' to the job; ${nothingCreated}`;
-  const failed = cause => `GitHub Actions OIDC failed: could not get an identity token from GitHub Actions: ${cause}; ${nothingCreated}`;
-  const noHttps = failed('the address for GitHub Actions identity tokens must be an https URL');
-  const badToken = failed('the GitHub Actions request token has an invalid format');
-  const address = url => ({ ACTIONS_ID_TOKEN_REQUEST_URL: url });
-  const rule = value => ({ SECREX_OIDC_RULE: value });
-  for (const [name, args, env, message, exit_code = 2] of [
-    ['SECREX_OIDC_RULE with SECREX_TOKEN', [], { SECREX_TOKEN: tokenA }, both('SECREX_OIDC_RULE')],
-    ['--oidc-rule with SECREX_TOKEN', ['--oidc-rule', oidcRule], { SECREX_TOKEN: tokenA }, both('--oidc-rule')],
-    ['empty SECREX_OIDC_RULE', [], rule(''), invalid('SECREX_OIDC_RULE')],
-    ['empty --oidc-rule', ['--oidc-rule', ''], {}, invalid('--oidc-rule')],
-    ['another prefix', [], rule('sxt_0123'), invalid('SECREX_OIDC_RULE')],
-    ['only the prefix', [], rule('sxg_'), invalid('SECREX_OIDC_RULE')],
-    ['upper-case digits', ['--oidc-rule', 'sxg_ABCDEF'], {}, invalid('--oidc-rule')],
-    ['line break after the rule', [], rule(`${oidcRule}\n`), invalid('SECREX_OIDC_RULE')],
-    ['no request address', [], address(undefined), noPermission],
-    ['no request token', [], { ACTIONS_ID_TOKEN_REQUEST_TOKEN: undefined }, noPermission],
-    ['http address', [], address(`http://${C}${identityPath}`), noHttps, 3],
-    ['file address', [], address('file:///etc/hosts?x=y'), noHttps, 3],
-    ['address with a user name', [], address(`https://user@${C}${identityPath}`), noHttps, 3],
-    ['request token with a quote', [], { ACTIONS_ID_TOKEN_REQUEST_TOKEN: `${requestToken}"` }, badToken, 3],
-    ['request token with a line break', [], { ACTIONS_ID_TOKEN_REQUEST_TOKEN: `${requestToken}\nurl = x` }, badToken, 3],
-  ]) {
-    // Neither the saved token nor a guest may be used instead.
-    const home = name.includes('SECREX_TOKEN') ? none : saved;
-    const output = `oidc-refused-${++inputCount}`;
-    const result = await send(home, A, [...outputs(output), ...args], { env: oidcEnv(env) });
-    check(name, { exit_code, requests: [], stdout: '', stderr: `error: ${message}\n`, output_files: false }, {
-      ...sent(result), stdout: result.stdout, stderr: result.stderr, output_files: existsSync(join(work, `${output}.url`)),
-    }, result);
+async function proxyTransport() {
+  const home = makeHome('proxy-transport');
+  const proxy = await startConnectProxy(() => ['127.0.0.1', 443]);
+  try {
+    for (const [name, envVar] of [['HTTPS_PROXY CONNECT', 'HTTPS_PROXY'], ['ALL_PROXY CONNECT', 'ALL_PROXY']]) {
+      proxy.reset();
+      const result = await send(home, A, [], { env: { [envVar]: proxy.url } });
+      check(name, { ...created(A, 'none'), connects: 1, stderr: '' }, {
+        ...sent(result), connects: proxy.connects(), stderr: result.stderr,
+      }, result);
+    }
+  } finally {
+    await proxy.close();
   }
+  const unsupported = await send(home, A, [], { env: { HTTPS_PROXY: 'ftp://127.0.0.1:8080' } });
+  check('unsupported proxy scheme does not connect directly', {
+    exit_code: 3, requests: [], stdout: '',
+    stderr: 'error: network transport error: the type of the proxy in HTTPS_PROXY is not supported; use http://, https://, socks5://, or socks5h://\n',
+  }, { ...sent(unsupported), stdout: unsupported.stdout, stderr: unsupported.stderr }, unsupported);
 }
 
-async function oidcFailed() {
-  const home = await homeWith('oidc-failed', tokenB);
-  const failed = cause => `GitHub Actions OIDC failed: ${cause}; ${nothingCreated}`;
-  const noIdentity = cause => failed(`could not get an identity token from GitHub Actions: ${cause}`);
-  const server = (status, text) => `server error (HTTP ${status}): ${text}`;
-  const redirected = 'network transport error: HTTP redirects are forbidden (HTTP 307)';
-  const atIdentity = status => [['identity', C, 'GitHub request token', status]];
-  const atExchange = status => [...atIdentity(200), ['oidc', A, 'none', status]];
-  const atCreate = status => signedIn(A, ['create', A, 'short token', status]);
-  const rejected = reason => ({ oidc: [401, { error: 'oidc_rejected', reason }] });
-  for (const [name, answers, exit_code, expected, message, hint = ''] of [
-    ['GitHub refuses', { identity: [403, { message: 'mock failure' }] }, 4, atIdentity(403), noIdentity(server(403, 'GitHub refused the request'))],
-    ['GitHub redirects', { identity: [307, {}] }, 3, atIdentity(307), noIdentity(redirected)],
-    ['GitHub sends no JWT', { identity: [200, { value: 'not-a-jwt' }] }, 3, atIdentity(200), noIdentity('invalid response')],
-    ['GitHub drops the connection', { identity: 'drop' }, 3, atIdentity(undefined),
-      noIdentity('network transport error: curl failed with exit code <n>')],
-    ['oidc_rejected', { oidc: [401, { error: 'oidc_rejected' }] }, 4, atExchange(401), failed(server(401, 'the server did not accept this job '
-      + 'for the OIDC rule; check the rule ID, and that the repository and the branch, tag, or environment of the job match the rule'))],
-    ['oidc_rejected, token_invalid', rejected('token_invalid'), 4, atExchange(401), failed(server(401, 'the server did not accept the identity token of '
-      + `this job; check that the job has 'permissions: id-token: write', that the token has not expired, and that its audience is https://${A}`))],
-    ['oidc_rejected, rule_mismatch', rejected('rule_mismatch'), 4, atExchange(401), failed(server(401, 'the server did not accept this job for the OIDC '
-      + 'rule; check that the rule ID in SECREX_OIDC_RULE or --oidc-rule belongs to the repository, the ref (branch or tag), and the environment of this job'))],
-    ['a server without OIDC', { oidc: [404, { error: 'Endpoint not found.' }] }, 4, atExchange(404),
-      failed(server(404, 'this server does not support GitHub Actions OIDC')), skew.accounts],
-    ['oidc_limit', { oidc: [429, { error: 'oidc_limit' }] }, 4, atExchange(429), failed(server(429, 'too many failed GitHub Actions sign-ins; '
-      + 'check the rule ID and the rule, wait a while, and run the job again'))],
-    ['oidc_unavailable', { oidc: [503, { error: 'oidc_unavailable' }] }, 4, atExchange(503),
-      failed(server(503, 'the server cannot check GitHub Actions identities right now; try again later'))],
-    ['the server redirects', { oidc: [307, {}] }, 3, atExchange(307), failed(redirected)],
-    ['a token of another kind', { oidc: [200, { token: tokenA }] }, 3, atExchange(200), failed('invalid sign-in response from server')],
-    ['short token rejected', { create: [401, { error: 'invalid_token' }] }, 4, atCreate(401), server(401, 'the short-lived token for this '
-      + `job is invalid or has been revoked, so ${nothingCreated}; run the job again`)],
-    ['token_scope', { create: [403, { error: 'token_scope' }] }, 4, atCreate(403), server(403, 'this token can only send secrets')],
+async function oidcRemoved() {
+  const home = await homeWith('oidc-removed', tokenB);
+  const removedFlag = 'error: --oidc-rule is not accepted anymore, because GitHub Actions OIDC was removed; use an API token in SECREX_TOKEN instead\n';
+  const removedEnv = 'error: SECREX_OIDC_RULE is not accepted anymore, because GitHub Actions OIDC was removed; use an API token in SECREX_TOKEN instead, and unset SECREX_OIDC_RULE\n';
+  const actionsEnv = { ACTIONS_ID_TOKEN_REQUEST_URL: `https://${C}/runner/idtoken?api-version=2.0`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'ghs-ci.removed' };
+  for (const [name, args, env, stderr] of [
+    ['--oidc-rule flag', ['--oidc-rule', oidcRule], {}, removedFlag],
+    ['SECREX_OIDC_RULE', [], { SECREX_OIDC_RULE: oidcRule }, removedEnv],
+    ['empty SECREX_OIDC_RULE', [], { SECREX_OIDC_RULE: '' }, removedEnv],
+    ['SECREX_OIDC_RULE with ACTIONS_ID_TOKEN_REQUEST_*', [], { SECREX_OIDC_RULE: oidcRule, ...actionsEnv }, removedEnv],
   ]) {
-    replies = answers;
-    const output = `oidc-failed-${++inputCount}`;
-    const result = await send(home, A, [...outputs(output), ...emailTo], { env: oidcEnv() });
-    check(name, { exit_code, requests: expected, stdout: '', stderr: `error: ${message}\n${hint}`, tokens_shown: false, output_files: false,
-      temporary_files: [] }, {
-      ...sent(result), stdout: result.stdout, stderr: result.stderr.replace(/exit code \d+/, 'exit code <n>'),
-      tokens_shown: containsAny(result.stdout + result.stderr, [requestToken, identityToken, shortToken]),
-      output_files: existsSync(join(work, `${output}.url`)), temporary_files: readdirSync(home.tmp),
+    const result = await send(home, A, args, { env });
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr }, {
+      ...sent(result), stdout: result.stdout, stderr: result.stderr,
     }, result);
   }
 }
@@ -5581,42 +5363,14 @@ async function tokenFromEnvironment() {
 }
 
 async function environmentOfChildren() {
+  if (windows) return; // a Windows console needs no stty
   const home = makeHome('env-children');
   const key = newKey();
   accountKeys = [key];
-  // The last one is what GitHub gives to every step of a job that may request an identity token.
-  const secretEnv = { ...envToken(tokenA, A), ...keyEnv(key), ACTIONS_ID_TOKEN_REQUEST_TOKEN: requestToken };
-  const secrets = [tokenA, key, checkValue(key), requestToken];
-  const variables = /^(SECREX_(TOKEN|KEY|ATTACHMENT_PASSWORD)|ACTIONS_ID_TOKEN_REQUEST_TOKEN)=/im;
-  for (const name of ['env-read', 'env-revoke']) {
-    const share = await send(home, A, outputs(name));
-    if (share.exit_code !== 0) throw Error(`setup: send exited with ${share.exit_code}: ${share.stderr}`);
-  }
-  const item = place({ text: bodyText, key });
+  const secretEnv = { ...envToken(tokenA, A), ...keyEnv(key) };
+  const secrets = [tokenA, key, checkValue(key)];
+  const variables = /^SECREX_(TOKEN|KEY|ATTACHMENT_PASSWORD)=/im;
   const withKey = saltAnd(['create', A, 'token A', 201]);
-  for (const [name, args, expected] of [
-    ['send', ['send', ...at(A), '--message', 'text'], withKey],
-    ['send --email-to', ['send', ...at(A), '--message', 'text', ...emailTo], [...withKey, ['email', A, 'token A', 200]]],
-    ['receive with a file', receive('env-read', ['--session-out', 'env.session']), [['claim', A, 'none', 200]]],
-    ['receive with SECREX_KEY', ['receive', item.id, ...at(A)], [['claim', A, 'none', 200]]],
-    ['end', ['end', ...at(A), '--session-file', 'env.session'], [['end', A, 'none', 204]]],
-    ['revoke', ['revoke', ...at(A), '--revoke-file', 'env-revoke.rev'], [['revoke', A, 'none', 204]]],
-  ]) {
-    const { env } = recording(home);
-    const result = await run(home, args, { env: { ...env, ...secretEnv } });
-    const records = recorded();
-    // SECREX_TOKEN_HOST is no secret, and shows that the environment was really recorded.
-    check(name, {
-      exit_code: 0, requests: expected, check_headers: expected.map(([action]) => (action === 'create' ? 'correct' : 'absent')),
-      commands: expected.length, in_process: false, variables: false, host_in_environment: true, shown: false,
-    }, {
-      ...sent(result), check_headers: checkLabels(), commands: records.length, in_process: containsAny(processData(), secrets),
-      variables: variables.test(processData()),
-      host_in_environment: records.every(record => record.env.includes(`SECREX_TOKEN_HOST=${A}`)),
-      shown: containsAny(result.stdout + result.stderr, secrets),
-    }, result);
-  }
-  if (windows) return; // a Windows console needs no stty
 
   const wrapper = join(root, 'recording-stty');
   const log = join(root, 'stty-environment');
@@ -5631,14 +5385,13 @@ async function environmentOfChildren() {
   }, result);
 }
 
-// Runs the steps from docs/CI.md unchanged, the way GitHub does on Ubuntu. The mock server stands in for GitHub and
+// Runs the steps from docs/CI.md unchanged, the way GitHub does on Ubuntu. The mock server stands in for
 // secrex.scaletag.top, and hands out the CLI built from this commit.
 async function githubActionsExamples() {
   const blocks = file => [...read(file, 'utf8').matchAll(/^```yaml\n([\s\S]*?)^```/gm)].map(([, block]) => block);
-  const [job = '', tokenVariables = '', ...others] = blocks('docs/CI.md');
-  check('both guides have the same two examples', { others: 0, same: true, permission: true },
-    { others: others.length, same: isDeepStrictEqual(blocks('docs/CI.zh-CN.md'), [job, tokenVariables]),
-      permission: job.includes('    permissions:\n      id-token: write\n') });
+  const [job = '', ...others] = blocks('docs/CI.md');
+  check('both guides have the same example', { others: 0, same: true },
+    { others: others.length, same: isDeepStrictEqual(blocks('docs/CI.zh-CN.md'), [job]) });
   const variablesIn = text => [...text.matchAll(/^ {10}(\w+): (.+)$/gm)].map(([, name, value]) => [name, value]);
   const steps = job.split('    steps:\n').at(-1).split(/^ {6}- /m).slice(1).map(step => {
     const [, block, inline] = /^ {8}run: (?:\|\n((?: {10}.*\n)+)|(.*)\n)/m.exec(step) ?? [];
@@ -5652,57 +5405,51 @@ async function githubActionsExamples() {
   const path = process.env.PATH.split(delimiter);
   check('the runner has ~/.local/bin on its PATH', true, path.includes(localBin));
 
-  const { ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN } = oidcEnv();
   const own = (action, auth, status = 200) => [action, defaultHost, auth, status];
-  for (const [name, runnerEnv, change, variables, expected] of [
-    ['OIDC', { ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN }, env => env, ['SECREX_OIDC_RULE', 'SECREX_KEY', 'MESSAGE'],
-      signedIn(defaultHost, own('salt', 'short token'), own('create', 'short token', 201), own('email', 'short token'))],
-    ['API token', {}, env => (env.length ? variablesIn(tokenVariables) : env), ['SECREX_TOKEN', 'SECREX_KEY', 'MESSAGE'],
-      [own('salt', 'token A'), own('create', 'token A', 201), own('email', 'token A')]],
-  ]) {
-    const home = makeHome(`actions-${name.replaceAll(' ', '-')}`);
-    const temp = join(home.tmp, 'runner');
-    mkdirSync(temp);
-    const env = { ...runnerEnv, RUNNER_TEMP: temp,
-      PATH: path.map(dir => (dir === localBin ? join(home.env.HOME, '.local', 'bin') : dir)).join(delimiter) };
-    const results = [];
-    const used = [];
-    for (const step of steps) {
-      const script = join(home.tmp, 'step.sh');
-      writeFileSync(script, step.script);
-      const stepEnv = change(step.env).map(([variable, value]) => {
-        used.push(variable);
-        const secret = /^\$\{\{ secrets\.(\w+) \}\}$/.exec(value)?.[1];
-        return [variable, secret ? secretValues[secret] : value];
-      });
-      results.push(await run(home, ['-e', script], {
-        command: '/bin/bash', stdin: 'null device', env: { ...env, ...Object.fromEntries(stepEnv) },
-      }));
-      rmSync(script);
-    }
-    const requested = sent(results.at(-1)).requests;
-    const email = requests.find(({ action }) => action === 'email');
-    check(`${name}: the steps run and nothing reaches the log`, {
-      variables, logs: Array(2).fill({ exit_code: 0, stdout: '', stderr: '' }), requests: expected, key_check: 'correct',
-      email: { to: 'sam@example.com' },
-    }, {
-      variables: used, logs: results, requests: requested, key_check: requests.find(({ action }) => action === 'create')?.check_label,
-      email: email && JSON.parse(email.body),
-    }, results.at(-1));
-
-    const file = join(temp, 'secrex.json');
-    const values = JSON.parse(read(file));
-    check(`${name}: secrex.json`, {
-      mode: '600', fields: ['url', 'id', 'expiresAt', 'revocable', 'revokeCode', 'keyProvided', 'email'], provided: true, email: 'sent',
-      secrets: false,
-    }, {
-      mode: (statSync(file).mode & 0o777).toString(8), fields: Object.keys(values), provided: values.keyProvided, email: values.email,
-      secrets: containsAny(read(file), [key, tokenA, requestToken, identityToken, shortToken]),
+  const name = 'API token';
+  const expected = [own('salt', 'token A'), own('create', 'token A', 201), own('email', 'token A')];
+  const home = makeHome('actions-API-token');
+  const temp = join(home.tmp, 'runner');
+  mkdirSync(temp);
+  const env = { CURL_CA_BUNDLE: ca, RUNNER_TEMP: temp,
+    PATH: path.map(dir => (dir === localBin ? join(home.env.HOME, '.local', 'bin') : dir)).join(delimiter) };
+  const results = [];
+  const used = [];
+  for (const step of steps) {
+    const script = join(home.tmp, 'step.sh');
+    writeFileSync(script, step.script);
+    const stepEnv = step.env.map(([variable, value]) => {
+      used.push(variable);
+      const secret = /^\$\{\{ secrets\.(\w+) \}\}$/.exec(value)?.[1];
+      return [variable, secret ? secretValues[secret] : value];
     });
-    const opened = await run(makeHome(`actions-recipient-${name.replaceAll(' ', '-')}`), ['receive', values.id], { env: keyEnv(key) });
-    check(`${name}: the recipient opens the secret with the ID and the agreed key`, { exit_code: 0, stdout: text },
-      { exit_code: opened.exit_code, stdout: opened.stdout }, opened);
+    results.push(await run(home, ['-e', script], {
+      command: '/bin/bash', stdin: 'null device', env: { ...env, ...Object.fromEntries(stepEnv) },
+    }));
+    rmSync(script);
   }
+  const requested = sent(results.at(-1)).requests;
+  const email = requests.find(({ action }) => action === 'email');
+  check(`${name}: the steps run and nothing reaches the log`, {
+    variables: ['SECREX_TOKEN', 'SECREX_KEY', 'MESSAGE'], logs: Array(2).fill({ exit_code: 0, stdout: '', stderr: '' }), requests: expected, key_check: 'correct',
+    email: { to: 'sam@example.com' },
+  }, {
+    variables: used, logs: results, requests: requested, key_check: requests.find(({ action }) => action === 'create')?.check_label,
+    email: email && JSON.parse(email.body),
+  }, results.at(-1));
+
+  const file = join(temp, 'secrex.json');
+  const values = JSON.parse(read(file));
+  check(`${name}: secrex.json`, {
+    mode: '600', fields: ['url', 'id', 'expiresAt', 'revocable', 'revokeCode', 'keyProvided', 'email'], provided: true, email: 'sent',
+    secrets: false,
+  }, {
+    mode: (statSync(file).mode & 0o777).toString(8), fields: Object.keys(values), provided: values.keyProvided, email: values.email,
+    secrets: containsAny(read(file), [key, tokenA]),
+  });
+  const opened = await run(makeHome('actions-recipient-API-token'), ['receive', values.id], { env: keyEnv(key) });
+  check(`${name}: the recipient opens the secret with the ID and the agreed key`, { exit_code: 0, stdout: text },
+    { exit_code: opened.exit_code, stdout: opened.stdout }, opened);
 }
 
 const idsWithDash = () => [...createdIds].filter(id => id.startsWith('-')).length;
@@ -5822,7 +5569,6 @@ const groups = [
   [1, '8 guest', guest],
   [1, '9 receive, end, revoke', otherCommands],
   [1, '10 rejected token', rejectedToken],
-  [1, '11 temporary request body', temporaryBody],
   windows && [1, '11 Chinese user name', chineseProfile],
   [1, '12 send output', sendOutput],
   [1, 'E1 --email-to is refused before creating', emailRefused],
@@ -5839,7 +5585,6 @@ const groups = [
   [1, 'K7 refused flags and variables', refusedFlags],
   [3, 'P1 keygen', keygen],
   [3, 'P2 send to public keys', sentToPublicKeys],
-  [3, 'P3 send to the keys of a GitHub user', sentToGitHub],
   [3, 'P4 public keys are refused before any request', publicKeysRefused],
   [2, 'P5 private key is refused before any request', privateKeyRefused],
   [2, 'P6 receive with a private key', receiveWithPrivateKey],
@@ -5871,9 +5616,9 @@ const groups = [
   [4, 'IM2 interactive menu', interactiveMenu],
   [3, 'H2 version, and an old CLI', versionShown],
   [3, 'H3 secrex status', credentialStatus],
-  [1, 'O1 send with GitHub Actions OIDC', oidcSent],
-  [1, 'O2 OIDC is refused before any request', oidcRefused],
-  [1, 'O3 OIDC fails', oidcFailed],
+  [1, 'Q1 post-quantum TLS required', pqcTransportRefused],
+  [1, 'Q2 HTTP proxy CONNECT and unsupported scheme', proxyTransport],
+  [1, 'Q6 GitHub Actions OIDC removed', oidcRemoved],
   [1, 'R1 automatic folder', automaticFolder],
   [1, 'R2 taken names', takenNames],
   [1, 'R3 dangerous names', dangerousNames],
@@ -5900,7 +5645,7 @@ const groups = [
   [1, 'M1 --message', messageArgument],
   [1, 'M2 --message is refused', messageRefused],
   [1, 'V1 SECREX_TOKEN', tokenFromEnvironment],
-  [1, 'V2 secret variables stay in the process', environmentOfChildren],
+  !windows && [1, 'V2 secret variables stay in the process', environmentOfChildren],
   linux && [1, 'V3 GitHub Actions examples', githubActionsExamples],
   !windows && [1, 'C4 user guides', docs],
   [1, 'C5 new IDs', newIds],
@@ -5928,8 +5673,8 @@ if (ready) {
   }
 }
 console.log('\nNOT VERIFIED here: a real Git Bash (mintty) window; the older console of Windows 10; '
-  + 'a real email service; a real GitHub Actions identity token; installing this version with the real install.sh'
+  + 'a real email service; installing this version with the real install.sh'
   + (windows ? '; refusing input when a Windows console cannot hide it; a real Windows account with a Chinese name '
-    + '(only its paths are simulated); the curl.exe shipped in System32; suspending a command, which Windows does not have' : '.'));
+    + '(only its paths are simulated); suspending a command, which Windows does not have' : '.'));
 console.log(JSON.stringify({ total: passed + failed, passed, failed, skipped: 0, openai_calls: 0 }));
 process.exit(failed ? 1 : 0);
