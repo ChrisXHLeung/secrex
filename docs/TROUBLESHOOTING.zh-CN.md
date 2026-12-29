@@ -92,7 +92,8 @@
 | `only post-quantum public keys (age1pq1...) are accepted` | 收件人用 `secrex keygen` 生成密钥对。以 `age1` 但不是 `age1pq1` 开头的公钥，以及 SSH 公钥，不能再用来发送。 |
 | `there are too many public keys` | 一封密信最多用 28 个公钥。分成几封密信，每封用一部分公钥。 |
 | `--to-github was removed` | GitHub 上的公钥是 SSH 公钥。请用 `--to-key`，写以 `age1pq1` 开头的公钥。 |
-| 运行 `secrex keygen` 后出现 `already exists and was not changed` | 这个位置已经有私钥，它的公钥在以 `# public key:` 开头的那一行。要生成另一对密钥，用 `--out`。 |
+| 运行 `secrex keygen` 后出现 `already exists and was not changed` | 这个位置已经有私钥，它的公钥在以 `# public key:` 开头的那一行。要生成另一对密钥，用 `--out`。带 `--publish` 时，命令会[询问](CLI_GUIDE.zh-CN.md#使用或替换已有的私钥)是使用还是替换这个私钥，只有 `--out` 指定的文件已存在时才会这样结束。 |
+| 运行 `secrex keygen --publish` 后出现 `cannot be used and was not changed` 或 `is not a regular file and was not changed` | 这个位置的文件里没有可用的私钥，有几个不同的私钥，或者它是符号链接或文件夹。没有提交任何公钥。`--out` 可以把密钥对生成在别的文件里。 |
 | `no private key for this secret was found` | 用 `--identity` 指定存放私钥的文件。这条提示上面显示了默认位置，以及那里的私钥为什么没有用上。 |
 | `does not match any public key that this secret was sent to` | 换一个私钥，或问发件人用的是哪个公钥。 |
 | `only post-quantum private keys (AGE-SECRET-KEY-PQ-1...) are supported` | SSH 私钥和以 `AGE-SECRET-KEY-1` 开头的私钥不再可用。收件人用 `secrex keygen` 生成密钥对，发件人再把内容发给新的公钥。 |
@@ -106,7 +107,7 @@
 | 看到的提示或现象 | 含义和处理方法 |
 | --- | --- |
 | `no public key is published for` | 服务器为这个邮箱返回的公钥列表是空的。什么都没有发出，退出码是 `4`。`secrex.scaletag.top` 不会这样回答，见下一条。 |
-| `secrex send --to` 发送成功，但没有人能打开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥，也没有用到你的账户为它确认过的公钥。这时确认过的指纹不属于收件人。收件人先用 `secrex init` 或在网站上发布公钥，或者[向你的账户投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)并由你确认，然后你重新发送内容。只有用你账户的 token 发送时，才会用到确认过的公钥。 |
+| `secrex send --to` 发送成功，但没有人能打开密信 | 一种可能的原因：邮箱写错了，或对方没有发布公钥，也没有用到你的账户为这个邮箱确认过的公钥。这时服务器会返回一个诱饵公钥，命令显示发送成功，但没有人能解开。收件人先用 `secrex init` 或在网站上发布公钥，或者[向你的账户投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)并由你确认，然后你重新发送内容。只有用你账户的 token 发送时，才会用到确认过的公钥。 |
 | `secrex send --to` 发送成功，但收件人的私钥不匹配 | 一种可能的原因：你的账户为这个邮箱确认过公钥，而收件人用的是另一个私钥。`secrex send` 不会显示这一点。密信过期之前，与确认过的公钥对应的私钥仍然能打开它：`secrex receive <ID> --identity <path>`。如果收件人已经没有这个私钥，就用同一个邮箱重新[投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)，由你确认，然后你重新发送内容。收件人只把公钥发布到自己的账户没有用，因为你的账户只会取得确认过的那一个。 |
 | `--expires can be at most 1d with --to` | 改用 `15m`、`1h` 或 `1d`，或不写 `--expires`。 |
 | `Choose one recipient mode` | 密信没有发出。`--to`、`--to-key` 和 `--to-code` 只能选一种。 |
@@ -115,16 +116,13 @@
 | `HTTP 401` 之后有 `so no secret was created` | 服务器不接受 token，`secrex send --to` 在查询公钥时就会这样。提示里写了怎样更换 token。 |
 | `this server does not accept this token for getting public keys` | 什么都没有发出。服务器版本较旧。 |
 | `this server does not support public keys of accounts` | 你连接的是开源 Server，或版本较旧。可以用 `--to-key` 或 `--to-code`。 |
-| `This command submits the public key without creating a new pair` | 密钥对已经保存。提示里的命令会提交它的公钥。 |
+| `This command submits the public key without creating a new pair` | 密钥对已经保存。提示里的命令会提交它的公钥。替换私钥之后，提示是 `without creating another pair`，并写明旧私钥的备份在哪里。 |
 | `it is not known whether the public key was submitted` | 没有收到服务器的回答，回答无效，或服务器出错。提示里的命令会再次提交同一个公钥。 |
 | `this server does not support delivering public keys with --to and --from` | 你连接的是开源 Server，或版本较旧。公钥没有提交。 |
 | `--message does not accept a value` 或 `the only argument can be a public key` | 什么都没有生成或提交。只写 `--message`，Secrex 会询问留言，或从 stdin 读取。 |
 | `does not change the public keys of your own account` | 账户的公钥在 <https://secrex.scaletag.top/public-keys> 添加和删除，`secrex init` 也会添加一个。 |
-| `no fingerprint is saved for sam@example.com on this computer, and there is no terminal to confirm one` | 加上 `--expect-fingerprint` 和收件人给的指纹，每个公钥写一次。没有发送。 |
-| `the fingerprints were not confirmed` | 回答不是 `y`。没有发送，也没有保存。 |
-| `does not match the saved fingerprints` | 收件人换了公钥，或者服务器给出的公钥不是收件人的。收件人电脑上 `secrex status` 显示的指纹可以说明是哪一种。`secrex pin delete sam@example.com` 删除已保存的指纹，下一次 `secrex send --to` 会重新询问。没有发送。 |
+| `pin was removed` | `secrex send --to` 不再保存指纹，所以没有可以显示或删除的记录。`--expect-fingerprint` 可以核对公钥。 |
 | `does not match --expect-fingerprint` | 服务器给出的公钥和指定的指纹不同。账户有几个公钥时，每个都要写一次这个选项。没有发送。 |
-| `failed to read the fingerprints for sam@example.com` | 保存的记录损坏或无法读取。记录损坏时，提示里有删除它的命令。没有发送。 |
 | `HTTP 401`，并提示 `is invalid, has expired, or has been revoked` | API token 不能再用。网站的 **API token** 页面会显示每个 token 的到期时间。在那里创建一个新的，用 `secrex token set` 保存。 |
 
 ## 设置电脑和收件箱

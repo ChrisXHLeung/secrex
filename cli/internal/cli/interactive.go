@@ -1003,9 +1003,6 @@ Sending in 3 steps:
   The options are email, expiry, an attachment, and files for the cancel code
   and the password. A new password is shown once after sending, or saved to
   the file.
-  The first send to an email address then shows the fingerprints of the public
-  keys from the server. Confirming them saves them on this computer (see
-  'secrex pin --help').
 
 In the menu:
   Number, then Enter   Choose. Enter alone takes the choice in [brackets]

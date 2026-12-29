@@ -136,7 +136,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	case "key":
 		return a.handleResult(a.runKey(ctx, rest, env))
 	case "pin":
-		return a.handleResult(a.runPin(rest))
+		return a.handleResult(errPinRemoved)
 	case "token":
 		return a.handleResult(a.runToken(rest))
 	case "status":
@@ -195,8 +195,7 @@ func (a *App) runHelp(args []string) int {
 		a.printKeyHelp(a.stdout())
 		return ExitOK
 	case "pin":
-		a.printPinHelp(a.stdout())
-		return ExitOK
+		return a.handleResult(errPinRemoved)
 	case "token":
 		a.printTokenHelp(a.stdout())
 		return ExitOK
@@ -216,7 +215,7 @@ func (a *App) runHelp(args []string) int {
 		a.printInteractiveHelp(a.stdout())
 		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, pin, keygen, end, revoke, verify-release, update, version, or -it)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, keygen, end, revoke, verify-release, update, version, or -it)\n")
 		return ExitUsage
 	}
 }
@@ -1217,7 +1216,6 @@ Usage:
   token    Save, check, or delete an API token *
   init     Connect this computer with a setup code from the website *
   key      List the public keys of your account *
-  pin      Show or delete the fingerprints saved for send --to *
   keygen   Create a key pair to receive without a password, or a preset key
 
 4 More:
@@ -1296,12 +1294,13 @@ Recipient mode (choose one):
 Public keys that the server returns:
   --to-code  The key must match the digits after the dot in the code. The
              server gets only the part before the dot
-  --to       The first time, you compare the fingerprints and confirm them.
-             They are saved on this computer. Later, any unknown key stops
-             the send (see 'secrex pin --help')
+  --to       Without --expect-fingerprint, the keys are used as the server
+             returns them. Whoever controls the server could return a key
+             of their own
   --expect-fingerprint <fingerprint>
-             A key that is accepted for --to: 64 hexadecimal digits, with or
-             without spaces. Can be repeated. Asks and saves nothing
+             Every key for --to must have one of these fingerprints, or
+             nothing is sent: 64 hexadecimal digits, with or without spaces.
+             Can be repeated
 
 Notification (optional):
   --email                 Email the ID to the --to address. Without it,
@@ -1358,7 +1357,7 @@ Exit codes:
   4  The server refused the request
   5  A public key from the server is not the expected one; nothing was
      created
-  6  Local file error, or damaged saved fingerprints
+  6  Local file error
   7  Created, but the email was not sent or not confirmed. The ID is shown
 `)
 }

@@ -240,7 +240,7 @@ The CLI connects only with TLS 1.3 and the post-quantum hybrid key exchange X255
 
 - **Accounts and API tokens**, saved on a computer with [`secrex init`](docs/CLI_GUIDE.md#set-up-a-computer) or `secrex token set`. The website lists the sent secrets and shows whether each was read.
 - **[`secrex status`](docs/CLI_GUIDE.md#check-this-computer)**, which checks the token and the public key of a computer.
-- **[Published public keys](docs/CLI_GUIDE.md#public-keys-of-an-account)**, to send with only the email address of an account. The first time, the CLI shows the fingerprints of the keys and saves the ones you confirm.
+- **[Published public keys](docs/CLI_GUIDE.md#public-keys-of-an-account)**, to send with only the email address of an account. The keys come from the server; with `--expect-fingerprint`, the CLI sends only if they have the fingerprint you give.
 - **[Public keys from people without an account](docs/CLI_GUIDE.md#deliver-a-public-key-without-an-account)**, which the owner of an account confirms on the website.
 - **[Inbox](docs/CLI_GUIDE.md#inbox)**, a list of the unread secrets that were sent to an account.
 - **[Email](docs/CLI_GUIDE.md#send-by-email)** to the recipient with the ID, without the password.

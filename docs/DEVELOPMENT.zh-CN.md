@@ -32,11 +32,10 @@ secrex/
 │   ├── cmd/secrex-verify/main.go # 核对发布文件，只用 Go 标准库
 │   └── internal/
 │       ├── archive/              # 打包附件，安全地解压 tar.gz
-│       ├── cli/                  # 子命令（send、receive、end、revoke、keygen、key、pin、inbox、init、token、verify-release、update、status、version、help）和退出码
+│       ├── cli/                  # 子命令（send、receive、end、revoke、keygen、key、inbox、init、token、verify-release、update、status、version、help）和退出码
 │       ├── client/               # Secrex v1 API 客户端
 │       ├── crypto/               # Argon2id 密钥派生、AES-256-GCM、预设 key 校验值、v2 和 v3 打包格式、内存擦除
 │       ├── filesafe/             # 0600 原子写入，防范符号链接和路径穿越
-│       ├── pinstore/             # 为 `send --to` 保存的公钥指纹，按服务器和邮箱区分
 │       ├── protocol/             # 校验 HTTPS 来源、域名、接口地址和分享链接，以及类型定义
 │       ├── recipient/            # 公钥和私钥：用 HPKE 加密 master
 │       ├── releaseverify/        # 核对发布文件的 ML-DSA-65 签名和 SHA-256
@@ -56,7 +55,8 @@ secrex/
 - **只在客户端加密和解密**：加密、密钥派生、压缩和解密都在 `Secrex_cli` 中完成（`secrex-v1` 线协议；密钥由密信编号和提取 key 经 Argon2id 与 HMAC-SHA-256 派生，内容用 AES-256-GCM 加密，带长度前缀的 AAD 绑定协议版本、密信编号和用途；有 `recipientEnvelope` 时，还绑定它的 SHA-256 哈希）。
 - **收件人公钥**：使用 `send --to-key` 时，用随机生成的 32 字节 master 代替 Argon2id 的输出。CLI 用 HPKE（RFC 9180；KEM 为 MLKEM768-X25519，另用 HKDF-SHA256 和 AES-256-GCM）为每个公钥加密一次。`recipientEnvelope` 先是 9 字节的头：`SXPQ256`、字节 `0x01` 和公钥数量（1 到 28）；然后每个公钥占 1,168 字节，其中 1,120 字节是封装的密钥，48 字节是加密后的 master。头部作为 AAD，info 是 `secrex/recipient-envelope/pq256/v1`。其余部分和使用提取 key 时相同。
 - **短码**：`receive --wait` 在内存里生成一对密钥（ML-KEM-768 加 X25519），通过 `POST /api/secrex/wait` 登记公钥和一个 32 字节的随机令牌。`send --to-code` 用短码取得公钥，创建带有 `recipientEnvelope` 和 `waitCode` 的密信。收件人用令牌轮询，解开 envelope，认领密信，然后结束会话。`receive --wait` 显示的是服务端给的短码、一个点和自己公钥的 SHA-256 指纹。`send --to-code` 只把短码发给服务端，再用指纹核对返回的公钥；不一致时以退出码 `5` 结束。
-- **`--to` 的指纹**：`pinstore` 包为每个服务器和邮箱各保存一个文件（`0600`），放在配置文件夹的 `secrex/pins` 里，文件名是 SHA-256 哈希。服务端给出的每个公钥都在这个文件里，或由 `--expect-fingerprint` 给出时，`send --to` 才会加密。文件损坏时会报错。
+- **`--to` 的指纹**：`send --to` 直接用服务端返回的公钥加密，不保存任何相关记录。使用 `--expect-fingerprint` 时，每个公钥都必须符合给出的某个指纹，否则在读取内容之前以退出码 `5` 结束。值为空时以 `2` 结束。旧版本留在 `secrex/pins` 里的文件不会被读取、修改或删除。
+- **已有的私钥**：`keygen --publish` 读取 `identity.txt` 时不跟随符号链接。替换时，CLI 先把旧内容写入新文件 `identity.txt.old-<UTC 时间>`（`0600`，从不覆盖已有文件），再原子替换 `identity.txt`，读回核对，然后才显示并提交新公钥。
 - **发布文件的签名**：`verify-release`、`secrex-verify` 和 `--update` 用 ML-DSA-65、context `secrex-release-v1` 和 `releaseverify` 包里的公钥，核对 `SHA256SUMS.txt` 和 `SHA256SUMS.txt.mldsa65.sig`（3,309 字节）。`secrex_<tag>_release.txt` 只有 `sequence=<序号>` 和 `commit=<40 位十六进制数字>` 两行，每行以 LF 结尾。commit 的前 12 位就是 tag 里的那 12 位。序号必须随每次发布增大；`--update` 把它和构建时写入的 `releaseSeq` 比较。
 - **`--update` 的下载**：这些请求只发往 `github.com` 和 `release-assets.githubusercontent.com`，不含用户数据。它们需要 TLS 1.3，但不需要 X25519MLKEM768。发往 Secrex 服务器的请求始终两项都需要。
 - **服务端永远收不到**：文字、标题和文件的原文，提取 key，私钥，master，数据加密密钥（DEK），以及 URL 中 `#` 后面的内容。

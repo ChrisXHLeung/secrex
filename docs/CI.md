@@ -182,8 +182,8 @@ GitHub Actions OIDC (`--oidc-rule` and `SECREX_OIDC_RULE`) was removed. Every co
 secrex send --attach certificates --to sam@example.com --expect-fingerprint "$RECIPIENT_FINGERPRINT" --email --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-- `RECIPIENT_FINGERPRINT` is the fingerprint of the recipient's public key, for example from a variable of the repository. The recipient sees it with `secrex status` or `secrex key list`; spaces do not matter. A job has no terminal in which Secrex could [ask about the fingerprint](CLI_GUIDE.md#check-the-public-keys-of-an-account), so without this option and without a saved record, the exit code is `2`.
-- For an account with several public keys, the option is given once for each. If the server returns a key with another fingerprint, the exit code is `5`. In both cases, nothing is sent.
+- `RECIPIENT_FINGERPRINT` is the fingerprint of the recipient's public key, for example from a variable of the repository. The recipient sees it with `secrex status` or `secrex key list`; spaces do not matter. If the variable is not set, the value is empty, the exit code is `2`, and nothing is sent. Without the option, the job uses the [public keys that the server returns](CLI_GUIDE.md#check-the-public-keys-of-an-account) without checking them.
+- For an account with several public keys, the option is given once for each. If the server returns a key with another fingerprint, the exit code is `5`, and nothing is sent.
 - `--email` emails the ID to this address, and `email` in the file shows the result. An account can send 10 emails in 24 hours. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward this limit.
 - The server can list the secret in the [inbox](CLI_GUIDE.md#inbox) of the recipient, which shows the account that sent it. `inboxAttempted` in the file is `true`.
 - The secret expires after 1 day at most, which is also the default.
@@ -212,7 +212,7 @@ To replace a key, delete it on the website, add a new one, and change `SECREX_KE
 - **Exit code `4` when receiving**: the ID or key is wrong, or the secret was already opened, was cancelled, or has expired. The server gives the same answer in all of these cases. A wrong key does not use up the secret.
   With `SECREX_IDENTITY` or `--identity`, the secret may also need a password instead.
 - **Exit code `5` when receiving with a private key**: the private key does not match the secret, or an earlier version of Secrex sent it in the [old format](CLI_GUIDE.md#open-with-a-private-key). It stays unopened, and the message ends with `Ciphertext was NOT deleted.`
-- **Exit code `5` when sending with `--to` or `--to-code`**: the public key from the server does not match the fingerprint. Nothing was sent.
+- **Exit code `5` when sending with `--to` or `--to-code`**: the public key from the server does not match the fingerprint from `--expect-fingerprint` or in the code. Nothing was sent.
 - **Exit code `6` when receiving**: part of the content could not be saved. The log shows what is missing and until when the secret can be received again, at most 5 minutes after opening. See [If something could not be saved](CLI_GUIDE.md#if-something-could-not-be-saved).
 - **Exit code `7` when sending with `--email-to` or `--email`**: the secret was created, but the email was not sent or could not be confirmed. The ID is in the file, as `id`. If `email` in the file is `unconfirmed`, the recipient may or may not have received the email.
 - **The output file cannot be written**, for example because the disk is full: the secret exists, but the values in the output are lost. With `--email-to` or `--email`, the error says whether the email was sent and whether to send the secret again.

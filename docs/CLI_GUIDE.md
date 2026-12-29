@@ -239,7 +239,7 @@ Keep the revoke code for yourself. It cancels the secret as long as nobody has o
 | `--to-key recipient.txt` | Encrypts for the [public key](#public-keys) given here, or for all public keys in this file, instead of using a password. Can be used more than once. |
 | `--to-code <code>` | Encrypts for the recipient who waits with this [code](#send-with-a-code) instead of using a password. |
 | `--to sam@example.com` | Encrypts for the [public keys of the account](#public-keys-of-an-account) with this email address instead of using a password. Works only with the closed-source server and needs no token. With a token, your account's [confirmed key](#deliver-a-public-key-without-an-account) for this address comes first. |
-| `--expect-fingerprint <fingerprint>` | With `--to`: accepts the public key with this [fingerprint](#check-the-public-keys-of-an-account) without asking. Can be used more than once. |
+| `--expect-fingerprint <fingerprint>` | With `--to`: sends only if every public key from the server has this [fingerprint](#check-the-public-keys-of-an-account). Can be used more than once, for several keys. |
 | `--url-out link.txt` | Saves the share link in a new file instead of showing it. |
 | `--password-out pass.txt` | Saves the random password in a new file instead of showing it. Cannot be used with a preset key or public keys. |
 | `--revoke-out revoke.json` | Saves the revoke code in a new file instead of showing it. The file works with `secrex revoke --revoke-file`. |
@@ -579,49 +579,32 @@ Email:       sent to sam@example.com
 - With an API token, the server can list the secret in the [inbox](#inbox) of the recipient. The output does not say whether it did.
 - `--email` sends the ID to the same address and needs an API token. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours. The last line is then `Email:    not sent (add --email to email the ID)`.
 - Without an API token, the sender leaves out `--email`. The secret is not listed in the inbox, and the last lines are `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` and `Email:    not sent (no API token)`.
-- The first time, Secrex asks about the [fingerprints](#check-the-public-keys-of-an-account) that the server returned.
+- Secrex uses the public keys as the server returns them, without a question. `--expect-fingerprint` [checks them](#check-the-public-keys-of-an-account).
 - Without `--email`, the sender needs no account and no token. With a saved token, the secret is listed under **Sent secrets** as usual.
 - Without a confirmed key, the secret is encrypted for all published keys of the account. Each of them can open it, but it opens only once.
 - The recipient opens it with `secrex receive` and the ID, as [above](#open-with-a-private-key). `--email-to` can be added instead of `--email` to email the ID to another address.
 - `--expires` can be `15m`, `1h`, or `1d`. The default is `1d`.
-- If there is no confirmed key, and no account with this address or no published key, the server still returns a public key that looks valid, but nobody has its private key. Its fingerprint is then one that the recipient does not have. If it is confirmed anyway, the secret is sent as usual, but nobody can open it. It is deleted when `--expires` runs out, after 1 day at most.
+- If there is no confirmed key, and no account with this address or no published key, the server still returns a public key that looks valid, but nobody has its private key. The command then reports success as usual, but nobody can open the secret. For example, this happens if the address is `sma@example.com` instead of `sam@example.com`. It is deleted when `--expires` runs out, after 1 day at most.
 - `--to` can be used once. It cannot be combined with `--to-code` or `--to-key`; the message is then `Choose one recipient mode: --to, --to-key, or --to-code.` It also cannot be combined with `--key-file`, `SECREX_KEY`, or `--password-out`.
 
 [Who provides the public key](SECURITY_MODEL.md#who-provides-the-public-key) describes the role of the server.
 
 ### Check the public keys of an account
 
-The server provides the public keys for `--to`. The first time you send to an email address from a computer, Secrex shows their fingerprints and asks:
+The server provides the public keys for `--to`. `secrex send` uses them without a question and saves nothing about them. With `--expect-fingerprint`, it first compares them with the fingerprints that you give.
 
-```text
-No fingerprint is saved for sam@example.com on this computer. The server returned:
-  01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef
-Compare all of them with the recipient through another channel, such as a call.
-The recipient sees them with 'secrex status', 'secrex key list', and at
-https://secrex.scaletag.top/public-keys.
-Does the recipient have all of these fingerprints? [y/N]:
-```
-
-`y` saves the fingerprints on this computer, and the secret is sent. Any other answer sends nothing, and the exit code is `2`.
-
-From then on, Secrex sends to this address without asking, if every public key from the server is among the saved fingerprints. It does not matter if one of the saved keys is missing. If the server returns another key, nothing is sent, the exit code is `5`, and the new and the saved fingerprints are shown.
-
-**Example: Sam gets a new laptop.** Sam publishes its public key. The next `secrex send --to sam@example.com` by Alex ends with exit code `5`. Alex calls Sam, who reads out the new fingerprint. Alex deletes the saved record and sends again. Secrex then shows both keys of Sam, and Alex answers `y`:
+**Example: Alex checks the key of Sam.** Sam runs `secrex status` and reads out the fingerprint on the phone. Alex adds it to the command:
 
 ```sh
-secrex pin delete sam@example.com
-secrex send --to sam@example.com --email
+secrex send --to sam@example.com --email --expect-fingerprint "01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef"
 ```
 
-| Command | What it does |
-| --- | --- |
-| `secrex pin list` | Shows the saved email addresses with their fingerprints. `--json` prints them for scripts. |
-| `secrex pin delete sam@example.com` | Deletes the saved fingerprints of this address. |
+If the server returns another key, nothing is sent, the exit code is `5`, and the fingerprint of that key is shown.
 
-- Both commands work without a network. `--host` selects the records of another server.
-- Without a terminal, such as in CI, Secrex cannot ask. Without a saved record, `--expect-fingerprint` gives the fingerprint, with or without spaces and once for each public key; otherwise the exit code is `2`. It saves nothing.
-- With both a saved record and `--expect-fingerprint`, a key can match either of them.
-- The records are files in the folder `secrex/pins` in your configuration folder, next to `identity.txt`. If one is damaged, nothing is sent, and the exit code is `6`.
+- Every public key from the server must match. For example, if Sam has published the keys of two computers, the option is given twice, once for each fingerprint. Sam sees all of them with `secrex key list` and at <https://secrex.scaletag.top/public-keys>.
+- Spaces and upper or lower case do not matter. An empty value, for example from a variable that is not set in CI, ends with exit code `2`, and nothing is sent.
+- Without the option, whoever controls the server could return a key of their own. See [Who provides the public key](SECURITY_MODEL.md#who-provides-the-public-key).
+- Earlier versions asked about the fingerprints and saved them in the folder `secrex/pins` in your configuration folder, next to `identity.txt`. This folder is no longer used and can be deleted. `secrex pin` was removed.
 
 ### Deliver a public key without an account
 
@@ -657,6 +640,7 @@ Sam types the text, and Secrex emails Kim the ID. Kim has no account and so no i
 | `--from kim@partner.com` | Your own email address. Sam sees it. The server does not check it. |
 | `--message` | Asks for a message to Sam, one line with at most 140 characters. If stdin is not a terminal, the message is read from there, up to 1 KiB. It cannot be written after `--message`. |
 
+- If `identity.txt` already has a private key, the command [asks what to do with it](#use-or-replace-an-existing-private-key).
 - `secrex key publish --to sam@example.com --from kim@partner.com` submits the public key of a key pair that you already have. A public key or a file with one can be added as an argument. With `--message`, only the public key itself can be added.
 - No account and no token are needed. A saved token and `SECREX_TOKEN` are not used.
 - `--to` and `--from` must be given together, once each, and with two different addresses. `--name` cannot be added. Otherwise the exit code is `2`, and nothing is created or submitted.
@@ -920,15 +904,52 @@ error: the API token and the private key are saved, but the public key was not p
 
 To add this public key later, delete another one on that page and paste the line that starts with `age1pq1`.
 
+### Use or replace an existing private key
+
+If the default file `identity.txt` already has a private key, `secrex keygen --publish` asks before it does anything:
+
+```text
+A private key already exists: /home/kim/.config/secrex/identity.txt
+  1) Use it and submit its public key. The file is not changed
+  2) Create a new key pair and replace it, for example after a leak
+  3) Cancel
+Choose [1]:
+```
+
+- **1, or only Enter**: submits the public key of the existing private key. For example, Kim delivered a key to Sam last month and now delivers the same one to Alex.
+- **2**: creates a new key pair. The old file is first saved next to it, for example as `identity.txt.old-20270105T093000Z`. For example, the laptop of Kim was stolen, and Kim creates a new key pair on the computer that had the same private key.
+- **3**: ends the command with exit code `2`. Nothing is created or submitted.
+
+Without a terminal, such as in a script, the command uses the existing key, and the exit code is `0`. `--replace` chooses 2 without a question:
+
+```sh
+secrex keygen --publish --replace --to sam@example.com --from kim@partner.com
+```
+
+```text
+Old private key: saved to /home/kim/.config/secrex/identity.txt.old-20270105T093000Z (0600)
+Private key: saved to /home/kim/.config/secrex/identity.txt (0600)
+```
+
+After a replacement:
+
+- Secrets that were sent to the old public key open with the backup: `secrex receive <ID> --identity <backup>`.
+- Until Sam confirms the new public key on the website, `secrex send --to kim@partner.com` from Sam still encrypts for the old one, if Sam had confirmed it.
+- If the old public key is also in your own account, it is replaced at <https://secrex.scaletag.top/public-keys>.
+- 7 days after the new public key is confirmed, every secret for the old one has expired, and the backup can be deleted. After a leak, it can be deleted at once; unread secrets for the old key can then not be opened.
+- If the public key could not be submitted, both files stay as described, and the error shows the `secrex key publish` command that submits it again.
+
+If `identity.txt` is a symbolic link, or has no usable private key or several different ones, the command changes nothing, and the exit code is `6`. `--replace` cannot be used with `--out`, `--stdout`, or `--preset`. `secrex keygen` without `--publish` never asks and never replaces a file.
+
 ### Change computers or replace a key pair
 
 An account can have several public keys at the same time, and a secret sent with `--to` is encrypted for all of them. So the old and the new computer can both receive until the old key is deleted.
 
 1. On the new computer, run `secrex init` with a new setup code. If a token is already saved there, `secrex keygen` and the **Public keys** page of the website also work. If the account already has 5 public keys, first delete one that is not in use on that page.
-2. Send a secret to your own account with `secrex send --to`, compare the fingerprint with the one on the new computer, and open it on the new computer with `secrex receive <ID>`. `secrex status` shows whether the public key of the computer is published.
+2. Send a secret to your own account with `secrex send --to`, and open it on the new computer with `secrex receive <ID>`. `secrex status` shows whether the public key of the computer is published.
 3. Delete the old public key at <https://secrex.scaletag.top/public-keys>, and revoke the old token at <https://secrex.scaletag.top/tokens>.
 
-To replace the key pair on the same computer, first move `identity.txt` to another place, then run `secrex keygen` and add the new public key on the website. Senders who saved the old fingerprint then [confirm the new one](#check-the-public-keys-of-an-account). Unread secrets that were sent before open with the old file: `secrex receive <ID> --identity <old file>`.
+To replace the key pair on the same computer, first move `identity.txt` to another place, then run `secrex keygen` and add the new public key on the website. Senders who use `--expect-fingerprint` then need the new fingerprint. For keys that you deliver to other accounts, [`secrex keygen --publish`](#use-or-replace-an-existing-private-key) makes the backup by itself. Unread secrets that were sent before open with the old file: `secrex receive <ID> --identity <old file>`.
 
 An unread secret that was encrypted only for a lost private key cannot be opened. The sender has to send it again.
 
@@ -956,7 +977,7 @@ Public key:  published for your account as sxp_0123456789abcdef
 - `Scope` is `full`, `can only send`, or `guest` without a token. Public keys are compared only with `full`; otherwise the last line says `not checked`.
 - The open-source server and older servers do not have this check. The command says so and ends with exit code `0`.
 - If the server refuses the token, the result is still shown, and the exit code is `4`.
-- `--json` writes the result for scripts, see the [CLI reference](../cli/README.md#12-status--check-the-credential-and-the-key). `--host` selects another server.
+- `--json` writes the result for scripts, see the [CLI reference](../cli/README.md#11-status--check-the-credential-and-the-key). `--host` selects another server.
 
 ## Inbox
 
@@ -1115,7 +1136,7 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 
 A problem before step 5, or Ctrl+C, ends the command without a change. The downloaded files are in a folder `.secrex-update-...` next to the program, which is deleted at the end. On Windows, the previous program stays as `secrex.exe.old-...` as long as it runs. The next `secrex --update` deletes it.
 
-The update does not read the API token, keys, or saved fingerprints. `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` work as for every other command.
+The update does not read the API token or keys. `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` work as for every other command.
 
 **Which key decides.** `secrex --update` checks the new release with the public key that came with the installed program. A changed release, or a changed install script on the server, cannot replace this key. The install command is different: the script that the server sends decides what is checked and with which key, also if it uses a program that is already on the computer. For example, if someone changes both the release on GitHub and the install script, `secrex --update` still refuses the release, but the changed script can leave out the check. The first installation always depends on the script.
 
@@ -1194,11 +1215,11 @@ When a command ends, it gives scripts a number that says what happened.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `2` | Wrong option, input format, link, or server name, content that is too large, or fingerprints that were not confirmed |
+| `2` | Wrong option, input format, link, or server name, or content that is too large |
 | `3` | Network problem, including a server or proxy without TLS 1.3 and X25519MLKEM768. With `--update`: also an unexpected answer from GitHub |
 | `4` | The server refused the request, for example because the secret is unavailable, the API token or preset key was rejected, a code or setup code was used or has expired, `secrex init` could not publish the public key, or there are too many requests |
 | `5` | The content could not be decrypted, no private key matches the secret, or the secret has the old format for public keys. With `--to` or `--to-code`: a public key does not match the fingerprint. With `verify-release` or `secrex-verify`: something does not match. With `--update`: the release does not match, or is not newer than the installed version |
-| `6` | A file could not be read or written, a record of saved fingerprints is damaged, part of the received content could not be saved, or `--update` could not replace the program |
+| `6` | A file could not be read or written, the existing private key cannot be used by `keygen --publish`, part of the received content could not be saved, or `--update` could not replace the program |
 | `7` | With `--email-to` or `--email`: the secret was created, but the email was not sent or could not be confirmed, or a later step on this computer failed |
 | `130` | `secrex receive --wait`, `secrex --update`, or the menu of `secrex -it` was stopped with Ctrl+C |
 

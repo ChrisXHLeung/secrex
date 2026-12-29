@@ -36,6 +36,7 @@ func (a *App) runKeygen(ctx context.Context, args []string) error {
 	_ = fs.String("name", "", "") // refused below
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
 	preset := fs.Bool("preset", false, "")
+	replace := fs.Bool("replace", false, "")
 	toOther := addDeliveryFlags(fs)
 	const noKey = "; no key was created"
 	if err := refuseMessageValue(fs, args, noKey); err != nil {
@@ -49,7 +50,7 @@ func (a *App) runKeygen(ctx context.Context, args []string) error {
 		return err
 	}
 	switch {
-	case *preset && (*publish || toOther.given() || flagGiven(fs, "name") || flagGiven(fs, "host")):
+	case *preset && (*publish || *replace || toOther.given() || flagGiven(fs, "name") || flagGiven(fs, "host")):
 		return &Error{Code: ExitUsage, Message: "--preset can be used only with --out or --stdout" + noKey}
 	case *publish && *useStdout:
 		return &Error{Code: ExitUsage, Message: "--publish and --stdout cannot be used together" + noKey}
@@ -57,6 +58,10 @@ func (a *App) runKeygen(ctx context.Context, args []string) error {
 		return &Error{Code: ExitUsage, Message: "keygen does not accept --name; the website names the public keys of your own account" + noKey}
 	case !*publish && flagGiven(fs, "host"):
 		return &Error{Code: ExitUsage, Message: "keygen accepts --host only together with --publish" + noKey}
+	case !*publish && *replace:
+		return &Error{Code: ExitUsage, Message: "keygen accepts " + replaceFlag + " only together with --publish" + noKey}
+	case *replace && flagGiven(fs, "out"):
+		return &Error{Code: ExitUsage, Message: replaceFlag + " and --out cannot be used together" + noKey}
 	case !*publish && toOther.given():
 		return &Error{Code: ExitUsage, Message: "keygen accepts --to, --from, and --message only together with --publish" + noKey}
 	}
@@ -80,6 +85,7 @@ func (a *App) runKeygen(ctx context.Context, args []string) error {
 	}
 
 	var d *delivery
+	var existing *existingKey
 	if *publish {
 		origin, err := protocol.ValidateHost(*hostFlag)
 		if err != nil {
@@ -91,12 +97,28 @@ func (a *App) runKeygen(ctx context.Context, args []string) error {
 		if d == nil {
 			return onlyOnWebsite("keygen --publish without "+toFlag+" and "+fromFlag, origin, noKey)
 		}
-		// Nobody should type a message for nothing. Creating the file checks this again.
-		if _, err := os.Lstat(path); err == nil {
-			return existingKeyFileError(path, noKey, filesafe.ErrFileExists)
-		}
-		if err := d.readMessage(a, noKey); err != nil {
+		consequence := noKey
+		if flagGiven(fs, "out") {
+			// Nobody should type a message for nothing. Creating the file checks this again.
+			if _, err := os.Lstat(path); err == nil {
+				return existingKeyFileError(path, noKey, filesafe.ErrFileExists)
+			}
+		} else if existing, err = findExistingKey(path); err != nil {
 			return err
+		} else if existing != nil {
+			defer crypto.Wipe(existing.data)
+			consequence = nothingWithExisting
+			if existing.replace = *replace; !*replace {
+				if err := a.chooseExistingKey(existing); err != nil {
+					return err
+				}
+			}
+		}
+		if err := d.readMessage(a, consequence); err != nil {
+			return err
+		}
+		if existing != nil {
+			return a.publishExisting(ctx, existing, d)
 		}
 	}
 
@@ -116,7 +138,11 @@ func (a *App) runKeygen(ctx context.Context, args []string) error {
 
 	saved, err := filesafe.CreatePrivateFile(path, file)
 	if errors.Is(err, filesafe.ErrFileExists) {
-		return existingKeyFileError(path, noKey, err)
+		exists := existingKeyFileError(path, noKey, err)
+		if d == nil && !flagGiven(fs, "out") {
+			exists.Message += ". This command submits its public key to someone else:\n  secrex key publish --to <their email> --from <your email>"
+		}
+		return exists
 	}
 	if err != nil {
 		return &Error{Code: ExitFile, Message: fmt.Sprintf("cannot save the private key in %s: %v%s", path, err, noKey), Err: err}
@@ -151,6 +177,38 @@ func (a *App) runKeygen(ctx context.Context, args []string) error {
 	return nil
 }
 
+// publishExisting submits the public key of the existing key pair, or of a new one that takes its place.
+func (a *App) publishExisting(ctx context.Context, existing *existingKey, d *delivery) error {
+	if !existing.unchanged() {
+		return existing.changedError()
+	}
+	publicKey, backup := existing.publicKey, ""
+	result := "The private key in " + existing.path + " was not changed. This command submits its public key again:"
+	if existing.replace {
+		var err error
+		if publicKey, backup, err = existing.replaceWithNew(time.Now()); err != nil {
+			return err
+		}
+		result = fmt.Sprintf("The new private key is saved in %s, and the old one in %s. This command submits the new public key without creating another pair:", existing.path, backup)
+		fmt.Fprintf(a.stderr(), "Old private key: saved to %s (0600)\nPrivate key: saved to %s (0600)\nPublic key:\n", backup, existing.path)
+	} else {
+		fmt.Fprintf(a.stderr(), "Private key: kept in %s (not changed)\nPublic key:\n", existing.path)
+	}
+	var err error
+	if _, writeErr := fmt.Fprintln(a.stdout(), publicKey); writeErr != nil {
+		err = &Error{Code: ExitFile, Message: "failed to write the public key to stdout" + notSubmitted, Err: writeErr}
+	} else {
+		err = d.submit(ctx, a, publicKey, a.stderr())
+	}
+	if backup != "" {
+		a.printReplaced(d, backup)
+	}
+	if err != nil {
+		return &Error{Code: ClassifyError(err), Message: fmt.Sprintf("%v. %s\n  %s", err, result, d.retryCommand("")), Err: err}
+	}
+	return nil
+}
+
 // generatePresetKey writes a new preset key to a new file, or to stdout if path is empty.
 func (a *App) generatePresetKey(path, noKey string) error {
 	key, err := crypto.GeneratePresetKey()
@@ -178,7 +236,7 @@ func (a *App) generatePresetKey(path, noKey string) error {
 	return nil
 }
 
-func existingKeyFileError(path, consequence string, err error) error {
+func existingKeyFileError(path, consequence string, err error) *Error {
 	return &Error{
 		Code:    ExitFile,
 		Message: fmt.Sprintf("%s already exists and was not changed%s; use --out <file> to save a new key somewhere else", path, consequence),
@@ -191,7 +249,7 @@ func (a *App) printKeygenHelp(w io.Writer) {
   secrex keygen [--out <file> | --stdout]
   secrex keygen --preset [--out <file> | --stdout]
   secrex keygen --publish --to <email> --from <your email> [--message]
-                [--host <host>] [--out <file>]
+                [--host <host>] [--out <file> | --replace]
 
 Creates a post-quantum key pair. Senders use the public key with
 'secrex send --to-key'; 'secrex receive' finds the private key by itself.
@@ -207,7 +265,8 @@ Output:
   The private key is saved in secrex/identity.txt in your configuration
   folder: $XDG_CONFIG_HOME or ~/.config on Linux, ~/Library/Application
   Support on macOS, %AppData% on Windows. An existing file is never
-  overwritten. stdout has only the public key, which starts with age1pq1.
+  overwritten without a backup, and only by --publish. stdout has only the
+  public key, which starts with age1pq1.
   With --stdout, stdout has the content of a private key file instead.
 
 For your own account (secrex.scaletag.top only):
@@ -225,6 +284,15 @@ Publish for someone else (secrex.scaletag.top only):
 `+deliveryHelp+`  - If the public key cannot be submitted, the key pair stays saved, and the
     error shows the command that submits it later.
 
+If secrex/identity.txt already has a private key, --publish without --out:
+  - At a terminal, asks whether to submit its public key, which is the
+    default, or to create a new key pair.
+  - Without a terminal, submits its public key. The file is not changed.
+  - With --replace, creates a new key pair without asking. The old file is
+    first saved next to it as identity.txt.old-<UTC time> (0600). Secrets for
+    the old public key open with 'secrex receive SECREX_ID --identity FILE'.
+  A file that has no usable private key is never changed.
+
 Flags:
   --out <file>    Save the key in this new 0600 file. A missing folder is
                   created
@@ -235,16 +303,18 @@ Flags:
                   --publish, needs --from)
   --from <email>  Your own email address (only with --to)
   --message       Ask for a message to the account owner (only with --to)
+  --replace       Replace an existing private key after a backup (only with
+                  --publish, not with --out)
   --host <host>   HTTPS host (only with --publish, default:
                   secrex.scaletag.top)
   -h, --help      Show this help
 
 Exit codes:
-  0  Created (and delivered, if asked)
+  0  Created (and delivered, if asked), or the existing key delivered
   2  Wrong flags or input; nothing was created
   3  Network error
   4  The server refused the public key; the key pair stays saved
   5  Key error
-  6  Local file error
+  6  Local file error, or the existing private key cannot be used
 `)
 }

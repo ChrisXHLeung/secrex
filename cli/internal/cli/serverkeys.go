@@ -101,7 +101,7 @@ func (s *serverKeys) lifetime(minutes int, given bool) (int, error) {
 }
 
 // fetch gets the public keys from the server and checks that they are the ones the user means: with --to-code, by the
-// fingerprint in the code, and with --to, with confirmKeys. Every key must be a valid post-quantum key. With --to, token is
+// fingerprint in the code, and with --to, with checkExpected. Every key must be a valid post-quantum key. With --to, token is
 // sent if it is not empty, and a rejected token never falls back to a guest.
 func (s *serverKeys) fetch(ctx context.Context, a *App, origin string, token sendToken) (*recipient.PublicKeys, error) {
 	var keys []string
@@ -141,7 +141,7 @@ func (s *serverKeys) fetch(ctx context.Context, a *App, origin string, token sen
 		}
 	}
 	if s.email != "" {
-		if err := a.confirmKeys(origin, s.email, s.expected, set); err != nil {
+		if err := a.checkExpected(s.email, s.expected, set); err != nil {
 			return nil, err
 		}
 	}

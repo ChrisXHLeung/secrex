@@ -240,7 +240,7 @@ CLI 只用 TLS 1.3 和后量子混合密钥交换 X25519MLKEM768 建立连接。
 
 - **账户和 API token**，用 [`secrex init`](docs/CLI_GUIDE.zh-CN.md#设置一台电脑) 或 `secrex token set` 保存在电脑上。网站会列出发送过的密信，以及每封有没有被读过。
 - **[`secrex status`](docs/CLI_GUIDE.zh-CN.md#检查这台电脑)**，检查电脑上的 token 和公钥。
-- **[账户的公钥](docs/CLI_GUIDE.zh-CN.md#账户的公钥)**，只要知道账户的邮箱就能发送。第一次发送时，CLI 显示公钥的指纹，并保存你确认过的指纹。
+- **[账户的公钥](docs/CLI_GUIDE.zh-CN.md#账户的公钥)**，只要知道账户的邮箱就能发送。公钥来自服务器；加上 `--expect-fingerprint` 时，只有公钥符合你给出的指纹，CLI 才会发送。
 - **[没有账户的人投递的公钥](docs/CLI_GUIDE.zh-CN.md#没有账户时投递公钥)**，由账户主人在网站上确认。
 - **[收件箱](docs/CLI_GUIDE.zh-CN.md#收件箱)**，列出发给账户的未读密信。
 - **[邮件](docs/CLI_GUIDE.zh-CN.md#发邮件给收件人)**，把 ID 发到收件人的邮箱，邮件里没有密码。

@@ -182,8 +182,8 @@ GitHub Actions OIDC（`--oidc-rule` 和 `SECREX_OIDC_RULE`）已移除。写了�
 secrex send --attach certificates --to sam@example.com --expect-fingerprint "$RECIPIENT_FINGERPRINT" --email --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-- `RECIPIENT_FINGERPRINT` 是收件人公钥的指纹，可以来自仓库的变量。收件人用 `secrex status` 或 `secrex key list` 能看到它，中间有没有空格都可以。job 没有终端，Secrex 无法[询问指纹](CLI_GUIDE.zh-CN.md#核对账户的公钥)，所以没有这个选项、也没有保存过记录时，退出码是 `2`。
-- 账户有几个公钥时，每个指纹写一次这个选项。服务器给出的公钥有别的指纹时，退出码是 `5`。两种情况都不会发送。
+- `RECIPIENT_FINGERPRINT` 是收件人公钥的指纹，可以来自仓库的变量。收件人用 `secrex status` 或 `secrex key list` 能看到它，中间有没有空格都可以。变量没有设置时，值为空，退出码是 `2`，不会发送。没有这个选项时，job 直接使用[服务器返回的公钥](CLI_GUIDE.zh-CN.md#核对账户的公钥)，不会核对。
+- 账户有几个公钥时，每个指纹写一次这个选项。服务器给出的公钥有别的指纹时，退出码是 `5`，不会发送。
 - `--email` 会把 ID 发到这个邮箱，文件里的 `email` 是发送结果。每个账户 24 小时内最多发 10 封邮件。不加 `--email` 仅投站内收件箱、不发邮件，也不计入这个配额。
 - 服务器可以把密信列入收件人的[收件箱](CLI_GUIDE.zh-CN.md#收件箱)，那里会显示发送它的账户。文件里的 `inboxAttempted` 是 `true`。
 - 密信最多保留 1 天，默认也是 1 天。
@@ -212,7 +212,7 @@ job 可以用 `secrex inbox --json` 和 `SECREX_TOKEN` 里的 API token 列出�
 - **接收时退出码 `4`**：ID 或 key 不对，或者密信已经被打开、撤回或到期。这几种情况，服务器的回答都一样。key 不对不会用掉密信。
   使用 `SECREX_IDENTITY` 或 `--identity` 时，也可能是密信需要的是密码。
 - **用私钥接收时退出码 `5`**：私钥和密信对不上，或密信由旧版 Secrex 以[旧格式](CLI_GUIDE.zh-CN.md#用私钥打开)发出。密信仍是未打开的状态，提示以 `Ciphertext was NOT deleted.` 结尾。
-- **用 `--to` 或 `--to-code` 发送时退出码 `5`**：服务器给出的公钥和指纹不一致，没有发送。
+- **用 `--to` 或 `--to-code` 发送时退出码 `5`**：服务器给出的公钥和 `--expect-fingerprint` 或短码里的指纹不一致，没有发送。
 - **接收时退出码 `6`**：有一部分内容没能保存。日志里会写明缺了什么，以及在什么时间之前可以重新接收，最多是打开后 5 分钟。见[有内容没能保存时](CLI_GUIDE.zh-CN.md#有内容没能保存时)。
 - **使用 `--email-to` 或 `--email` 发送时退出码 `7`**：密信已经创建，但邮件没有发出或无法确认。文件里的 `id` 就是密信的 ID。如果文件里的 `email` 是 `unconfirmed`，收件人可能收到了邮件，也可能没有收到。
 - **输出文件写不进去**，例如磁盘已满：密信已经创建，但输出里的值会丢失。使用 `--email-to` 或 `--email` 时，报错会说明邮件有没有发出，以及要不要重新发送。

@@ -87,11 +87,26 @@ func ReplacePrivateFile(dir, name string, data []byte) error {
 	if err := writeNewPrivateFile(tmpPath, data); err != nil {
 		return err
 	}
+	// Before the rename, this also makes a backup of the old file durable that the caller has just created in dir.
+	syncDir(dir)
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
 		return errors.New("failed to replace private file")
 	}
+	syncDir(dir)
 	return nil
+}
+
+// syncDir makes new names in dir survive a power failure. Windows cannot do that, and neither can some file systems, so an
+// error does not count.
+func syncDir(dir string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if f, err := os.Open(dir); err == nil {
+		_ = f.Sync()
+		_ = f.Close()
+	}
 }
 
 // ReadPrivateFile reads at most maxBytes from the regular file dir/name without following symlinks.
@@ -143,24 +158,4 @@ func RemovePrivateFile(dir, name string) (bool, error) {
 		return false, err
 	}
 	return true, nil
-}
-
-// ListPrivateDir returns the names of everything in dir, or nothing if it does not exist. A symlink is rejected.
-func ListPrivateDir(dir string) ([]string, error) {
-	err := checkPrivateDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, len(entries))
-	for i, entry := range entries {
-		names[i] = entry.Name()
-	}
-	return names, nil
 }
