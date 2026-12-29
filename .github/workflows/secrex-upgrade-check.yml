@@ -19,11 +19,7 @@ permissions:
 jobs:
   upgrade:
     name: upgrade (${{ matrix.platform }})
-    if: ${{ matrix.platform != 'darwin_arm64' || inputs.include_macos }}
     runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -32,8 +28,9 @@ jobs:
             platform: linux_amd64
           - runner: windows-2025
             platform: windows_amd64
-          - runner: macos-15
-            platform: darwin_arm64
+    defaults:
+      run:
+        shell: bash
     env:
       EXPECTED_TAG: ${{ inputs.expected_tag }}
       PLATFORM: ${{ matrix.platform }}
@@ -69,9 +66,9 @@ jobs:
 
           sha256_file() {
             if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum -- "$1" | awk '{print $1}'
+              sha256sum "$1" | awk '{print $1}'
             elif command -v shasum >/dev/null 2>&1; then
-              shasum -a 256 -- "$1" | awk '{print $1}'
+              shasum -a 256 "$1" | awk '{print $1}'
             else
               openssl dgst -sha256 "$1" | awk '{print $NF}'
             fi
@@ -116,7 +113,8 @@ jobs:
 
           download "$EXPECTED_TAG" "secrex_${EXPECTED_TAG}_release.txt" "$work/new-release.txt"
           new_sequence=$(sed -n 's/^sequence=//p' "$work/new-release.txt" | tr -d '\r')
-          [[ "$new_sequence" =~ ^[0-9]+$ && "$new_sequence" -gt "$OLD_SEQUENCE" ]] || { echo "sequence '$new_sequence' is not greater than $OLD_SEQUENCE" >&2; exit 1; }
+          [[ "$new_sequence" =~ ^[0-9]+$ ]] || { echo "sequence '$new_sequence' is not a number" >&2; exit 1; }
+          [[ "$new_sequence" -gt "$OLD_SEQUENCE" ]] || { echo "sequence '$new_sequence' is not greater than $OLD_SEQUENCE" >&2; exit 1; }
           download "$EXPECTED_TAG" "secrex_${EXPECTED_TAG}_${suffix}" "$work/new-archive"
           extract "$work/new-archive" "$work/new"
           new_secrex=$(sha256_file "$work/new/secrex${ext}")
@@ -192,10 +190,183 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "openai_calls=0"
-
       - name: Upload the upgrade summary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: secrex-upgrade-check-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: secrex-upgrade-check-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}
           path: ${{ runner.temp }}/secrex-upgrade-summary.txt
           if-no-files-found: error
+
+  upgrade-macos:
+    name: upgrade (darwin_arm64)
+    if: inputs.include_macos == true
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXPECTED_TAG: ${{ inputs.expected_tag }}
+      PLATFORM: darwin_arm64
+      OLD_TAG: secrex-d0294ea6c7b4
+      OLD_SEQUENCE: "153"
+    steps:
+      - name: Update the installed release and record the evidence
+        run: |
+          set -euo pipefail
+          echo "openai_calls=0"
+          [[ "$EXPECTED_TAG" =~ ^secrex-[0-9a-f]{12}$ ]] || { echo "expected_tag must match ^secrex-[0-9a-f]{12}$" >&2; exit 1; }
+          case "$PLATFORM" in
+            linux_amd64)
+              suffix=linux_amd64.tar.gz
+              ext=
+              old_hash=6614c68c38d8b38dce71a201b39b5939dd4018e104edb8d7a2b9ec1941a66d60
+              ;;
+            windows_amd64)
+              suffix=windows_amd64.zip
+              ext=.exe
+              old_hash=10b4d6cdd868c8dc8868d1bff335d1fd3260edfd08e3505a20c7379dd4b54bfa
+              ;;
+            darwin_arm64)
+              suffix=darwin_arm64.tar.gz
+              ext=
+              old_hash=75fe82ff73104ac940e7437730df7c57660259ee816e9b97621acfdac503b93c
+              ;;
+            *)
+              echo "unknown platform: $PLATFORM" >&2
+              exit 1
+              ;;
+          esac
+
+          sha256_file() {
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$1" | awk '{print $1}'
+            elif command -v shasum >/dev/null 2>&1; then
+              shasum -a 256 "$1" | awk '{print $1}'
+            else
+              openssl dgst -sha256 "$1" | awk '{print $NF}'
+            fi
+          }
+          download() {
+            curl -fsSL -o "$3" "https://github.com/ChrisXHLeung/secrex/releases/download/${1}/${2}"
+          }
+          extract() {
+            mkdir -p "$2"
+            case "$1" in
+              *.tar.gz) tar -xzf "$1" -C "$2" ;;
+              *.zip)
+                if command -v python3 >/dev/null 2>&1; then
+                  python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"
+                else
+                  python -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"
+                fi
+                ;;
+              *)
+                echo "unknown archive: $1" >&2
+                exit 1
+                ;;
+            esac
+          }
+          version_of() {
+            "$1" --version | tr -d '\r'
+          }
+          assert_absent() {
+            found=$(find "$1" -maxdepth 1 -name "$2" -print)
+            if [[ -n "$found" ]]; then
+              printf 'unexpected leftover:\n%s\n' "$found" >&2
+              exit 1
+            fi
+          }
+
+          work="$RUNNER_TEMP/secrex-upgrade-check"
+          rm -rf "$work"
+          mkdir -p "$work/new" "$work/old" "$work/install"
+          location=$(curl -fsSI "https://github.com/ChrisXHLeung/secrex/releases/latest" | tr -d '\r' | awk 'tolower($1)=="location:" {print $2; exit}')
+          expected_location="https://github.com/ChrisXHLeung/secrex/releases/tag/${EXPECTED_TAG}"
+          [[ "$location" == "$expected_location" ]] || { echo "releases/latest is '$location', not '$expected_location'" >&2; exit 1; }
+
+          download "$EXPECTED_TAG" "secrex_${EXPECTED_TAG}_release.txt" "$work/new-release.txt"
+          new_sequence=$(sed -n 's/^sequence=//p' "$work/new-release.txt" | tr -d '\r')
+          [[ "$new_sequence" =~ ^[0-9]+$ ]] || { echo "sequence '$new_sequence' is not a number" >&2; exit 1; }
+          [[ "$new_sequence" -gt "$OLD_SEQUENCE" ]] || { echo "sequence '$new_sequence' is not greater than $OLD_SEQUENCE" >&2; exit 1; }
+          download "$EXPECTED_TAG" "secrex_${EXPECTED_TAG}_${suffix}" "$work/new-archive"
+          extract "$work/new-archive" "$work/new"
+          new_secrex=$(sha256_file "$work/new/secrex${ext}")
+          new_verify=$(sha256_file "$work/new/secrex-verify${ext}")
+
+          download "$OLD_TAG" "secrex_${OLD_TAG}_${suffix}" "$work/old-archive"
+          got_old=$(sha256_file "$work/old-archive")
+          [[ "$got_old" == "$old_hash" ]] || { echo "old archive hash is $got_old, not $old_hash" >&2; exit 1; }
+          extract "$work/old-archive" "$work/install"
+          if [[ -z "$ext" ]]; then
+            chmod +x "$work/install/secrex" "$work/install/secrex-verify"
+          fi
+          [[ "$(version_of "$work/install/secrex${ext}")" == "secrex $OLD_TAG" ]] || { echo "old secrex version mismatch" >&2; version_of "$work/install/secrex${ext}" >&2; exit 1; }
+          [[ "$(version_of "$work/install/secrex-verify${ext}")" == "secrex-verify $OLD_TAG" ]] || { echo "old secrex-verify version mismatch" >&2; exit 1; }
+
+          set +e
+          "$work/install/secrex${ext}" --update >"$work/update1.txt" 2>&1
+          update_code=$?
+          set -e
+          if [[ "$update_code" -ne 0 ]]; then
+            echo "first --update exited $update_code" >&2
+            cat "$work/update1.txt" >&2
+            exit 1
+          fi
+          grep -F "Old version: $OLD_TAG" "$work/update1.txt" >/dev/null
+          grep -F "New version: $EXPECTED_TAG" "$work/update1.txt" >/dev/null
+          [[ "$(version_of "$work/install/secrex${ext}")" == "secrex $EXPECTED_TAG" ]] || { echo "updated secrex version mismatch" >&2; exit 1; }
+          [[ "$(version_of "$work/install/secrex-verify${ext}")" == "secrex-verify $EXPECTED_TAG" ]] || { echo "updated secrex-verify version mismatch" >&2; exit 1; }
+          [[ "$(sha256_file "$work/install/secrex${ext}")" == "$new_secrex" ]] || { echo "updated secrex hash mismatch" >&2; exit 1; }
+          [[ "$(sha256_file "$work/install/secrex-verify${ext}")" == "$new_verify" ]] || { echo "updated secrex-verify hash mismatch" >&2; exit 1; }
+          assert_absent "$work/install" '.secrex-update-*'
+
+          set +e
+          "$work/install/secrex${ext}" --update >"$work/update2.txt" 2>&1
+          update_code=$?
+          set -e
+          if [[ "$update_code" -ne 0 ]]; then
+            echo "second --update exited $update_code" >&2
+            cat "$work/update2.txt" >&2
+            exit 1
+          fi
+          grep -F "is already the latest release" "$work/update2.txt" >/dev/null
+          assert_absent "$work/install" '.secrex-update-*'
+          if [[ "$ext" == .exe ]]; then
+            assert_absent "$work/install" '*.exe.old-*'
+          fi
+
+          {
+            echo "openai_calls=0"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "os=${RUNNER_OS}"
+            echo "runner=${RUNNER_NAME}"
+            echo "old_tag=${OLD_TAG}"
+            echo "old_sequence=${OLD_SEQUENCE}"
+            echo "old_archive_sha256=${got_old}"
+            echo "new_tag=${EXPECTED_TAG}"
+            echo "new_sequence=${new_sequence}"
+            echo "new_secrex_sha256=${new_secrex}"
+            echo "new_secrex_verify_sha256=${new_verify}"
+            echo
+            echo "first --update"
+            cat "$work/update1.txt"
+            echo
+            echo "second --update"
+            cat "$work/update2.txt"
+          } > "$RUNNER_TEMP/secrex-upgrade-summary.txt"
+          {
+            echo "### secrex --update ${PLATFORM}"
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/secrex-upgrade-summary.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "openai_calls=0"
+      - name: Upload the upgrade summary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: secrex-upgrade-check-${{ github.run_id }}-${{ github.run_attempt }}-darwin_arm64
+          path: ${{ runner.temp }}/secrex-upgrade-summary.txt
+          if-no-files-found: error
+
