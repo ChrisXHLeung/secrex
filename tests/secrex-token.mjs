@@ -6,7 +6,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomInt, sign as crypto
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync as read, rmSync, statSync,
+  chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync as read, rmSync, statSync,
   closeSync, openSync, symlinkSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
@@ -453,6 +453,13 @@ function certificates() {
     'extendedKeyUsage=serverAuth', ''].join('\n'));
   ssl('x509', '-req', '-in', 'site.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '1',
     '-extfile', 'site.ext', '-out', 'site.pem');
+  ssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=github.com', '-keyout', 'release.key', '-out', 'release.csr');
+  write('release.ext', [
+    'subjectAltName=DNS:github.com,DNS:release-assets.githubusercontent.com',
+    'extendedKeyUsage=serverAuth', '',
+  ].join('\n'));
+  ssl('x509', '-req', '-in', 'release.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '1',
+    '-extfile', 'release.ext', '-out', 'release.pem');
   if (windows) {
     execFileSync(join(process.env.SystemRoot, 'System32', 'certutil.exe'), ['-addstore', '-f', 'Root', ca], { stdio: 'inherit' });
   }
@@ -4215,14 +4222,19 @@ async function helpText() {
   const rootHelp = result.stdout;
   const root = sections(rootHelp).filter(([heading]) => ['1 Send:', '2 Receive:', '3 Account:', '4 More:'].includes(heading));
   check('secrex --help: the four main commands come first', {
-    exit_code: 0, requests: [], stderr: '', interrupted: true,
+    exit_code: 0, requests: [], stderr: '', exit5: true, interrupted: true,
     sections: [
       ['1 Send:', ['send']],
       ['2 Receive:', ['receive', 'inbox']],
       ['3 Account:', ['status', 'token', 'init', 'key', 'pin', 'keygen']],
-      ['4 More:', ['revoke', 'end', 'version', 'verify-release']],
+      ['4 More:', ['revoke', 'end', 'version', 'update', 'verify-release']],
     ],
-  }, { ...sent(result), stderr: result.stderr, interrupted: /^ {2}130 {2}'receive --wait' or '-it' stopped with Ctrl\+C$/m.test(rootHelp), sections: root }, result);
+  }, {
+    ...sent(result), stderr: result.stderr,
+    exit5: /^ {2}5 {4}Decryption or verification failed, or the content is damaged$/m.test(rootHelp),
+    interrupted: /^ {2}130 {2}'receive --wait', '-it', or '--update' stopped with Ctrl\+C$/m.test(rootHelp),
+    sections: root,
+  }, result);
 
   const bare = await run(corrupt, [], { stdin: 'open pipe' });
   check('bare secrex prints root help to stderr', {
@@ -4254,7 +4266,7 @@ async function helpText() {
     }, result);
   }
 
-  const topics = ['init', 'send', 'inbox', 'receive', 'status', 'token', 'key', 'pin', 'keygen', 'end', 'revoke', 'verify-release', 'version', '-it'];
+  const topics = ['init', 'send', 'inbox', 'receive', 'status', 'token', 'key', 'pin', 'keygen', 'end', 'revoke', 'verify-release', 'update', 'version', '-it'];
   const pages = new Map([['root', rootHelp]]);
   const pageIssues = [];
   const shortHelp = await run(corrupt, ['-h']);
@@ -4271,6 +4283,10 @@ async function helpText() {
     if (viaHelp.stdout !== viaFlag.stdout) pageIssues.push(`${topic} help/--help differ`);
     pages.set(topic, viaHelp.stdout);
   }
+  const updateFlagHelp = await run(corrupt, ['--update', '--help']);
+  if (updateFlagHelp.exit_code !== 0 || updateFlagHelp.stderr !== '' || requests.length !== 0 || updateFlagHelp.stdout !== pages.get('update')) {
+    pageIssues.push('--update --help mismatch');
+  }
   const over80 = [];
   const missingExitCodes = [];
   for (const [name, text] of pages) {
@@ -4283,20 +4299,25 @@ async function helpText() {
   const exitCodesOf = text => [...exitSection(text).matchAll(/^ {2}(\d+)\b/gm)].map(m => m[1]);
   const tokenCodes = exitCodesOf(pages.get('token'));
   const inboxCodes = exitCodesOf(pages.get('inbox'));
+  const updateCodes = exitCodesOf(pages.get('update'));
   const sendHelp = pages.get('send');
   const itHelp = pages.get('-it');
-  check('all 15 help pages fit 80 columns and list exit codes', {
+  check('all 16 help pages fit 80 columns and list exit codes', {
     issues: [], over80: [], missing_exit_codes: [],
-    token_no_3_or_4: true, inbox_has_2_3_4_6: true,
+    token_no_3_or_4: true, inbox_has_2_3_4_6: true, update_codes: ['0', '2', '3', '5', '6', '130'],
     end_usage: true, revoke_usage: true, send_quota: true,
+    version_update_hint: true, verify_file_flag: true,
     v2_input_wording: true,
   }, {
     issues: pageIssues, over80, missing_exit_codes: missingExitCodes,
     token_no_3_or_4: !tokenCodes.includes('3') && !tokenCodes.includes('4'),
     inbox_has_2_3_4_6: ['2', '3', '4', '6'].every(code => inboxCodes.includes(code)),
+    update_codes: updateCodes,
     end_usage: pages.get('end').startsWith('Usage:\n'),
     revoke_usage: pages.get('revoke').startsWith('Usage:\n'),
     send_quota: sendHelp.includes('10 emails') && sendHelp.includes('24 hours'),
+    version_update_hint: pages.get('version').includes("'secrex --update' installs the latest release."),
+    verify_file_flag: pages.get('verify-release').includes('--file <name>') && pages.get('verify-release').includes('secrex-verify'),
     v2_input_wording: rootHelp.includes('Esc goes back one screen. b does the same in a numbered list')
       && itHelp.includes('How will they open it?')
       && itHelp.includes('Esc                  Go back one screen, also from a field and typed text')
@@ -4305,13 +4326,29 @@ async function helpText() {
 
   for (const [name, args, stderr] of [
     ['help unknown topic', ['help', 'not-a-command'],
-      'error: unknown help topic (use init, send, inbox, receive, status, token, key, pin, keygen, end, revoke, verify-release, version, or -it)\n'],
+      'error: unknown help topic (use init, send, inbox, receive, status, token, key, pin, keygen, end, revoke, verify-release, update, version, or -it)\n'],
     ['help with two topics', ['help', 'send', 'receive'], 'error: help accepts at most one subcommand\n'],
+    ['--update extra positional argument', ['--update', 'extra-arg'],
+      'error: update does not accept positional arguments\n'],
+    ['update unknown flag', ['update', '--bad-flag'],
+      "error: invalid flags for update (run 'secrex update --help' for usage)\n"],
   ]) {
     result = await run(corrupt, args);
-    check(name, { exit_code: 2, requests: [], stdout: '', stderr },
-      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr, has_install_hint: false },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr, has_install_hint: result.stderr.includes('curl -fsSL') }, result);
   }
+
+  // Build without a valid release sequence number refuses --update with exit 2 and install command, without changing the binary.
+  const binHashBefore = sha256Hex(read(bin));
+  const noSeq = await run(corrupt, ['--update']);
+  check('--update refused on build without release sequence', {
+    exit_code: 2, requests: [], stdout: '', binary_unchanged: true,
+    stderr: `error: this program (version ${cliVersion}) is not a release that can update itself; nothing was changed\n`
+      + 'Command that installs the latest version: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash\n',
+  }, {
+    ...sent(noSeq), stdout: noSeq.stdout, stderr: noSeq.stderr,
+    binary_unchanged: sha256Hex(read(bin)) === binHashBefore,
+  }, noSeq);
 }
 
 async function interactiveMenuRefused() {
@@ -5733,6 +5770,16 @@ async function verifyRelease() {
   check('wrong --tag rejected', { exit_code: 5, requests: [], stdout: '', tag_mismatch: true },
     { ...sent(resTag), stdout: resTag.stdout, tag_mismatch: resTag.stderr.includes('does not belong to') }, resTag);
 
+  // Wrong tag AND tampered archive: filename/tag check must run before SHA-256 check.
+  const resTagBeforeSha = await run(home, ['verify-release', '--tag', 'secrex-ffffffffffff', '--public-key', pubFile, badArchive.dir]);
+  check('wrong --tag reported before SHA-256 mismatch', {
+    exit_code: 5, requests: [], stdout: '', tag_mismatch: true, sha_mismatch: false,
+  }, {
+    ...sent(resTagBeforeSha), stdout: resTagBeforeSha.stdout,
+    tag_mismatch: resTagBeforeSha.stderr.includes('does not belong to'),
+    sha_mismatch: resTagBeforeSha.stderr.includes('SHA-256'),
+  }, resTagBeforeSha);
+
   // Missing archive file -> exit 6.
   const missing = makeRelease('missing');
   rmSync(join(missing.dir, `secrex_${tag}_windows_amd64.zip`));
@@ -5751,6 +5798,633 @@ async function verifyRelease() {
   ]) {
     const r = await run(home, ['verify-release', ...args]);
     check(name, { exit_code, requests: [], stdout: '' }, { ...sent(r), stdout: r.stdout }, r);
+  }
+
+  // D8: standalone secrex-verify binary and --file selection (including secrex verify-release --file).
+  const verifyBin = join(root, `secrex-verify${exe}`);
+  execFileSync('go', [
+    'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+    `-ldflags=-s -w -X main.version=${cliVersion}`, '-o', verifyBin, './cmd/secrex-verify',
+  ], { cwd: 'cli', stdio: 'inherit', env: { ...process.env, CGO_ENABLED: '0', HTTPS_PROXY: '', HTTP_PROXY: '', ALL_PROXY: '' } });
+
+  for (const flag of ['--version', '-v']) {
+    const vr = await run(home, [flag], { command: verifyBin });
+    check(`secrex-verify ${flag}`, { exit_code: 0, requests: [], stdout: `secrex-verify ${cliVersion}\n`, stderr: '' },
+      { ...sent(vr), stdout: vr.stdout, stderr: vr.stderr }, vr);
+  }
+
+  const sevenFiles = [
+    [`secrex_${tag}_linux_amd64.tar.gz`, Buffer.from('linux-archive')],
+    [`secrex_${tag}_darwin_arm64.tar.gz`, Buffer.from('darwin-archive')],
+    [`secrex_${tag}_windows_amd64.zip`, Buffer.from('windows-archive')],
+    [`secrex_${tag}_release.txt`, Buffer.from(`sequence=1\ncommit=${tag.slice(7)}${'0'.repeat(28)}\n`)],
+    [`secrex_${tag}_linux_amd64.bin`, Buffer.from('extra-1')],
+    [`secrex_${tag}_darwin_arm64.bin`, Buffer.from('extra-2')],
+    [`secrex_${tag}_windows_amd64.bin`, Buffer.from('extra-3')],
+  ];
+  const full7 = makeRelease('full7', sevenFiles);
+  const full7Res = await run(home, ['--tag', tag, '--public-key', pubFile, full7.dir], { command: verifyBin });
+  check('secrex-verify full 7-file folder without --file', {
+    exit_code: 0, requests: [], stderr: '',
+    stdout: `Signature: valid (ML-DSA-65)\nTag:       ${tag}\n`
+      + sevenFiles.map(([file]) => `SHA-256:   matches ${file}\n`).join(''),
+  }, { ...sent(full7Res), stderr: full7Res.stderr, stdout: full7Res.stdout }, full7Res);
+
+  // Single-platform directory (only 1 of the 7 listed files present alongside SHA256SUMS.txt + .sig).
+  const singleDir = join(root, 'cases', 'vr-single-platform');
+  mkdirSync(singleDir, { recursive: true });
+  const onlyFile = sevenFiles[0][0];
+  writeFileSync(join(singleDir, 'SHA256SUMS.txt'), read(join(full7.dir, 'SHA256SUMS.txt')));
+  writeFileSync(join(singleDir, 'SHA256SUMS.txt.mldsa65.sig'), read(join(full7.dir, 'SHA256SUMS.txt.mldsa65.sig')));
+  writeFileSync(join(singleDir, onlyFile), sevenFiles[0][1]);
+
+  const singleWithFile = await run(home, ['--tag', tag, '--public-key', pubFile, '--file', onlyFile, singleDir], { command: verifyBin });
+  check('secrex-verify single-platform folder with --file', {
+    exit_code: 0, requests: [], stderr: '',
+    stdout: `Signature: valid (ML-DSA-65)\nTag:       ${tag}\nSHA-256:   matches ${onlyFile}\n`,
+  }, { ...sent(singleWithFile), stderr: singleWithFile.stderr, stdout: singleWithFile.stdout }, singleWithFile);
+
+  const singleWithoutFile = await run(home, ['--tag', tag, '--public-key', pubFile, singleDir], { command: verifyBin });
+  check('secrex-verify single-platform folder without --file exits 6', {
+    exit_code: 6, requests: [], stdout: '',
+  }, { ...sent(singleWithoutFile), stdout: singleWithoutFile.stdout }, singleWithoutFile);
+
+  const cliWithFile = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, '--file', onlyFile, singleDir]);
+  check('secrex verify-release --file on single-platform folder', {
+    exit_code: 0, requests: [], stderr: '',
+    stdout: `Signature: valid (ML-DSA-65)\nTag:       ${tag}\nSHA-256:   matches ${onlyFile}\n`,
+  }, { ...sent(cliWithFile), stderr: cliWithFile.stderr, stdout: cliWithFile.stdout }, cliWithFile);
+
+  const notListed = await run(home, ['--tag', tag, '--public-key', pubFile, '--file', `secrex_${tag}_unknown.tar.gz`, singleDir], { command: verifyBin });
+  check('secrex-verify --file not in SHA256SUMS.txt exits 5', {
+    exit_code: 5, requests: [], stdout: '', unlisted: true,
+  }, { ...sent(notListed), stdout: notListed.stdout, unlisted: notListed.stderr.includes('does not list') }, notListed);
+
+  const emptyFileFlag = await run(home, ['--tag', tag, '--public-key', pubFile, '--file', '', singleDir], { command: verifyBin });
+  check('secrex-verify empty --file exits 2', {
+    exit_code: 2, requests: [], stdout: '',
+  }, { ...sent(emptyFileFlag), stdout: emptyFileFlag.stdout }, emptyFileFlag);
+
+  const standaloneBadSig = await run(home, ['--tag', tag, '--public-key', pubFile, badSig.dir], { command: verifyBin });
+  check('secrex-verify bad signature exits 5', {
+    exit_code: 5, requests: [], stdout: '',
+  }, { ...sent(standaloneBadSig), stdout: standaloneBadSig.stdout }, standaloneBadSig);
+
+  const standaloneBadHash = await run(home, ['--tag', tag, '--public-key', pubFile, badArchive.dir], { command: verifyBin });
+  check('secrex-verify bad SHA-256 exits 5', {
+    exit_code: 5, requests: [], stdout: '', sha_mismatch: true,
+  }, { ...sent(standaloneBadHash), stdout: standaloneBadHash.stdout, sha_mismatch: standaloneBadHash.stderr.includes('SHA-256') }, standaloneBadHash);
+}
+
+// ---- Self-update (U1, U2, U3) ----
+const crcTable = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  crcTable[i] = c >>> 0;
+}
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// Builds a standard STORE ZIP buffer with Unix mode bits so Go's archive/zip sees regular files and symlinks accurately.
+function makeZip(files) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const { name, data = '', mode = 0o100755, uncompSize } of files) {
+    const body = Buffer.from(data);
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(body);
+    const uSize = uncompSize ?? body.length;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(uSize, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, body);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE((3 << 8) | 20, 4); // Unix
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(uSize, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE((mode << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += local.length + nameBuf.length + body.length;
+  }
+  const cdBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
+
+const platformArchiveSuffix = windows ? 'windows_amd64.zip' : mac ? 'darwin_arm64.tar.gz' : 'linux_amd64.tar.gz';
+const tempResidue = dir => readdirSync(dir).filter(name => name.startsWith('.secrex-update-'));
+const oldExeFiles = dir => readdirSync(dir).filter(name => /^secrex(-verify)?\.exe\.old-[0-9a-f]{16}$/.test(name));
+const unixMode = path => (windows ? '755' : (statSync(path).mode & 0o777).toString(8));
+
+let updateFixtureCache = null;
+function getUpdateFixture() {
+  if (updateFixtureCache) return updateFixtureCache;
+  const { publicKey, privateKey } = generateKeyPairSync('ml-dsa-65');
+  const pubPem = publicKey.export({ format: 'pem', type: 'spki' });
+  const cliCopy = join(root, 'cli-update-src');
+  cpSync('cli', cliCopy, { recursive: true });
+  writeFileSync(join(cliCopy, 'internal', 'releaseverify', 'mldsa65.pub.pem'), pubPem);
+
+  const buildClean = (out, target, ldflags) => execFileSync('go', [
+    'build', '-mod=readonly', '-trimpath', '-buildvcs=false', `-ldflags=${ldflags}`, '-o', out, target,
+  ], { cwd: cliCopy, stdio: 'inherit', env: { ...process.env, CGO_ENABLED: '0', HTTPS_PROXY: '', HTTP_PROXY: '', ALL_PROXY: '' } });
+
+  const oldTag = 'secrex-111111111111';
+  const oldSeq = '10';
+  const newTag = 'secrex-222222222222';
+  const newSeq = '20';
+  const newCommit = `${newTag.slice(7)}${'0'.repeat(28)}`;
+
+  const binsDir = join(root, 'update-bins');
+  mkdirSync(binsDir, { recursive: true });
+  const oldSecrex = join(binsDir, `old-secrex${exe}`);
+  const oldVerify = join(binsDir, `old-verify${exe}`);
+  const newSecrex = join(binsDir, `new-secrex${exe}`);
+  const newVerify = join(binsDir, `new-verify${exe}`);
+
+  buildClean(oldSecrex, './cmd/secrex', `-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=${oldTag} -X github.com/ChrisXHLeung/secrex/cli/internal/cli.releaseSeq=${oldSeq}`);
+  buildClean(oldVerify, './cmd/secrex-verify', `-s -w -X main.version=${oldTag}`);
+  buildClean(newSecrex, './cmd/secrex', `-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=${newTag} -X github.com/ChrisXHLeung/secrex/cli/internal/cli.releaseSeq=${newSeq}`);
+  buildClean(newVerify, './cmd/secrex-verify', `-s -w -X main.version=${newTag}`);
+
+  const newSecrexBytes = read(newSecrex);
+  const newVerifyBytes = read(newVerify);
+  const validArchive = windows
+    ? makeZip([{ name: 'secrex.exe', data: newSecrexBytes }, { name: 'secrex-verify.exe', data: newVerifyBytes }])
+    : archive(entry('secrex', newSecrexBytes), entry('secrex-verify', newVerifyBytes));
+
+  const signSums = data => cryptoSign(null, data, { key: privateKey, context: Buffer.from('secrex-release-v1') });
+
+  const makeReleaseFiles = ({
+    tag = newTag, seq = newSeq, commit = `${tag.slice(7)}${'0'.repeat(28)}`,
+    archiveData = validArchive, archiveName = `secrex_${tag}_${platformArchiveSuffix}`,
+    includeInfo = true, sumsTag = tag, tamperSig = false, tamperArchiveAfterSums = false,
+  } = {}) => {
+    const files = new Map();
+    const sumLines = [];
+    if (includeInfo) {
+      const infoName = `secrex_${sumsTag}_release.txt`;
+      const infoBytes = Buffer.from(`sequence=${seq}\ncommit=${commit}\n`);
+      files.set(infoName, infoBytes);
+      sumLines.push(`${sha256Hex(infoBytes)}  ${infoName}`);
+    }
+    const listedArchive = sumsTag === tag ? archiveName : `secrex_${sumsTag}_${platformArchiveSuffix}`;
+    sumLines.push(`${sha256Hex(archiveData)}  ${listedArchive}`);
+    files.set(archiveName, tamperArchiveAfterSums ? Buffer.concat([archiveData, Buffer.from('X')]) : archiveData);
+    const sums = Buffer.from(`${sumLines.join('\n')}\n`);
+    const sig = Buffer.from(signSums(sums));
+    if (tamperSig) sig[0] ^= 0xff;
+    files.set('SHA256SUMS.txt', sums);
+    files.set('SHA256SUMS.txt.mldsa65.sig', sig);
+    return { files, archiveName };
+  };
+
+  const installOld = name => {
+    const dir = join(root, `install-${name}`);
+    mkdirSync(dir, { recursive: true });
+    const secrexPath = join(dir, `secrex${exe}`);
+    const verifyPath = join(dir, `secrex-verify${exe}`);
+    writeFileSync(secrexPath, read(oldSecrex));
+    writeFileSync(verifyPath, read(oldVerify));
+    if (!windows) {
+      chmodSync(secrexPath, 0o755);
+      chmodSync(verifyPath, 0o755);
+    }
+    return {
+      dir, secrexPath, verifyPath,
+      oldSecrexHash: sha256Hex(read(secrexPath)),
+      oldVerifyHash: sha256Hex(read(verifyPath)),
+    };
+  };
+
+  updateFixtureCache = {
+    oldTag, oldSeq, newTag, newSeq, newCommit, newSecrexBytes, newVerifyBytes, validArchive,
+    makeReleaseFiles, installOld,
+  };
+  return updateFixtureCache;
+}
+
+async function startReleaseServer() {
+  const sockets = new Set();
+  const track = socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+    return socket;
+  };
+  const log = [];
+  const state = { latestTag: '', files: new Map(), onRequest: null };
+  const server = https.createServer({
+    key: read(join(root, 'release.key')), cert: read(join(root, 'release.pem')), minVersion: 'TLSv1.3',
+  }, (req, res) => {
+    const entryLog = {
+      method: req.method, host: req.headers.host || '', url: req.url,
+      hasAuth: req.headers.authorization !== undefined,
+    };
+    log.push(entryLog);
+    if (state.onRequest && state.onRequest(req, res, entryLog)) return;
+    if (req.method === 'HEAD' && req.url === '/ChrisXHLeung/secrex/releases/latest') {
+      res.writeHead(302, { Location: `https://github.com/ChrisXHLeung/secrex/releases/tag/${state.latestTag}` });
+      res.end();
+      return;
+    }
+    const dl = /^\/ChrisXHLeung\/secrex\/releases\/download\/([^/]+)\/([^/]+)$/.exec(req.url);
+    if (req.method === 'GET' && dl) {
+      res.writeHead(302, { Location: `https://release-assets.githubusercontent.com/assets/${dl[1]}/${dl[2]}` });
+      res.end();
+      return;
+    }
+    const asset = /^\/assets\/([^/]+)\/([^/]+)$/.exec(req.url);
+    if (req.method === 'GET' && asset) {
+      const data = state.files.get(asset[2]);
+      if (data !== undefined) {
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': data.length });
+        res.end(data);
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  server.on('connection', track);
+  server.on('secureConnection', track);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = server.address().port;
+  const proxy = await startConnectProxy(() => ['127.0.0.1', port]);
+  return {
+    port, proxyUrl: proxy.url, log, state,
+    reset: () => { log.length = 0; state.onRequest = null; proxy.reset(); },
+    close: async () => {
+      await proxy.close();
+      for (const socket of sockets) socket.destroy();
+      server.closeAllConnections?.();
+      await new Promise(resolveClose => server.close(resolveClose));
+    },
+  };
+}
+
+// D2 & D3: credential isolation, --update / update alias, version/mode/residue check, and already-latest HEAD-only check.
+async function updateSelfBasic() {
+  const fx = getUpdateFixture();
+  const srv = await startReleaseServer();
+  try {
+    const rel = fx.makeReleaseFiles();
+    srv.state.latestTag = fx.newTag;
+    srv.state.files = rel.files;
+
+    // D2 + D3: corrupt token file + SECREX_TOKEN + SECREX_OIDC_RULE; --update must ignore all credentials and update both binaries.
+    const corrupt = await homeWith('u1-corrupt', tokenA, defaultHost);
+    const tokenFile = join(corrupt.tokens, storedFiles(corrupt)[0]);
+    writeFileSync(tokenFile, '{corrupt');
+    const inst = fx.installOld('u1-flag');
+    srv.reset();
+    const res = await run(corrupt, ['--update'], {
+      command: inst.secrexPath,
+      env: { HTTPS_PROXY: srv.proxyUrl, NO_PROXY: '', SECREX_TOKEN: tokenA, SECREX_OIDC_RULE: oidcRule },
+    });
+    const newSecrexVer = await run(corrupt, ['--version'], { command: inst.secrexPath });
+    const newVerifyVer = await run(corrupt, ['--version'], { command: inst.verifyPath });
+    check('D2+D3: --update ignores credentials and updates secrex + secrex-verify', {
+      exit_code: 0, requests: [], any_auth_header: false, token_file_unchanged: true,
+      secrex_version: `secrex ${fx.newTag}\n`, verify_version: `secrex-verify ${fx.newTag}\n`,
+      secrex_mode: '755', verify_mode: '755', temp_residue: [],
+    }, {
+      ...sent(res),
+      any_auth_header: srv.log.some(r => r.hasAuth),
+      token_file_unchanged: read(tokenFile, 'utf8') === '{corrupt',
+      secrex_version: newSecrexVer.stdout, verify_version: newVerifyVer.stdout,
+      secrex_mode: unixMode(inst.secrexPath), verify_mode: unixMode(inst.verifyPath),
+      temp_residue: tempResidue(inst.dir),
+    }, res);
+
+    // D3: running --update again is already latest and performs only HEAD (no archive download).
+    srv.reset();
+    const again = await run(corrupt, ['--update'], {
+      command: inst.secrexPath,
+      env: { HTTPS_PROXY: srv.proxyUrl, NO_PROXY: '' },
+    });
+    check('D3: second --update is already latest and only sends HEAD', {
+      exit_code: 0, requests: [], stderr: '',
+      stdout: `secrex ${fx.newTag} is already the latest release\n`,
+      release_requests: [['HEAD', '/ChrisXHLeung/secrex/releases/latest']],
+    }, {
+      ...sent(again), stderr: again.stderr, stdout: again.stdout,
+      release_requests: srv.log.map(r => [r.method, r.url]),
+    }, again);
+
+    // D2: 'update' subcommand alias works identically.
+    const instAlias = fx.installOld('u1-alias');
+    srv.reset();
+    const aliasRes = await run(corrupt, ['update'], {
+      command: instAlias.secrexPath,
+      env: { HTTPS_PROXY: srv.proxyUrl, NO_PROXY: '', SECREX_TOKEN: tokenA, SECREX_OIDC_RULE: oidcRule },
+    });
+    const aliasVer = await run(corrupt, ['--version'], { command: instAlias.secrexPath });
+    check('D2: update alias updates to latest without touching credentials', {
+      exit_code: 0, requests: [], any_auth_header: false,
+      secrex_version: `secrex ${fx.newTag}\n`, temp_residue: [],
+    }, {
+      ...sent(aliasRes), any_auth_header: srv.log.some(r => r.hasAuth),
+      secrex_version: aliasVer.stdout, temp_residue: tempResidue(instAlias.dir),
+    }, aliasRes);
+  } finally {
+    await srv.close();
+  }
+}
+
+// D4 (crypto/release/archive refusal -> exit 5) & D5 (network/redirect/timeout/size/unreachable proxy -> exit 3).
+async function updateSelfRefused() {
+  const fx = getUpdateFixture();
+  const home = makeHome('u2-refused');
+  const srv = await startReleaseServer();
+  const inst = fx.installOld('u2');
+  const proxyEnv = { HTTPS_PROXY: srv.proxyUrl, NO_PROXY: '' };
+  const unchanged = () => sha256Hex(read(inst.secrexPath)) === inst.oldSecrexHash
+    && sha256Hex(read(inst.verifyPath)) === inst.oldVerifyHash;
+
+  const octal12 = value => `${value.toString(8).padStart(11, '0')}\0`;
+  const badArchives = windows ? [
+    ['symlink in archive', makeZip([
+      { name: 'secrex.exe', data: fx.newSecrexBytes }, { name: 'secrex-verify.exe', data: fx.newVerifyBytes },
+      { name: 'evil.link', data: 'target', mode: 0o120777 },
+    ])],
+    ['duplicate entry in archive', makeZip([
+      { name: 'secrex.exe', data: fx.newSecrexBytes }, { name: 'secrex.exe', data: fx.newSecrexBytes },
+      { name: 'secrex-verify.exe', data: fx.newVerifyBytes },
+    ])],
+    ['oversized entry in archive', makeZip([
+      { name: 'secrex.exe', data: fx.newSecrexBytes }, { name: 'secrex-verify.exe', data: fx.newVerifyBytes },
+      { name: 'huge.bin', data: '', uncompSize: 64 * 1024 * 1024 + 1 },
+    ])],
+    ['./ prefix in archive', makeZip([
+      { name: './secrex.exe', data: fx.newSecrexBytes }, { name: 'secrex-verify.exe', data: fx.newVerifyBytes },
+    ])],
+  ] : [
+    ['symlink in archive', archive(
+      entry('secrex', fx.newSecrexBytes), entry('secrex-verify', fx.newVerifyBytes),
+      entry('evil.link', '', { type: '2', link: '/etc/passwd' }),
+    )],
+    ['duplicate entry in archive', archive(
+      entry('secrex', fx.newSecrexBytes), entry('secrex', fx.newSecrexBytes), entry('secrex-verify', fx.newVerifyBytes),
+    )],
+    ['oversized entry in archive', archive(
+      entry('secrex', fx.newSecrexBytes), entry('secrex-verify', fx.newVerifyBytes),
+      entry('huge.bin', '', { change: h => h.write(octal12(64 * 1024 * 1024 + 1), 124) }),
+    )],
+    ['./ prefix in archive', archive(
+      entry('./secrex', fx.newSecrexBytes), entry('secrex-verify', fx.newVerifyBytes),
+    )],
+  ];
+
+  try {
+    // D4.1-D4.7
+    for (const [name, opts, extraExpected = {}] of [
+      ['D4.1: bad ML-DSA-65 signature', { tamperSig: true }],
+      ['D4.2: bad archive SHA-256', { tamperArchiveAfterSums: true }],
+      ['D4.3: tag mismatch in SHA256SUMS.txt', { sumsTag: 'secrex-999999999999' }],
+      ['D4.4: downgrade (lower sequence)', { tag: 'secrex-050505050505', seq: '5' }, {
+        last_error_line: `error: installed version ${fx.oldTag} is newer than the current latest release secrex-050505050505; nothing was changed`,
+        no_verify_err: true, no_install_hint: true,
+      }],
+      ['D4.5: same sequence, different tag', { tag: 'secrex-333333333333', seq: fx.oldSeq }],
+      ['D4.6: missing secrex_<tag>_release.txt', { includeInfo: false }],
+      ['D4.7: release.txt commit prefix mismatches tag', { commit: 'a'.repeat(40) }],
+    ]) {
+      const rel = fx.makeReleaseFiles(opts);
+      srv.reset();
+      srv.state.latestTag = opts.tag ?? fx.newTag;
+      srv.state.files = rel.files;
+      const res = await run(home, ['--update'], { command: inst.secrexPath, env: proxyEnv });
+      const actual = { exit_code: res.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir) };
+      const expected = { exit_code: 5, unchanged: true, temp_residue: [] };
+      if (extraExpected.last_error_line) {
+        expected.last_error_line = extraExpected.last_error_line;
+        expected.no_verify_err = true;
+        expected.no_install_hint = true;
+        actual.last_error_line = res.stderr.trimEnd().split('\n').at(-1);
+        actual.no_verify_err = !res.stderr.includes('verification failed');
+        actual.no_install_hint = !res.stderr.includes('curl -fsSL');
+      }
+      check(name, expected, actual, res);
+    }
+
+    // D4.8: malicious archives (valid signature + valid SHA-256, rejected by unpacker with exit 5).
+    for (const [label, archiveData] of badArchives) {
+      const rel = fx.makeReleaseFiles({ archiveData });
+      srv.reset();
+      srv.state.latestTag = fx.newTag;
+      srv.state.files = rel.files;
+      const res = await run(home, ['--update'], { command: inst.secrexPath, env: proxyEnv });
+      check(`D4.8: ${label}`, { exit_code: 5, unchanged: true, temp_residue: [] },
+        { exit_code: res.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir) }, res);
+    }
+
+    // D5.1: redirect to disallowed host and to http://
+    for (const [label, location] of [
+      ['redirect to disallowed host', 'https://evil.example/file'],
+      ['redirect to http://', 'http://release-assets.githubusercontent.com/assets/x/y'],
+    ]) {
+      srv.reset();
+      srv.state.latestTag = fx.newTag;
+      srv.state.onRequest = (req, res) => {
+        if (req.url.startsWith('/ChrisXHLeung/secrex/releases/download/')) {
+          res.writeHead(302, { Location: location });
+          res.end();
+          return true;
+        }
+        return false;
+      };
+      const res = await run(home, ['--update'], { command: inst.secrexPath, env: proxyEnv });
+      check(`D5.1: ${label}`, { exit_code: 3, unchanged: true, temp_residue: [], blocked: true }, {
+        exit_code: res.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir),
+        blocked: res.stderr.includes('not allowed'),
+      }, res);
+    }
+
+    // D5.2: connect timeout (15s DefaultConnectTimeout via hanging CONNECT proxy; sockets closed cleanly in finally).
+    const holdSockets = new Set();
+    const holdProxy = http.createServer((req, res) => { res.writeHead(405); res.end(); });
+    holdProxy.on('connection', s => { holdSockets.add(s); s.once('close', () => holdSockets.delete(s)); });
+    holdProxy.on('connect', (_req, clientSocket) => {
+      holdSockets.add(clientSocket);
+      clientSocket.once('close', () => holdSockets.delete(clientSocket));
+      // Intentionally never reply to CONNECT so Go's 15s DefaultConnectTimeout fires.
+    });
+    holdProxy.listen(0, '127.0.0.1');
+    await once(holdProxy, 'listening');
+    try {
+      const holdUrl = `http://127.0.0.1:${holdProxy.address().port}`;
+      const res = await run(home, ['--update'], {
+        command: inst.secrexPath, env: { HTTPS_PROXY: holdUrl, NO_PROXY: '' },
+      });
+      check('D5.2: connect timeout exits 3', { exit_code: 3, unchanged: true, temp_residue: [], timed_out: true }, {
+        exit_code: res.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir),
+        timed_out: res.stderr.includes('timed out'),
+      }, res);
+    } finally {
+      for (const s of holdSockets) s.destroy();
+      holdProxy.closeAllConnections?.();
+      await new Promise(resolveClose => holdProxy.close(resolveClose));
+    }
+
+    // D5.3: response exceeds size limit (SHA256SUMS.txt > 64 KiB).
+    srv.reset();
+    srv.state.latestTag = fx.newTag;
+    srv.state.files = new Map([['SHA256SUMS.txt', Buffer.alloc(65 * 1024, 'a')]]);
+    const bigRes = await run(home, ['--update'], { command: inst.secrexPath, env: proxyEnv });
+    check('D5.3: response exceeding size limit exits 3', { exit_code: 3, unchanged: true, temp_residue: [], too_large: true }, {
+      exit_code: bigRes.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir),
+      too_large: bigRes.stderr.includes('is larger than'),
+    }, bigRes);
+
+    // D5.4 (补条 #5): HTTPS_PROXY pointing to an unreachable/closed local port exits 3 without falling back to direct.
+    const probe = net.createServer();
+    probe.listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const closedPort = probe.address().port;
+    await new Promise(resolveClose => probe.close(resolveClose));
+    srv.reset();
+    const badProxy = await run(home, ['--update'], {
+      command: inst.secrexPath, env: { HTTPS_PROXY: `http://127.0.0.1:${closedPort}`, NO_PROXY: '' },
+    });
+    check('D5.4: unreachable HTTPS_PROXY exits 3 without direct fallback', {
+      exit_code: 3, unchanged: true, temp_residue: [], release_requests: 0,
+    }, {
+      exit_code: badProxy.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir),
+      release_requests: srv.log.length,
+    }, badProxy);
+  } finally {
+    await srv.close();
+  }
+}
+
+// D6 (unwritable dir, second file obstacle, non-Windows SIGTERM) & D7 (Windows running secrex.exe .old-* cleanup).
+async function updateSelfFiles() {
+  const fx = getUpdateFixture();
+  const home = makeHome('u3-files');
+  const srv = await startReleaseServer();
+  const proxyEnv = { HTTPS_PROXY: srv.proxyUrl, NO_PROXY: '' };
+  const rel = fx.makeReleaseFiles();
+  srv.state.latestTag = fx.newTag;
+  srv.state.files = rel.files;
+
+  try {
+    // D6.1: unwritable install directory -> exit 6.
+    const instRo = fx.installOld('u3-ro');
+    const winUser = windows ? execFileSync('whoami', [], { encoding: 'utf8' }).trim() : '';
+    if (windows) execFileSync('icacls', [instRo.dir, '/deny', `${winUser}:(W)`], { stdio: 'ignore' });
+    else chmodSync(instRo.dir, 0o555);
+    try {
+      const roRes = await run(home, ['--update'], { command: instRo.secrexPath, env: proxyEnv });
+      check('D6.1: unwritable install folder exits 6', { exit_code: 6, unchanged: true, temp_residue: [] }, {
+        exit_code: roRes.exit_code,
+        unchanged: sha256Hex(read(instRo.secrexPath)) === instRo.oldSecrexHash,
+        temp_residue: tempResidue(instRo.dir),
+      }, roRes);
+    } finally {
+      if (windows) execFileSync('icacls', [instRo.dir, '/remove:d', winUser], { stdio: 'ignore' });
+      else chmodSync(instRo.dir, 0o755);
+    }
+
+    // D6.2: obstacle directory at secrex-verify -> exit 6, secrex still usable; removing obstacle allows --update to succeed.
+    const instObs = fx.installOld('u3-obstacle');
+    rmSync(instObs.verifyPath);
+    mkdirSync(instObs.verifyPath);
+    const obsFail = await run(home, ['--update'], { command: instObs.secrexPath, env: proxyEnv });
+    const stillWorks = await run(home, ['--version'], { command: instObs.secrexPath });
+    rmSync(instObs.verifyPath, { recursive: true });
+    const obsRetry = await run(home, ['--update'], { command: instObs.secrexPath, env: proxyEnv });
+    const obsNewVer = await run(home, ['--version'], { command: instObs.secrexPath });
+    const obsNewVerify = await run(home, ['--version'], { command: instObs.verifyPath });
+    check('D6.2: secrex-verify replacement blocked exits 6, then succeeds after clearing obstacle', {
+      blocked_exit: 6, still_works: `secrex ${fx.oldTag}\n`, retry_exit: 0,
+      new_secrex: `secrex ${fx.newTag}\n`, new_verify: `secrex-verify ${fx.newTag}\n`, temp_residue: [],
+    }, {
+      blocked_exit: obsFail.exit_code, still_works: stillWorks.stdout, retry_exit: obsRetry.exit_code,
+      new_secrex: obsNewVer.stdout, new_verify: obsNewVerify.stdout, temp_residue: tempResidue(instObs.dir),
+    }, obsFail);
+
+    // D6.3: non-Windows SIGTERM during archive download -> exit 130, no temp residue, secrex still usable, retry succeeds.
+    if (!windows) {
+      const instSig = fx.installOld('u3-sigterm');
+      srv.reset();
+      const child = spawn(instSig.secrexPath, ['--update'], {
+        cwd: work, env: { ...home.env, ...proxyEnv }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const out = { stdout: [], stderr: [] };
+      child.stdout.on('data', d => out.stdout.push(d));
+      child.stderr.on('data', d => out.stderr.push(d));
+      let killed = false;
+      let sigRes = null;
+      srv.state.onRequest = (req, res) => {
+        if (!killed && req.url === `/assets/${fx.newTag}/${rel.archiveName}`) {
+          killed = true;
+          sigRes = res;
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fx.validArchive.length });
+          res.write(fx.validArchive.subarray(0, 16), () => child.kill('SIGTERM'));
+          return true;
+        }
+        return false;
+      };
+      const [code] = await once(child, 'close');
+      sigRes?.destroy();
+      const sigStderr = Buffer.concat(out.stderr).toString();
+      srv.reset();
+      const afterSigVer = await run(home, ['--version'], { command: instSig.secrexPath });
+      const afterSigRetry = await run(home, ['--update'], { command: instSig.secrexPath, env: proxyEnv });
+      const afterSigNewVer = await run(home, ['--version'], { command: instSig.secrexPath });
+      check('D6.3: SIGTERM during download exits 130, leaves no temp files, and retry succeeds', {
+        exit_code: 130, interrupted_msg: true, temp_residue_after_sig: [],
+        still_old: `secrex ${fx.oldTag}\n`, retry_exit: 0, new_version: `secrex ${fx.newTag}\n`,
+      }, {
+        exit_code: code, interrupted_msg: sigStderr.includes('interrupted; nothing was changed'),
+        temp_residue_after_sig: tempResidue(instSig.dir),
+        still_old: afterSigVer.stdout, retry_exit: afterSigRetry.exit_code, new_version: afterSigNewVer.stdout,
+      }, { stdout: Buffer.concat(out.stdout).toString(), stderr: sigStderr });
+    }
+
+    // D7: Windows running secrex.exe self-update leaves at most 1 *.exe.old-* and next --update cleans it up.
+    if (windows) {
+      const instWin = fx.installOld('u3-win-old');
+      srv.reset();
+      const first = await run(home, ['--update'], { command: instWin.secrexPath, env: proxyEnv });
+      const oldAfterFirst = oldExeFiles(instWin.dir);
+      const second = await run(home, ['--update'], { command: instWin.secrexPath, env: proxyEnv });
+      const oldAfterSecond = oldExeFiles(instWin.dir);
+      check('D7: Windows running secrex.exe leaves at most 1 .old-* and next --update cleans it up', {
+        first_exit: 0, old_after_first_le_1: true, second_exit: 0,
+        second_already_latest: true, old_after_second: [], temp_residue: [],
+      }, {
+        first_exit: first.exit_code, old_after_first_le_1: oldAfterFirst.length <= 1,
+        second_exit: second.exit_code, second_already_latest: second.stdout.includes('is already the latest release'),
+        old_after_second: oldAfterSecond, temp_residue: tempResidue(instWin.dir),
+      }, first);
+    }
+  } finally {
+    await srv.close();
   }
 }
 
@@ -5810,6 +6484,9 @@ const groups = [
   [2, 'P7 not opened with a private key', notOpenedWithPrivateKey],
   [2, 'P9 the server does not say how to open the secret', unlockFails],
   [2, 'VR1 verify-release (ML-DSA-65)', verifyRelease],
+  [2, 'U1 self-update basic and credentials (D2, D3)', updateSelfBasic],
+  [2, 'U2 self-update verification and network refusals (D4, D5)', updateSelfRefused],
+  [2, 'U3 self-update file safety and Windows cleanup (D6, D7)', updateSelfFiles],
   [4, 'W1 receive --wait and send --to-code', waitAndSend],
   [4, 'W2 Ctrl+C while waiting', waitInterrupted],
   [4, 'W3 receive --wait is refused before any request', waitRefused],
