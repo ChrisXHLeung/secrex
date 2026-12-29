@@ -5312,9 +5312,9 @@ async function startConnectProxy(targetFor) {
     }));
     const teardown = () => { clientSocket.destroy(); target.destroy(); };
     target.on('error', teardown);
-    target.on('close', () => clientSocket.destroy());
+    target.on('close', hadError => { if (hadError) clientSocket.destroy(); });
     clientSocket.on('error', teardown);
-    clientSocket.on('close', () => target.destroy());
+    clientSocket.on('close', hadError => { if (hadError) target.destroy(); });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
