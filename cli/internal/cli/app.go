@@ -104,6 +104,10 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.runInteractive(ctx, args[1:])
 	}
 
+	if args[0] == updateFlag || args[0] == "update" { // which reads no credential
+		return a.handleResult(a.runUpdate(ctx, args[1:]))
+	}
+
 	env := takeSecretEnv()
 
 	cmd := args[0]
@@ -202,6 +206,9 @@ func (a *App) runHelp(args []string) int {
 	case "verify-release":
 		a.printVerifyReleaseHelp(a.stdout())
 		return ExitOK
+	case "update":
+		a.printUpdateHelp(a.stdout())
+		return ExitOK
 	case "version":
 		a.printVersionHelp(a.stdout())
 		return ExitOK
@@ -209,7 +216,7 @@ func (a *App) runHelp(args []string) int {
 		a.printInteractiveHelp(a.stdout())
 		return ExitOK
 	default:
-		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, pin, keygen, end, revoke, verify-release, version, or -it)\n")
+		fmt.Fprintf(a.stderr(), "error: unknown help topic (use init, send, inbox, receive, status, token, key, pin, keygen, end, revoke, verify-release, update, version, or -it)\n")
 		return ExitUsage
 	}
 }
@@ -229,7 +236,9 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 		})
 		return &Error{Code: ExitUsage, Message: message, Err: err}
 	}
-	if subcmd != "version" && subcmd != "verify-release" { // which use no credential and no network
+	switch subcmd {
+	case "version", "verify-release", "update": // which use no credential
+	default:
 		if err := checkRemovedOIDC(); err != nil {
 			return err
 		}
@@ -248,7 +257,7 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 			return &Error{Code: ExitUsage, Message: "inbox does not accept positional arguments; use --from <text> to filter by sender"}
 		case interactiveCommand:
 			return &Error{Code: ExitUsage, Message: "secrex -it accepts only --host (run 'secrex -it --help' for usage)"}
-		case "status", "version":
+		case "status", "version", "update":
 			return &Error{Code: ExitUsage, Message: subcmd + " does not accept positional arguments"}
 		}
 		return &Error{
@@ -1215,6 +1224,7 @@ Usage:
   revoke   Cancel an unread secret
   end      Close a saved reading session
   version  Show the version of this CLI (also: secrex --version)
+  update   Install the latest release of this CLI (also: secrex --update)
   verify-release  Check downloaded files of a release, without the network
 
 * Only with secrex.scaletag.top, the default host, which has accounts. The
@@ -1242,10 +1252,10 @@ Exit codes:
   2    Wrong command, flag, input format, or host, or input too large
   3    Network error, or the server did not answer in time
   4    The server refused: not found, expired, already opened, or not allowed
-  5    Decryption failed, or the content is damaged
+  5    Decryption or verification failed, or the content is damaged
   6    A local file cannot be read or written
   7    Secret created, but its email was not sent or not confirmed
-  130  'receive --wait' or '-it' stopped with Ctrl+C
+  130  'receive --wait', '-it', or '--update' stopped with Ctrl+C
 
 Run 'secrex help <command>' for all options of a command.
 `)

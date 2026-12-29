@@ -13,7 +13,7 @@
 
 ## 安装
 
-发件人和收件人都运行这条命令，安装本仓库的 CLI。以后要更新，再运行一次就行。
+发件人和收件人都运行这条命令，安装本仓库的 CLI。以后可以用 [`secrex --update`](docs/CLI_GUIDE.zh-CN.md#更新和卸载) 换成最新发布的版本。
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash

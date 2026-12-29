@@ -17,20 +17,26 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 const (
-	// SumsFile lists the SHA-256 of every archive, and SignatureFile is the signature of its bytes.
+	// SumsFile lists the SHA-256 of every file of a release, and SignatureFile is the signature of its bytes.
 	SumsFile      = "SHA256SUMS.txt"
 	SignatureFile = SumsFile + ".mldsa65.sig"
 
+	// MaxSumsBytes is the largest SumsFile, and SignatureBytes the exact size of SignatureFile.
+	MaxSumsBytes   = 64 * 1024
+	SignatureBytes = mldsa.MLDSA65SignatureSize
+
 	signatureContext = "secrex-release-v1"
-	maxSumsBytes     = 64 * 1024
 )
 
 //go:embed mldsa65.pub.pem
 var publicKeyPEM []byte
+
+func filePrefix(tag string) string { return "secrex_" + tag + "_" }
 
 // PublicKeyPEM returns the public key that releases are signed for.
 func PublicKeyPEM() []byte { return bytes.Clone(publicKeyPEM) }
@@ -151,9 +157,40 @@ func hashFile(dir, name string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Verify checks the release with this tag in dir and returns the names of its archives. Nothing in SumsFile is used before
-// its signature has been verified. Then every listed archive must exist, have the listed SHA-256, and belong to the tag.
+// Verify checks the release with this tag in dir and returns the names of its files. All listed files must be there.
 func Verify(publicKey []byte, dir, tag string) ([]string, error) {
+	return VerifyFiles(publicKey, dir, tag, nil)
+}
+
+// VerifyFiles is Verify for some of the listed files, or for all without files. Nothing in SumsFile is used before its
+// signature has been verified. Then every listed name must belong to the tag, and each of the files must be listed, exist,
+// and have the listed SHA-256. It returns the names of the files that it checked.
+func VerifyFiles(publicKey []byte, dir, tag string, files []string) ([]string, error) {
+	entries, err := signedEntries(publicKey, dir, tag)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) > 0 {
+		if entries, err = selectEntries(entries, files); err != nil {
+			return nil, err
+		}
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		sum, err := hashFile(dir, entry.name)
+		if err != nil {
+			return nil, err
+		}
+		if sum != entry.sum {
+			return nil, invalid("the SHA-256 of %s is not the one in %s", entry.name, SumsFile)
+		}
+		names[i] = entry.name
+	}
+	return names, nil
+}
+
+// signedEntries returns the content of SumsFile if its signature is valid and all names belong to the tag.
+func signedEntries(publicKey []byte, dir, tag string) ([]entry, error) {
 	if !tagFormat.MatchString(tag) {
 		return nil, ErrTag
 	}
@@ -161,19 +198,19 @@ func Verify(publicKey []byte, dir, tag string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	sums, err := readFile(dir, SumsFile, maxSumsBytes)
+	sums, err := readFile(dir, SumsFile, MaxSumsBytes)
 	if err != nil {
 		return nil, err
 	}
-	if len(sums) > maxSumsBytes {
+	if len(sums) > MaxSumsBytes {
 		return nil, invalid("%s is too large", SumsFile)
 	}
-	signature, err := readFile(dir, SignatureFile, mldsa.MLDSA65SignatureSize)
+	signature, err := readFile(dir, SignatureFile, SignatureBytes)
 	if err != nil {
 		return nil, err
 	}
-	if len(signature) != mldsa.MLDSA65SignatureSize {
-		return nil, invalid("%s does not have the size of an ML-DSA-65 signature (%d bytes)", SignatureFile, mldsa.MLDSA65SignatureSize)
+	if len(signature) != SignatureBytes {
+		return nil, invalid("%s does not have the size of an ML-DSA-65 signature (%d bytes)", SignatureFile, SignatureBytes)
 	}
 	if err := mldsa.Verify(key, sums, signature, &mldsa.Options{Context: signatureContext}); err != nil {
 		return nil, invalid("%s is not a valid signature of %s", SignatureFile, SumsFile)
@@ -184,20 +221,24 @@ func Verify(publicKey []byte, dir, tag string) ([]string, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
-		sum, err := hashFile(dir, entry.name)
-		if err != nil {
-			return nil, err
-		}
-		if sum != entry.sum {
-			return nil, invalid("the SHA-256 of %s is not the one in %s", entry.name, SumsFile)
-		}
-	}
-	names := make([]string, len(entries))
-	for i, entry := range entries {
-		if !strings.HasPrefix(entry.name, "secrex_"+tag+"_") {
+		if !strings.HasPrefix(entry.name, filePrefix(tag)) {
 			return nil, invalid("%s does not belong to %s", entry.name, tag)
 		}
-		names[i] = entry.name
 	}
-	return names, nil
+	return entries, nil
+}
+
+// selectEntries returns the entry of each file once, in the order of files.
+func selectEntries(entries []entry, files []string) ([]entry, error) {
+	var selected []entry
+	for _, file := range files {
+		i := slices.IndexFunc(entries, func(e entry) bool { return e.name == file })
+		if i < 0 {
+			return nil, invalid("%s does not list %q", SumsFile, file)
+		}
+		if !slices.Contains(selected, entries[i]) {
+			selected = append(selected, entries[i])
+		}
+	}
+	return selected, nil
 }

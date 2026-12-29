@@ -22,6 +22,8 @@ server/data/
 # Build artifacts & binaries
 cli/secrex
 cli/secrex.exe
+cli/secrex-verify
+cli/secrex-verify.exe
 dist/
 coverage/
 

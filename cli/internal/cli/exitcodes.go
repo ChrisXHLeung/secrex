@@ -20,13 +20,15 @@ const (
 	ExitNetwork = 3
 	// ExitServer indicates a Secrex API business or state error (e.g., 404/409/429/503).
 	ExitServer = 4
-	// ExitCrypto indicates AEAD authentication/decryption failure, decompression failure, or bundle integrity error.
+	// ExitCrypto indicates AEAD authentication/decryption failure, decompression failure, bundle integrity error, or a
+	// release that is not verified or not newer.
 	ExitCrypto = 5
 	// ExitFile indicates local file I/O error, output safety restriction, or attachment path-safety rejection.
 	ExitFile = 6
 	// ExitEmail indicates the secret was created, but its email was not sent or could not be confirmed.
 	ExitEmail = 7
-	// ExitInterrupted indicates that 'secrex receive --wait' was stopped with Ctrl+C or another termination signal.
+	// ExitInterrupted indicates that 'secrex receive --wait', 'secrex -it', or 'secrex --update' was stopped with Ctrl+C or
+	// another termination signal.
 	ExitInterrupted = 130
 )
 

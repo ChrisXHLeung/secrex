@@ -932,7 +932,7 @@ An unread secret that was encrypted only for a lost private key cannot be opened
 
 ## Check this computer
 
-`secrex version` and `secrex --version` show the version of the CLI without contacting a server. The install command [updates it](#update-and-uninstall).
+`secrex version` and `secrex --version` show the version of the CLI without contacting a server. [`secrex --update`](#update-and-uninstall) installs the latest release.
 
 `secrex status` shows the credential that `secrex send` would use, asks the server whether it accepts it, and compares the private key of this computer with the public keys of the account. It sends no secret, and never shows a token or a private key.
 
@@ -1072,23 +1072,65 @@ The change works in terminals you open afterwards, not in the one that is alread
 
 ## Update and uninstall
 
-`secrex version` shows the installed version. To update, run the install command again:
+`secrex version` shows the installed version. `secrex --update` replaces it with the latest release. `secrex update` does the same.
+
+For example, Sam has version `secrex-0123456789ab`, and `secrex-ba9876543210` has been released since then:
+
+```sh
+secrex --update
+```
+
+Secrex shows the files that it downloads, and then:
+
+```text
+Updated /home/sam/.local/bin/secrex
+Old version: secrex-0123456789ab
+New version: secrex-ba9876543210
+```
+
+If the latest release is already installed, it only says so, and the exit code is `0`.
+
+The install command also installs the latest version. It works without an installed Secrex, and with versions that do not have `--update` yet:
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
+### What the update does
+
+1. It asks `github.com` for the latest release of this repository.
+2. It downloads `SHA256SUMS.txt`, its signature, and `secrex_<tag>_release.txt`. The public key (ML-DSA-65) in the installed program must match the signature.
+3. It compares the sequence number in `secrex_<tag>_release.txt` with the number of the installed version. Only a release with a higher number is installed. For example, if a newer release was withdrawn after Sam installed it, the latest release is an older one. The message is then `installed version ... is newer than the current latest release ...; nothing was changed`, and the exit code is `5`.
+4. It downloads the archive for this system and checks its SHA-256.
+5. It replaces `secrex-verify`, then `secrex`, in the folder of the running program. In Git Bash, both have `.exe` at the end.
+
+A problem before step 5, or Ctrl+C, ends the command without a change. The downloaded files are in a folder `.secrex-update-...` next to the program, which is deleted at the end. On Windows, the previous program stays as `secrex.exe.old-...` as long as it runs. The next `secrex --update` deletes it.
+
+The update does not read the API token, keys, or saved fingerprints. `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` work as for every other command.
+
+**Which key decides.** `secrex --update` checks the new release with the public key that came with the installed program. A changed release, or a changed install script on the server, cannot replace this key. The install command is different: the script that the server sends decides what is checked and with which key, also if it uses a program that is already on the computer. For example, if someone changes both the release on GitHub and the install script, `secrex --update` still refuses the release, but the changed script can leave out the check. The first installation always depends on the script.
+
 ### Check a downloaded release
 
 `secrex verify-release` checks the files of a release on GitHub with the public key in the CLI that you already have. It uses no network. The signature algorithm is ML-DSA-65.
 
-For example, before Alex copies a new release to a computer without internet, Alex downloads all archives of the release, `SHA256SUMS.txt`, and `SHA256SUMS.txt.mldsa65.sig` to the folder `./release`, and runs:
+For example, before Alex copies a new release to a computer without internet, Alex downloads all files of the release to the folder `./release`, and runs:
 
 ```sh
 secrex verify-release --tag secrex-0123456789ab ./release
 ```
 
-It checks the signature of `SHA256SUMS.txt`, then the SHA-256 of every archive in that list, and then that the name of every archive starts with `secrex_<tag>_`. If everything matches, the first line is `Signature: valid (ML-DSA-65)`. If something does not match, the exit code is `5`. If a file is missing, it is `6`. Releases without the file `SHA256SUMS.txt.mldsa65.sig` cannot be checked this way.
+It checks the signature of `SHA256SUMS.txt`, then that every name in that list starts with `secrex_<tag>_`, and then the SHA-256 of every file in the list. If everything matches, the first line is `Signature: valid (ML-DSA-65)`. If something does not match, the exit code is `5`. If a file is missing, it is `6`. Releases without the file `SHA256SUMS.txt.mldsa65.sig` cannot be checked this way.
+
+The list has all 7 files of a release: the 3 archives, the program `secrex-verify` for each of the 3 systems, and `secrex_<tag>_release.txt`. Without `--file`, all of them must be in the folder. Older releases list only the 3 archives.
+
+`--file <name>` checks only the file with this name in the list, and can be used more than once. For example, Alex needs only the archive for Linux, and downloads it with `SHA256SUMS.txt` and `SHA256SUMS.txt.mldsa65.sig`:
+
+```sh
+secrex verify-release --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./release
+```
+
+If the list does not have the name, the exit code is `5`.
 
 `--public-key <file>` uses an ML-DSA-65 public key from a PEM file instead of the one in the CLI. For example, Alex got the public key of the releases from a colleague as `release-key.pem`:
 
@@ -1097,6 +1139,18 @@ secrex verify-release --tag secrex-0123456789ab --public-key release-key.pem ./r
 ```
 
 If the file has no valid ML-DSA-65 public key, the exit code is `5`. If it cannot be read, it is `6`.
+
+### Check with `secrex-verify`
+
+`secrex-verify` is a small program that does nothing but this check. It has the same options, output, and exit codes as `secrex verify-release`, uses no network, and contains only the Go standard library and the code for the check. Each release has it as a single file for each system, and in the archives next to `secrex`.
+
+For example, a build server gets Secrex from an internal file server and has only `secrex-verify`. Before it unpacks the archive, it runs:
+
+```sh
+secrex-verify --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./release
+```
+
+The script goes on only with exit code `0`. `secrex-verify --version` shows the version of the program. The public key is part of the program, so the result says as much as the origin of this `secrex-verify`: a copy from the same download as the archive does not check it independently.
 
 ### Uninstall
 
@@ -1120,7 +1174,7 @@ To uninstall:
    rm ~/.local/bin/secrex
    ```
 
-   In Git Bash, add `.exe` to the name, for example `rm ~/bin/secrex.exe`.
+   In Git Bash, add `.exe` to the name, for example `rm ~/bin/secrex.exe`. If the same folder has `secrex-verify`, it can be deleted in the same way.
 
 If the installer changed one of the files above, you can also delete the line `# Added by the Secrex installer` and the line after it. Keep them if other programs in `~/.local/bin` need them.
 
@@ -1132,11 +1186,11 @@ When a command ends, it gives scripts a number that says what happened.
 | --- | --- |
 | `0` | Success |
 | `2` | Wrong option, input format, link, or server name, content that is too large, or fingerprints that were not confirmed |
-| `3` | Network problem, including a server or proxy without TLS 1.3 and X25519MLKEM768 |
+| `3` | Network problem, including a server or proxy without TLS 1.3 and X25519MLKEM768. With `--update`: also an unexpected answer from GitHub |
 | `4` | The server refused the request, for example because the secret is unavailable, the API token or preset key was rejected, a code or setup code was used or has expired, `secrex init` could not publish the public key, or there are too many requests |
-| `5` | The content could not be decrypted, no private key matches the secret, or the secret has the old format for public keys. With `--to` or `--to-code`: a public key does not match the fingerprint. With `verify-release`: something does not match |
-| `6` | A file could not be read or written, a record of saved fingerprints is damaged, or part of the received content could not be saved |
+| `5` | The content could not be decrypted, no private key matches the secret, or the secret has the old format for public keys. With `--to` or `--to-code`: a public key does not match the fingerprint. With `verify-release` or `secrex-verify`: something does not match. With `--update`: the release does not match, or is not newer than the installed version |
+| `6` | A file could not be read or written, a record of saved fingerprints is damaged, part of the received content could not be saved, or `--update` could not replace the program |
 | `7` | With `--email-to` or `--email`: the secret was created, but the email was not sent or could not be confirmed, or a later step on this computer failed |
-| `130` | `secrex receive --wait` or the menu of `secrex -it` was stopped with Ctrl+C |
+| `130` | `secrex receive --wait`, `secrex --update`, or the menu of `secrex -it` was stopped with Ctrl+C |
 
 Scripting examples are in the [CLI reference](../cli/README.md).

@@ -20,6 +20,21 @@
 | `the ML-DSA-65 signature of the release was not checked` | 这台电脑没有支持 ML-DSA-65 的 OpenSSL。安装程序仍会核对 SHA-256，然后继续安装。 |
 | `the ML-DSA-65 signature of SHA256SUMS.txt is not valid`，或其他提到 `SHA256SUMS.txt` 的提示 | 发布文件没能下载、已损坏，或与安装程序不一致。没有安装任何东西。请重新运行安装命令。 |
 
+## 更新
+
+| 看到的提示或现象 | 怎么办 |
+| --- | --- |
+| `this program (version ...) is not a release that can update itself` | 这份程序是用源码构建的，或者它的发布没有序号。没有下载任何东西。下一行的安装命令会安装最新发布的版本。 |
+| `releases have no program for` | 发布里只有适用于 Windows x64、Linux x64 和 Apple 芯片 Mac 的程序。没有下载任何东西。 |
+| `installed version ... is newer than the current latest release` | GitHub 上最新的发布比你的版本旧，例如较新的一次发布被撤下了。签名是有效的。没有做任何改动。 |
+| `has the same sequence number as the installed version` | 最新的发布是另一个版本，但并不更新。没有做任何改动。 |
+| `verification failed:` | `secrex --update`、`secrex verify-release` 或 `secrex-verify` 发现有文件不相符，或清单里没有这个文件。提示的后半部分写明是哪一个。`secrex --update` 没有做任何改动。 |
+| `unexpected content of the archive` | 发布的压缩包里没有同时包含两个程序，或有发布中不会出现的内容。没有做任何改动。 |
+| `GitHub did not name a release of this CLI as the latest one`，或 `unexpected answer (HTTP ...)` | GitHub 或代理的回应不符合预期。没有做任何改动。稍后再运行 `secrex --update`。 |
+| `GitHub redirected ... to an address that is not allowed` | 发布文件只来自 `release-assets.githubusercontent.com`。例如，代理可能把它们转到别的地址。没有做任何改动。 |
+| `cannot write to the folder of the running program` | `secrex --update` 需要写入 `secrex` 所在的文件夹。例如，`/usr/local/bin` 往往属于另一个用户。没有下载发布文件。 |
+| `cannot replace the programs` | 提示里写明 `secrex` 和 `secrex-verify` 现在各是哪个版本。例如，在 Windows 上，别的程序可能正占用文件。关闭它，再运行 `secrex --update`，或运行下一行的安装命令。 |
+
 ## 发送
 
 | 看到的提示或现象 | 怎么办 |

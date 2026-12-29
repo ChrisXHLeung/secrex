@@ -18,7 +18,7 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 
 Supported platforms: Linux x64 (including WSL), macOS arm64, and Windows x64. **On Windows, run the command in Git Bash or WSL**, not in PowerShell or Command Prompt.
 
-The script downloads a pinned GitHub Release over HTTPS, verifies its SHA-256 before extracting it, and installs to `~/.local/bin` or `~/bin` without `sudo`, preferring the one that is already on your `PATH`. If neither is, it adds `~/.local/bin` to your bash, zsh, or fish configuration; open a new terminal afterwards. See [What the installer does](../docs/CLI_GUIDE.md#what-the-installer-does). Run the install command again to update.
+The script downloads a pinned GitHub Release over HTTPS, verifies its SHA-256 before extracting it, and installs to `~/.local/bin` or `~/bin` without `sudo`, preferring the one that is already on your `PATH`. If neither is, it adds `~/.local/bin` to your bash, zsh, or fish configuration; open a new terminal afterwards. See [What the installer does](../docs/CLI_GUIDE.md#what-the-installer-does). `secrex --update` installs the latest release later; see [`update`](#14-update--install-the-latest-release).
 
 The installed command is `secrex`; the examples below use `./secrex` for a local build.
 
@@ -29,6 +29,7 @@ The installed command is `secrex`; the examples below use `./secrex` for a local
 ```sh
 cd cli
 go build -o secrex ./cmd/secrex
+go build -o secrex-verify ./cmd/secrex-verify   # only checks releases
 ```
 
 ## Subcommands
@@ -399,20 +400,56 @@ Every help page goes to stdout with exit code `0`, has lines of at most 80 colum
 
 Writes `secrex <version>` to stdout without any network request. A build that sets no version shows `dev`. Releases set it with `-ldflags "-X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=<tag>"`.
 
-### 14. `verify-release` — Check a downloaded release
+### 14. `update` — Install the latest release
+
+```sh
+secrex --update
+secrex update
+```
+
+Replaces the running program, and `secrex-verify` in the same folder, with the latest GitHub Release of this repository. For example, a monthly job on a computer with version `secrex-0123456789ab` runs `secrex --update`: exit code `0` means that the latest release is now installed, whether it was new or not.
+
+- **Arguments**: only `-h` and `--help`. Anything else exits with `2`. No flag and no environment variable changes the addresses or the public key.
+- **Credentials**: none is read, and no configuration. No other program is started. The menu of `-it` does not have this command.
+- **Which programs**: a release whose build set both `cli.version` (`secrex-` and 12 hexadecimal digits) and `cli.releaseSeq` (a positive number). Every other build, such as `dev`, exits with `2` before any request.
+- **Requests**: `HEAD` and `GET` without a body, with `User-Agent: secrex-cli`, only to `github.com` and `release-assets.githubusercontent.com`. TLS 1.3 is required, X25519MLKEM768 is not. The proxy variables are the same as for a server. If a proxy does not work, there is no direct connection. Limits: 15 seconds to connect, 300 seconds for each file, 65,536 bytes for `SHA256SUMS.txt`, 3,309 bytes for the signature, 4,096 bytes for `secrex_<tag>_release.txt`, and 32 MiB for the archive.
+- **Checks**: the signature of `SHA256SUMS.txt` with the public key in the running program, the SHA-256 of `secrex_<tag>_release.txt` and of the archive, and that the commit in `secrex_<tag>_release.txt` starts with the digits of the tag. The release is installed only if its sequence number is higher than that of the running program.
+- **Archive**: must have `secrex` and `secrex-verify` (with `.exe` on Windows) as regular files of at most 64 MiB. Links, names that are there twice, and paths that lead out of the folder are errors.
+- **Replacing**: the files are prepared in a new `0700` folder `.secrex-update-*` next to the program and then renamed, `secrex-verify` first. Symbolic links to the program are followed. On Windows, a program that is still running is renamed to `*.exe.old-<16 hexadecimal digits>`, and the next `secrex --update` deletes it. If the new file cannot take its place, the old name is restored.
+- **Interrupt**: SIGINT, SIGTERM, and SIGHUP delete the folder and exit with `130`. Once the renaming has started, they have no effect.
+- **Output**: the result on stdout, the names of the downloaded files on stderr. Most errors end with the install command.
+- **Exit codes**: `0` updated or already the latest release, `2` arguments or a program that cannot update itself, `3` network, a limit, or an unexpected answer, `5` the release does not match, has no `secrex_<tag>_release.txt`, or is not newer than the installed version, `6` the programs or their folder cannot be read or written, `130` interrupted.
+
+[Which key decides](../docs/CLI_GUIDE.md#what-the-update-does) describes how this differs from running the install command again.
+
+### 15. `verify-release` — Check a downloaded release
 
 ```sh
 ./secrex verify-release --tag secrex-0123456789ab ./example-release
+./secrex verify-release --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./example-release
 ./secrex verify-release --tag secrex-0123456789ab --public-key ./example-release-key.pem ./example-release
 ```
 
 - Checks the files of a GitHub Release of this repository without any network request. The public key for ML-DSA-65 is part of the program; the context is `secrex-release-v1`.
 - **`--public-key <file>`** uses the public key in this file instead of the one in the program: exactly one PEM block `BEGIN PUBLIC KEY` with an ML-DSA-65 key, at most 16,384 bytes. An empty value, `-`, or a second `--public-key` exits with `2`. A file that is missing, too large, or a folder exits with `6`. A file with anything else exits with `5`.
-- The folder needs `SHA256SUMS.txt`, `SHA256SUMS.txt.mldsa65.sig` (3,309 bytes), and every archive in the list. The signature is checked first, then the SHA-256 of every archive, and then that the name of every archive starts with `secrex_<tag>_`.
-- **Output**: `Signature: valid (ML-DSA-65)`, `Tag:`, and one `SHA-256:   matches <file>` line for each archive.
-- **Exit codes**: `0` everything matches, `2` arguments or the tag, `5` the signature, a SHA-256, or a name does not match, or the file of `--public-key` has no valid key, `6` a file is missing or cannot be read.
+- The folder needs `SHA256SUMS.txt`, `SHA256SUMS.txt.mldsa65.sig` (3,309 bytes), and every file in the list. These are 7 files: 3 archives, 3 single files of `secrex-verify`, and `secrex_<tag>_release.txt`. Older releases list only the archives. The signature is checked first, then that every name in the list starts with `secrex_<tag>_`, and then the SHA-256 of every file.
+- **`--file <name>`** checks the SHA-256 of only this file, by its name in the list, and can be given more than once. The other files can be missing. The signature and all names in the list are still checked. A name that is not in the list exits with `5`, an empty one with `2`.
+- **Output**: `Signature: valid (ML-DSA-65)`, `Tag:`, and one `SHA-256:   matches <file>` line for each file that was checked.
+- **Exit codes**: `0` everything matches, `2` arguments or the tag, `5` the signature, a SHA-256, or a name does not match, the list does not have the name of `--file`, or the file of `--public-key` has no valid key, `6` a file is missing or cannot be read.
 
-### 15. `-it` — Menu for people at a terminal
+### 16. `secrex-verify` — The same check as a separate program
+
+```sh
+./secrex-verify --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./example-release
+./secrex-verify --version
+```
+
+`secrex-verify` is a program of its own with the options, output, and exit codes of `verify-release`. It contains only the Go standard library and the packages `releaseverify` and `filesafe` of this repository, and uses no network. For example, a build server that must not have the whole CLI checks an archive with it before unpacking.
+
+- **Version**: `-v` and `--version` write `secrex-verify <version>`. A build that sets no version shows `dev`. Releases set it with `-ldflags "-X main.version=<tag>"`.
+- **In a release**: a single file for each system, and in every archive next to `secrex`. `secrex --update` installs it in the folder of `secrex`.
+
+### 17. `-it` — Menu for people at a terminal
 
 ```sh
 ./secrex -it
@@ -450,12 +487,12 @@ Command that updates the CLI: curl -fsSL https://secrex.scaletag.top/cli/install
 | --- | --- | --- |
 | `0` | `ExitOK` | Command completed successfully. |
 | `2` | `ExitUsage` | Invalid arguments, flags, input format, URL/origin/host validation error, payload limit error, or public key fingerprints that were not confirmed. |
-| `3` | `ExitNetwork` | Network, proxy, DNS, TLS (also without TLS 1.3 and X25519MLKEM768), certificate verification, timeout, redirect, or transport error. |
+| `3` | `ExitNetwork` | Network, proxy, DNS, TLS (also without TLS 1.3 and X25519MLKEM768), certificate verification, timeout, redirect, or transport error. With `--update`, also an unexpected answer from GitHub. |
 | `4` | `ExitServer` | Server business/state error (`401` API token rejected, `403` key is not a preset key of the account, `404`, `409`, `429`, `503`, etc.). |
-| `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, bundle integrity error, no matching private key, a recipient envelope of an older version, a public key that does not match the fingerprint (`--to`, `--to-code`), or a release that does not match (`verify-release`). |
-| `6` | `ExitFile` | Local file I/O error, unreadable or corrupted API token file or fingerprint record, permission error, existing output file, symlink rejection, or received content that could not be saved completely. |
+| `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, bundle integrity error, no matching private key, a recipient envelope of an older version, a public key that does not match the fingerprint (`--to`, `--to-code`), or a release that does not match (`verify-release`, `--update`) or is not newer than the installed one (`--update`). |
+| `6` | `ExitFile` | Local file I/O error, unreadable or corrupted API token file or fingerprint record, permission error, existing output file, symlink rejection, received content that could not be saved completely, or a program that `--update` could not replace. |
 | `7` | `ExitEmail` | The secret was created, but its email was not sent or could not be confirmed, or a later local step failed (`--email-to` and `--email` only). The output still contains the details. |
-| `130` | `ExitInterrupted` | `receive --wait` was stopped with Ctrl+C or another termination signal before the secret was received, or the menu of `-it` was stopped with Ctrl+C. |
+| `130` | `ExitInterrupted` | `receive --wait` was stopped with Ctrl+C or another termination signal before the secret was received, `--update` before it replaced anything, or the menu of `-it` was stopped with Ctrl+C. |
 
 ## Security & Protocol Guarantees
 

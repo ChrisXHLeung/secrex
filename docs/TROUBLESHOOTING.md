@@ -20,6 +20,21 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | `the ML-DSA-65 signature of the release was not checked` | The computer has no OpenSSL that supports ML-DSA-65. The installer still checks the SHA-256 and goes on. |
 | `the ML-DSA-65 signature of SHA256SUMS.txt is not valid`, or another message about `SHA256SUMS.txt` | A file of the release could not be downloaded, is damaged, or does not match the installer. Nothing was installed. Run the install command again. |
 
+## Updating
+
+| What you see | What to do |
+| --- | --- |
+| `this program (version ...) is not a release that can update itself` | This copy was built from the source code, or its release has no sequence number. Nothing was downloaded. The install command in the next line installs the latest release. |
+| `releases have no program for` | Releases have programs for Windows x64, Linux x64, and Macs with Apple silicon only. Nothing was downloaded. |
+| `installed version ... is newer than the current latest release` | The latest release on GitHub is older than your version, for example because a newer one was withdrawn. The signature is valid. Nothing was changed. |
+| `has the same sequence number as the installed version` | The latest release is another one, but not a newer one. Nothing was changed. |
+| `verification failed:` | `secrex --update`, `secrex verify-release`, or `secrex-verify` found a file that does not match, or that is missing in the list. The rest of the message names it. `secrex --update` changed nothing. |
+| `unexpected content of the archive` | The archive of the release does not have both programs, or has something else that a release never has. Nothing was changed. |
+| `GitHub did not name a release of this CLI as the latest one`, or `unexpected answer (HTTP ...)` | GitHub, or a proxy, gave another answer than expected. Nothing was changed. Run `secrex --update` again later. |
+| `GitHub redirected ... to an address that is not allowed` | The files of a release come only from `release-assets.githubusercontent.com`. For example, a proxy can redirect them to another address. Nothing was changed. |
+| `cannot write to the folder of the running program` | `secrex --update` needs to write to the folder that contains `secrex`. For example, `/usr/local/bin` often belongs to another user. Nothing was downloaded from the release. |
+| `cannot replace the programs` | The message says which version `secrex` and `secrex-verify` now have. For example, on Windows another program can keep a file open. Close it and run `secrex --update` again, or run the install command in the next line. |
+
 ## Sending
 
 | What you see | What to do |

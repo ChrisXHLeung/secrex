@@ -13,7 +13,7 @@ This repository contains two open-source programs ([MIT](LICENSE)):
 
 ## Install
 
-The sender and the recipient both run this command, which installs the CLI from this repository. To update, run it again.
+The sender and the recipient both run this command, which installs the CLI from this repository. [`secrex --update`](docs/CLI_GUIDE.md#update-and-uninstall) later replaces it with the latest release.
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash

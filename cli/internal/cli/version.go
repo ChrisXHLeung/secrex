@@ -13,6 +13,11 @@ import (
 // -ldflags "-X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=<tag>".
 var version = "dev"
 
+// releaseSeq is the sequence number of the release, which grows with every release. 'secrex --update' never installs a
+// release with a lower one. A release sets it with
+// -ldflags "-X github.com/ChrisXHLeung/secrex/cli/internal/cli.releaseSeq=<number>".
+var releaseSeq = "0"
+
 const updateCommand = "curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash"
 
 // skewHint says which side needs an update after an error that a version difference may have caused, or "" for any other
@@ -55,7 +60,8 @@ func (a *App) printVersionHelp(w io.Writer) {
 Shows the version of this CLI ("dev" for a build that is not a release).
 Does not contact the server.
 
-This command installs the latest version:
+'secrex --update' installs the latest release. This command does it without
+an installed version:
   `+updateCommand+`
 
 Flags:

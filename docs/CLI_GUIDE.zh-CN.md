@@ -932,7 +932,7 @@ error: the API token and the private key are saved, but the public key was not p
 
 ## 检查这台电脑
 
-`secrex version` 和 `secrex --version` 显示 CLI 的版本，不连接服务器。安装命令可以[更新它](#更新和卸载)。
+`secrex version` 和 `secrex --version` 显示 CLI 的版本，不连接服务器。[`secrex --update`](#更新和卸载) 安装最新发布的版本。
 
 `secrex status` 显示 `secrex send` 会使用的凭据，询问服务器是否接受，并把这台电脑的私钥和账户的公钥进行对比。它不发送密信，也不会显示 token 或私钥。
 
@@ -1072,23 +1072,65 @@ rm token.txt
 
 ## 更新和卸载
 
-`secrex version` 显示已安装的版本。更新时，重新运行安装命令：
+`secrex version` 显示已安装的版本。`secrex --update` 把它换成最新发布的版本。`secrex update` 的作用相同。
+
+例如，Sam 装的是 `secrex-0123456789ab`，之后又发布了 `secrex-ba9876543210`：
+
+```sh
+secrex --update
+```
+
+Secrex 先列出正在下载的文件，然后显示：
+
+```text
+Updated /home/sam/.local/bin/secrex
+Old version: secrex-0123456789ab
+New version: secrex-ba9876543210
+```
+
+如果装的已经是最新发布的版本，它只提示这一点，退出码是 `0`。
+
+安装命令同样会安装最新版本。没有装过 Secrex，或已装的版本还没有 `--update` 时，用的是它：
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
+### 更新时做了什么
+
+1. 向 `github.com` 查询本仓库最新的发布。
+2. 下载 `SHA256SUMS.txt`、它的签名和 `secrex_<tag>_release.txt`，用已安装的程序里自带的公钥（ML-DSA-65）核对签名。
+3. 比较 `secrex_<tag>_release.txt` 里的序号和已安装版本的序号。只有序号更大的发布才会安装。例如，Sam 装好某个新版本后，这次发布被撤下，最新的发布就成了较旧的一个。这时会提示 `installed version ... is newer than the current latest release ...; nothing was changed`，退出码是 `5`。
+4. 下载适用于本机系统的压缩包，核对它的 SHA-256。
+5. 在正在运行的程序所在的文件夹里，先替换 `secrex-verify`，再替换 `secrex`。在 Git Bash 里，两个文件名后面都有 `.exe`。
+
+第 5 步之前出现问题，或按了 Ctrl+C，命令会结束，不做任何改动。下载的文件放在程序旁边的 `.secrex-update-...` 文件夹里，结束时删除。在 Windows 上，旧程序还在运行时会以 `secrex.exe.old-...` 的名字保留，下一次运行 `secrex --update` 时删除。
+
+更新时不读取 API token、密钥和保存的指纹。`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY` 的作用和其他命令一样。
+
+**由哪个公钥决定。** `secrex --update` 用已安装的程序里自带的公钥核对新版本。发布文件或服务器上的安装脚本被改动，都换不掉这个公钥。安装命令不同：核对什么、用哪个公钥核对，由服务器发来的脚本决定，即使脚本用的是电脑上已有的程序也一样。例如，有人同时改动了 GitHub 上的发布文件和安装脚本，`secrex --update` 仍会拒绝这次发布，而被改动的脚本可以跳过核对。第一次安装总是取决于这个脚本。
+
 ### 核对下载的发布文件
 
 `secrex verify-release` 用你现有的 CLI 里自带的公钥，核对 GitHub 上某次发布的文件。它不联网。签名算法是 ML-DSA-65。
 
-例如，Alex 要把新版本拷到一台不联网的电脑上。他先把这次发布的全部压缩包、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.mldsa65.sig` 下载到 `./release` 文件夹，再运行：
+例如，Alex 要把新版本拷到一台不联网的电脑上。他先把这次发布的全部文件下载到 `./release` 文件夹，再运行：
 
 ```sh
 secrex verify-release --tag secrex-0123456789ab ./release
 ```
 
-它先核对 `SHA256SUMS.txt` 的签名，再核对清单里每个压缩包的 SHA-256，最后核对每个压缩包的文件名是否以 `secrex_<tag>_` 开头。全部相符时，第一行是 `Signature: valid (ML-DSA-65)`。有不相符的内容时，退出码是 `5`；缺少文件时是 `6`。没有 `SHA256SUMS.txt.mldsa65.sig` 的发布不能这样核对。
+它先核对 `SHA256SUMS.txt` 的签名，再核对清单里每个文件名是否以 `secrex_<tag>_` 开头，最后核对清单里每个文件的 SHA-256。全部相符时，第一行是 `Signature: valid (ML-DSA-65)`。有不相符的内容时，退出码是 `5`；缺少文件时是 `6`。没有 `SHA256SUMS.txt.mldsa65.sig` 的发布不能这样核对。
+
+清单里有一次发布的全部 7 个文件：3 个压缩包，3 个系统各一个的 `secrex-verify` 程序，以及 `secrex_<tag>_release.txt`。不加 `--file` 时，这些文件都必须在文件夹里。较早的发布只列出 3 个压缩包。
+
+`--file <文件名>` 只核对清单里的这一个文件，可以多次使用。例如，Alex 只需要 Linux 的压缩包，于是只下载它、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.mldsa65.sig`：
+
+```sh
+secrex verify-release --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./release
+```
+
+清单里没有这个文件名时，退出码是 `5`。
 
 `--public-key <文件>` 改用 PEM 文件里的 ML-DSA-65 公钥，不用 CLI 自带的公钥。例如，同事把发布用的公钥交给了 Alex，文件名是 `release-key.pem`：
 
@@ -1097,6 +1139,18 @@ secrex verify-release --tag secrex-0123456789ab --public-key release-key.pem ./r
 ```
 
 文件里没有有效的 ML-DSA-65 公钥时，退出码是 `5`；文件无法读取时是 `6`。
+
+### 用 `secrex-verify` 核对
+
+`secrex-verify` 是只做这项核对的小程序。它的选项、输出和退出码与 `secrex verify-release` 相同，不联网，里面只有 Go 标准库和核对用的代码。每次发布都为每个系统提供它的单个文件，压缩包里也有，和 `secrex` 放在一起。
+
+例如，一台构建服务器从内部文件服务器取得 Secrex，机器上只有 `secrex-verify`。解压之前，它先运行：
+
+```sh
+secrex-verify --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./release
+```
+
+退出码是 `0` 时，脚本才继续。`secrex-verify --version` 显示这个程序的版本。公钥是程序的一部分，所以核对结果的可信程度取决于这份 `secrex-verify` 的来源：和压缩包一起下载的那一份，不能独立地核对这个压缩包。
 
 ### 卸载
 
@@ -1120,7 +1174,7 @@ secrex verify-release --tag secrex-0123456789ab --public-key release-key.pem ./r
    rm ~/.local/bin/secrex
    ```
 
-   在 Git Bash 里，文件名后面要加 `.exe`，例如 `rm ~/bin/secrex.exe`。
+   在 Git Bash 里，文件名后面要加 `.exe`，例如 `rm ~/bin/secrex.exe`。同一个文件夹里有 `secrex-verify` 时，可以用同样的方法删除。
 
 如果安装程序改过上面的某个文件，还可以删除 `# Added by the Secrex installer` 这一行和它的下一行。如果 `~/.local/bin` 里还有别的程序要用，请保留。
 
@@ -1132,11 +1186,11 @@ secrex verify-release --tag secrex-0123456789ab --public-key release-key.pem ./r
 | --- | --- |
 | `0` | 成功 |
 | `2` | 选项、输入格式、链接或服务器名有误，内容太大，或指纹没有得到确认 |
-| `3` | 网络出错，包括服务器或代理不支持 TLS 1.3 和 X25519MLKEM768 |
+| `3` | 网络出错，包括服务器或代理不支持 TLS 1.3 和 X25519MLKEM768。使用 `--update` 时：还包括 GitHub 的回应不符合预期 |
 | `4` | 服务器拒绝了请求，例如密信不可用、API token 或预设 key 不被接受，短码或接入码已经用过或过期，`secrex init` 没能发布公钥，或请求太多 |
-| `5` | 内容无法解密，没有对得上密信的私钥，或密信是旧的公钥格式。使用 `--to` 或 `--to-code` 时：公钥和指纹不一致。使用 `verify-release` 时：有内容不相符 |
-| `6` | 文件无法读取或写入，保存指纹的记录损坏，或收到的内容没能全部保存 |
+| `5` | 内容无法解密，没有对得上密信的私钥，或密信是旧的公钥格式。使用 `--to` 或 `--to-code` 时：公钥和指纹不一致。使用 `verify-release` 或 `secrex-verify` 时：有内容不相符。使用 `--update` 时：发布文件不相符，或并不比已安装的版本新 |
+| `6` | 文件无法读取或写入，保存指纹的记录损坏，收到的内容没能全部保存，或 `--update` 没能替换程序 |
 | `7` | 使用 `--email-to` 或 `--email` 时：密信已创建，但邮件没有发出或无法确认，或本机的后续步骤失败 |
-| `130` | 用 Ctrl+C 停止了 `secrex receive --wait` 或 `secrex -it` 的菜单 |
+| `130` | 用 Ctrl+C 停止了 `secrex receive --wait`、`secrex --update` 或 `secrex -it` 的菜单 |
 
 脚本示例见 [CLI 参考（英文）](../cli/README.md)。

@@ -29,9 +29,10 @@ secrex/
 │   ├── go.sum                    # Checksums of the dependencies
 │   ├── README.md
 │   ├── cmd/secrex/main.go
+│   ├── cmd/secrex-verify/main.go # Checks a release, with only the Go standard library
 │   └── internal/
 │       ├── archive/              # Packs and safely unpacks the tar.gz of an attachment
-│       ├── cli/                  # Subcommands (send, receive, end, revoke, keygen, key, pin, inbox, init, token, verify-release, status, version, help) & exit codes
+│       ├── cli/                  # Subcommands (send, receive, end, revoke, keygen, key, pin, inbox, init, token, verify-release, update, status, version, help) & exit codes
 │       ├── client/               # Secrex v1 API client
 │       ├── crypto/               # Argon2id key derivation, AES-256-GCM, preset key checks, v2 and v3 bundle framing & wipe
 │       ├── filesafe/             # 0600 atomic writes, symlink & path-traversal defenses
@@ -39,8 +40,9 @@ secrex/
 │       ├── protocol/             # HTTPS origin/host/endpoint/share-link validation & types
 │       ├── recipient/            # Public and private keys: encrypts the master secret with HPKE
 │       ├── releaseverify/        # ML-DSA-65 signature and SHA-256 checks of a release
+│       ├── selfupdate/           # Unpacks a verified release and replaces the installed programs
 │       ├── tokenstore/           # Per-host API token storage in the user config directory
-│       ├── transport/            # HTTPS transport (TLS 1.3 with X25519MLKEM768, no redirects) and proxies
+│       ├── transport/            # HTTPS transport (TLS 1.3 with X25519MLKEM768, no redirects), proxies, and downloads of releases from GitHub
 │       └── ttyinput/             # Terminal input: hidden keys and typed text (Unix, Windows console, Git Bash)
 ├── docs/                         # User, self-hosting, and developer documentation
 ├── tests/                        # Tests, run only in GitHub Actions
@@ -55,7 +57,8 @@ secrex/
 - **Recipient keys**: with `send --to-key`, a random 32-byte master secret takes the place of the Argon2id output. The CLI encrypts it with HPKE (RFC 9180; KEM MLKEM768-X25519, HKDF-SHA256, AES-256-GCM) for each public key. The `recipientEnvelope` has a header of 9 bytes, which is `SXPQ256`, the byte `0x01`, and the number of keys (1 to 28), and then 1,168 bytes for each key: 1,120 for the encapsulated key and 48 for the encrypted master secret. The header is the AAD, and the info is `secrex/recipient-envelope/pq256/v1`. Everything else is the same as with an extraction key.
 - **Codes**: `receive --wait` creates a key pair (ML-KEM-768 with X25519) in memory and registers the public key and a random token of 32 bytes with `POST /api/secrex/wait`. `send --to-code` gets the public key with the code and creates a secret with a `recipientEnvelope` and the `waitCode`. The recipient polls with the token, decrypts the envelope, claims the secret, and ends the session. `receive --wait` shows the code of the server, a dot, and the SHA-256 fingerprint of its public key. `send --to-code` sends only the code to the server and compares the public key from the answer with the fingerprint; if they differ, it ends with exit code `5`.
 - **Fingerprints for `--to`**: the package `pinstore` keeps one file (`0600`) for each host and email address in `secrex/pins` in the configuration folder. The name of the file is a SHA-256 hash. `send --to` encrypts only if every key from the server is in this file or given with `--expect-fingerprint`. A damaged file is an error.
-- **Signature of a release**: `verify-release` checks `SHA256SUMS.txt` against `SHA256SUMS.txt.mldsa65.sig` (3,309 bytes) with ML-DSA-65, the context `secrex-release-v1`, and the public key in the package `releaseverify`.
+- **Signature of a release**: `verify-release`, `secrex-verify`, and `--update` check `SHA256SUMS.txt` against `SHA256SUMS.txt.mldsa65.sig` (3,309 bytes) with ML-DSA-65, the context `secrex-release-v1`, and the public key in the package `releaseverify`. `secrex_<tag>_release.txt` has exactly the lines `sequence=<number>` and `commit=<40 hexadecimal digits>`, each ending with LF. The first 12 digits of the commit are those in the tag. The sequence number must grow with every release; `--update` compares it with `releaseSeq`, which the build sets.
+- **Downloads of `--update`**: these requests go only to `github.com` and `release-assets.githubusercontent.com` and contain no user data. They need TLS 1.3, but not X25519MLKEM768. The requests to a Secrex server always need both.
 - **What the server never receives**: plaintext text, titles, or attached files, extraction keys, private keys, master secrets, data encryption keys (DEKs), and URL `#fragment` values.
 - **What the server stores**: encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers. The encrypted attachment is a file with a random name (`0600`) in the `attachments` directory (`0700`). The database holds only its name, nonce, and size. The table `secrex_recipient` has the recipient envelope of an unread secret. The first claim, end, revoke, and expiry delete it. The table `secrex_wait` has the codes: the code, the SHA-256 hash of the text of the wait token, the public key, the expiry, and the ID of the secret once there is one. A code is deleted by its cancellation or expiry, and by the first claim, revoke, end, or expiry of its secret. The `secrex_history` table keeps each ID, creation time, state, and finish time after the payload is deleted.
 - **Database encryption at rest**: the SQLite database is encrypted with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY`, which is read only from the process environment. A missing or malformed key stops the server at startup, and the key is never logged.
