@@ -2,7 +2,7 @@
 // delivered without an account, init, inbox, GitHub Actions OIDC, --message, --email-to, typed input, receive and attachments, run against a mock server on loopback (Linux, Windows and macOS).
 // The end-to-end checks against server/ are in secrex-e2e.mjs.
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomInt, sign as cryptoSign } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import {
@@ -15,7 +15,7 @@ import net from 'node:net';
 import { delimiter, join, parse, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { ageKeyPair, ageRecipients, openAge, sealAge } from './age.mjs';
+import { ageKeyPair, inspectPQ, oldAgeEnvelope, openPQ, pqKeyPair, PQ_ENTRY_BYTES, PQ_HEADER_BYTES, PQ_MAGIC, sealPQ } from './age.mjs';
 import { claimOf, openSecret, openText, presetKeyCheck, sealSecret } from './secret.mjs';
 import {
   archive, end as tarEnd, entry, folder as tarFolder, gnuSparse, gzip, pax, paxSparse, readArchive,
@@ -802,7 +802,7 @@ async function otherCommands() {
 }
 
 async function rejectedToken() {
-  const stderr = 'error: server error (HTTP 401): the saved API token is invalid or has been revoked, so no secret was '
+  const stderr = 'error: server error (HTTP 401): the saved API token is invalid, has expired, or has been revoked, so no secret was '
     + `created; save a valid token with 'secrex token set --host ${A}', or send as a guest after 'secrex token delete `
     + `--host ${A}'\n`;
   for (const [name, token, label] of [
@@ -970,7 +970,7 @@ async function emailNotSent() {
   for (const [name, reply, [emailLines, stderr]] of [
     ['202', [202, { status: 'unconfirmed' }], unconfirmed('the mail service did not confirm the message')],
     ['400', [400, { error: 'invalid_request' }], notSent(server(400, 'the server rejected the email address'))],
-    ['401', [401, { error: 'invalid_token' }], notSent(server(401, 'the saved API token is invalid or has been revoked'))],
+    ['401', [401, { error: 'invalid_token' }], notSent(server(401, 'the saved API token is invalid, has expired, or has been revoked'))],
     ['404 not_found', [404, { error: 'not_found' }],
       notSent(server(404, 'the secret is no longer available to your account'))],
     ['404 no such endpoint', [404, { error: 'Endpoint not found.' }],
@@ -2559,7 +2559,7 @@ async function presetKeyNotAccepted() {
   const notChecked = cause => `could not check the preset key: ${cause}; ${nothingCreated}`;
   const wrongKey = source => `server error (HTTP 403): ${source} is not one of the preset keys of your account; ${nothingCreated}; check it, `
     + 'or add it on the website';
-  const rejected = `server error (HTTP 401): the saved API token is invalid or has been revoked, so ${nothingCreated}; save a valid token `
+  const rejected = `server error (HTTP 401): the saved API token is invalid, has expired, or has been revoked, so ${nothingCreated}; save a valid token `
     + `with 'secrex token set --host ${A}', or send as a guest after 'secrex token delete --host ${A}'`;
   const salt = (status, count = 1) => [200, { salt: status, count }];
   const invalidSalt = notChecked('invalid preset key response from server');
@@ -2699,6 +2699,9 @@ async function refusedFlags() {
 // ---- Public keys ----
 const keyDir = join(root, 'keys');
 const identityOf = home => join(home.tokens, '..', 'identity.txt'); // where keygen saves the private key
+const pinDirOf = home => join(home.tokens, '..', 'pins');
+const showFingerprint = hex => (hex ? hex.match(/.{1,8}/g).join(' ') : hex);
+const expectFlags = (...keys) => keys.flatMap(k => ['--expect-fingerprint', sha256Hex(typeof k === 'string' ? k : k.publicKey)]);
 const toKeys = (...keys) => keys.flatMap(key => ['--to-key', key]);
 const identityEnv = key => ({ SECREX_IDENTITY: key });
 let keyPairs;
@@ -2719,21 +2722,26 @@ function writeKey(name, content) {
 function testKeys() {
   if (keyPairs) return keyPairs;
   mkdirSync(keyDir, { recursive: true });
-  const ssh = (name, type, options = [], passphrase = '') => {
-    execFileSync('ssh-keygen', ['-q', '-t', type, ...options, '-N', passphrase, '-C', `${name}@ci.test`, '-f', name],
+  const ssh = (name, type, options = []) => {
+    execFileSync('ssh-keygen', ['-q', '-t', type, ...options, '-N', '', '-C', `${name}@ci.test`, '-f', name],
       { cwd: keyDir, stdio: ['ignore', 'ignore', 'pipe'] });
     const file = join(keyDir, name);
-    return { file, publicKey: read(`${file}.pub`, 'utf8').trim(), privateKey: choosePrivate(read(file, 'utf8')), passphrase };
+    return { file, publicKey: read(`${file}.pub`, 'utf8').trim(), privateKey: choosePrivate(read(file, 'utf8')) };
   };
   const age = name => {
     const pair = ageKeyPair();
     choose(pair.privateKey);
     return { ...pair, file: writeKey(name, `# ${name}\n${pair.privateKey}\n`) };
   };
+  const pq = name => {
+    const pair = pqKeyPair();
+    choose(pair.privateKey);
+    return { ...pair, file: writeKey(name, `# ${name}\n# public key: ${pair.publicKey}\n${pair.privateKey}\n`) };
+  };
   keyPairs = {
-    age: age('age'), otherAge: age('other-age'), ed25519: ssh('ed25519', 'ed25519'), otherEd25519: ssh('other-ed25519', 'ed25519'),
+    pq: pq('pq'), otherPq: pq('other-pq'),
+    age: age('age'), otherAge: age('other-age'), ed25519: ssh('ed25519', 'ed25519'),
     rsa: ssh('rsa', 'rsa', ['-b', '2048']), ecdsa: ssh('ecdsa', 'ecdsa'),
-    locked: ssh('locked', 'ed25519', [], choose(`Pass_${randomBytes(12).toString('base64url')}`)),
   };
   return keyPairs;
 }
@@ -2747,28 +2755,20 @@ async function postQuantumKey(home, file = identityOf(home)) {
 }
 
 const envelopeOf = body => Buffer.from(body.recipientEnvelope ?? '', 'base64url');
-const encryptedFor = body => (body.recipientEnvelope ? ageRecipients(envelopeOf(body)) : 'no envelope');
+const encryptedFor = body => {
+  if (!body.recipientEnvelope) return 'no envelope';
+  const info = inspectPQ(envelopeOf(body));
+  return Array(info.count).fill('pq256');
+};
 const sentKeys = result => (result.exit_code === 0 ? JSON.parse(result.stdout).publicKeys : 'not sent');
 
-// Puts a secret for an age1 key on the mock server, made without the CLI.
-function placeFor(key) {
+// Puts a secret for one or more PQ-256 keys on the mock server, made independently without the CLI.
+function placeFor(keys) {
   const master = randomBytes(32);
-  const item = place({ text: bodyText, key: master });
-  item.share.recipientEnvelope = sealAge(master, key).toString('base64url');
-  return Object.assign(item, { master });
-}
-
-// Puts a secret for an SSH public key on the mock server, using filippo.io/age/agessh via tests/seal-ssh.go.
-let sshSealer;
-function placeForSSH(publicKey) {
-  if (!sshSealer) {
-    sshSealer = join(root, `seal-ssh${exe}`);
-    goBuild(sshSealer, resolve('tests/seal-ssh.go'), 'cli');
-  }
-  const master = randomBytes(32);
-  const item = place({ text: messageText, key: master });
-  item.share.recipientEnvelope = execFileSync(sshSealer, [publicKey], { input: master }).toString('base64url');
-  return item.id;
+  const rawEnvelope = sealPQ(master, keys);
+  const item = place({ text: bodyText, key: master, recipientEnvelope: rawEnvelope });
+  item.share.recipientEnvelope = rawEnvelope.toString('base64url');
+  return Object.assign(item, { master, rawEnvelope });
 }
 
 // Sends a secret to public keys and returns its ID.
@@ -2832,15 +2832,25 @@ async function sentToPublicKeys() {
   const list = writeKey('list.txt', ['# The team', pq1.publicKey, '', `  ${pq1.publicKey}\r`, ''].join('\n'));
   let result = await send(home, A, [...toKeys(list, pq2.publicKey), '--json']);
   const body = createBody();
-  check('a file and a key, with a duplicate', {
+  const rawEnv = envelopeOf(body);
+  const envInfo = inspectPQ(rawEnv);
+  const master1 = openPQ(rawEnv, pq1.privateKey);
+  const master2 = openPQ(rawEnv, pq2.privateKey);
+  const openedWithAAD = openSecret(body, master1, body.id, rawEnv).text;
+  let withoutAADFailed = false;
+  try { openSecret(body, master1, body.id); } catch { withoutAADFailed = true; }
+  check('a file and a key, with a duplicate (independent PQ-256 open + AAD)', {
     ...created(A, 'none'), stderr: '',
     fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['revokeCode', '<id>.<secret>'],
       ['publicKeys', { age1pq1: 2 }]],
     uploaded: ['body', 'bodyNonce', 'claim', 'expiresInMinutes', 'id', 'recipientEnvelope', 'wrapNonce', 'wrapped'],
-    encrypted_for: ['mlkem768x25519', 'mlkem768x25519'],
+    envelope: { magic: true, version: 1, count: 2, bytes: PQ_HEADER_BYTES + 2 * PQ_ENTRY_BYTES },
+    masters_match: true, master_bytes: 32, independent_text: messageText, aad_binds_envelope: true,
   }, {
     ...sent(result), stderr: result.stderr, fields: result.exit_code === 0 ? Object.entries(JSON.parse(normalize(result.stdout))) : [],
-    uploaded: Object.keys(body).sort(), encrypted_for: encryptedFor(body),
+    uploaded: Object.keys(body).sort(), envelope: envInfo,
+    masters_match: master1.equals(master2), master_bytes: master1.length,
+    independent_text: openedWithAAD, aad_binds_envelope: withoutAADFailed,
   }, result);
 
   for (const [name, key] of [['first', pq1], ['second', pq2]]) {
@@ -2855,7 +2865,7 @@ async function sentToPublicKeys() {
 
   result = await send(home, A, toKeys(pq1.publicKey));
   check('post-quantum key, text output', {
-    ...created(A, 'none'), stderr: '', stdout: [...shareLines.with(2, 'Public keys: 1 (age1pq1: 1)'), ''], encrypted_for: ['mlkem768x25519'],
+    ...created(A, 'none'), stderr: '', stdout: [...shareLines.with(2, 'Public keys: 1 (age1pq1: 1)'), ''], encrypted_for: ['pq256'],
   }, { ...sent(result), stderr: result.stderr, stdout: lines(result.stdout), encrypted_for: encryptedFor(createBody()) }, result);
 }
 
@@ -2878,8 +2888,12 @@ async function publicKeysRefused() {
   const removedGitHub = 'error: --to-github was removed, because the public keys on GitHub are SSH keys, which are not post-quantum; '
     + `use --to-key with a public key that starts with age1pq1; ${nothingCreated}\n`;
   const key = newKey();
-  const manyKeys = [];
-  for (let i = 0; i < 23; i++) manyKeys.push((await postQuantumKey(home, join(keyDir, `many-pq-${i}`))).publicKey);
+  const manyKeys = Array.from({ length: 29 }, () => pqKeyPair().publicKey);
+  const max28 = await send(home, A, [...toKeys(writeKey('max28.txt', manyKeys.slice(0, 28).join('\n'))), '--json']);
+  const max28Env = max28.exit_code === 0 ? inspectPQ(envelopeOf(createBody())) : null;
+  check('28 post-quantum keys succeed (32,713 bytes)', {
+    ...created(A, 'token A'), envelope: { magic: true, version: 1, count: 28, bytes: 32713 },
+  }, { ...sent(max28), envelope: max28Env }, max28);
   const many = manyKeys.join('\n');
   const others = [
     ['--key-file', keyInput(key), {}, together('--key-file')],
@@ -2903,7 +2917,7 @@ async function publicKeysRefused() {
     ['SSH private key in a file', toKeys(ed25519.file), isPrivate(inFile), {}, ed25519.privateKey],
     ['a key with a typing error', toKeys(quantum.publicKey.slice(0, -1) + (quantum.publicKey.endsWith('q') ? 'p' : 'q')), refused('--to-key',
       'line 1: this post-quantum public key (age1pq1...) is incomplete or has a typing error')],
-    ['more keys than fit into 32,768 bytes', toKeys(writeKey('many.txt', many)), `error: there are too many public keys; ${nothingCreated}\n`],
+    ['29 public keys refused locally', toKeys(writeKey('many.txt', many)), `error: there are too many public keys; one secret can have at most 28; ${nothingCreated}\n`],
   ]) {
     const result = await send(home, A, args, { env });
     check(name, { exit_code: 2, requests: [], stdout: '', stderr, private_key_shown: false }, {
@@ -2914,19 +2928,20 @@ async function publicKeysRefused() {
 
 async function privateKeyRefused() {
   const home = makeHome('identity-refused');
-  const { age } = testKeys();
-  const byFile = ['--identity', age.file];
-  const byEnv = identityEnv(age.privateKey);
+  const { pq, age, ed25519 } = testKeys();
+  const byFile = ['--identity', pq.file];
+  const byEnv = identityEnv(pq.privateKey);
   const [fromFile, fromEnv] = ['the private key from --identity', 'the private key in SECREX_IDENTITY'];
   const notOpened = 'the secret was not opened';
   const both = (key, identity) => `error: ${key} and ${identity} cannot be used together; keep only one of them; ${notOpened}\n`;
   const inLink = identity => `error: the share URL already contains the password; do not provide ${identity} as well\n`;
+  const oldKey = 'only post-quantum private keys (AGE-SECRET-KEY-PQ-1...) are supported; AGE-SECRET-KEY-1... and SSH private keys are not';
   const withPassword = item => {
     const path = join(item.dir, 'link');
     writeFileSync(path, `${item.url}#${item.password}`);
     return ['--url-file', path, '--stdout'];
   };
-  for (const [name, args, env, stderr] of [
+  for (const [name, args, env, stderr, secret = pq.privateKey] of [
     ['--identity and --key-file', item => [...item.argument, ...byFile], {}, both(fromKeyFile, fromFile)],
     ['--identity and SECREX_KEY', item => [item.id, ...byFile], keyEnv(newKey()), both(fromKeyEnv, fromFile)],
     ['--identity and an empty SECREX_KEY', item => [item.id, ...byFile], keyEnv(''), both(fromKeyEnv, fromFile)],
@@ -2935,32 +2950,34 @@ async function privateKeyRefused() {
     ['--identity and a link with the password', item => [...withPassword(item), ...byFile], {}, inLink(fromFile)],
     ['SECREX_IDENTITY and a link with the password', withPassword, byEnv, inLink(fromEnv)],
     ['an empty SECREX_IDENTITY', item => [item.id], identityEnv(''), `error: ${fromEnv} cannot be used: it is empty; ${notOpened}\n`],
+    ['AGE-SECRET-KEY-1 refused', item => [item.id, '--identity', age.file], {}, `error: ${fromFile} cannot be used: line 2: ${oldKey}; ${notOpened}\n`, age.privateKey],
+    ['SSH private key refused', item => [item.id, '--identity', ed25519.file], {}, `error: ${fromFile} cannot be used: ${oldKey}; ${notOpened}\n`, ed25519.privateKey],
   ]) {
     const item = place({ text: bodyText });
     const result = await run(home, ['receive', ...at(A), ...args(item)], { cwd: item.cwd, env });
     check(name, { exit_code: 2, requests: [], stdout: '', stderr, private_key_shown: false }, {
-      ...sent(result), stdout: result.stdout, stderr: result.stderr, private_key_shown: showsPart(result, age.privateKey),
+      ...sent(result), stdout: result.stdout, stderr: result.stderr, private_key_shown: showsPart(result, secret),
     }, result);
   }
 }
 
 async function receiveWithPrivateKey() {
-  const { age, otherAge, ed25519, rsa } = testKeys();
+  const { pq, otherPq } = testKeys();
   const home = makeHome('identity');
   const good = { exit_code: 0, requests: [...envelopeSent, ...claimed] };
   for (const [name, args, options] of [
-    ['--identity - from a pipe', ['--identity', '-'], { input: `${age.privateKey}\r\n` }],
-    ['--identity before SECREX_IDENTITY', ['--identity', age.file], { env: identityEnv(otherAge.privateKey) }],
-    ['the second key in a file', ['--identity', writeKey('two', `${otherAge.privateKey}\n${age.privateKey}\n`)], {}],
+    ['--identity - from a pipe', ['--identity', '-'], { input: `${pq.privateKey}\r\n` }],
+    ['--identity before SECREX_IDENTITY', ['--identity', pq.file], { env: identityEnv(otherPq.privateKey) }],
+    ['the second key in a file', ['--identity', writeKey('two', `${otherPq.privateKey}\n${pq.privateKey}\n`)], {}],
   ]) {
-    const item = placeFor(age);
+    const item = placeFor(pq);
     const result = await run(home, ['receive', item.id, ...at(A), ...args], { cwd: item.cwd, ...options });
     check(name, { ...good, stdout: bodyText }, { ...sent(result), stdout: result.stdout }, result);
   }
 
-  const item = placeFor(age);
-  let result = await run(home, ['receive', item.id, ...at(A)], { cwd: item.cwd, env: identityEnv(age.privateKey) });
-  const secrets = [age.privateKey, item.master.toString('base64url')];
+  const item = placeFor(pq);
+  let result = await run(home, ['receive', item.id, ...at(A)], { cwd: item.cwd, env: identityEnv(pq.privateKey) });
+  const secrets = [pq.privateKey, item.master.toString('base64url')];
   check('SECREX_IDENTITY, which stays in the process', {
     ...good, stdout: bodyText, in_requests: false, on_stderr: false,
   }, {
@@ -2968,54 +2985,41 @@ async function receiveWithPrivateKey() {
     on_stderr: containsAny(result.stderr, secrets),
   }, result);
 
-  for (const [name, prepare] of [
-    ['identity.txt from keygen', async own => sendTo(home, (await postQuantumKey(own)).publicKey)],
-    ...[['id_ed25519', ed25519], ['id_rsa', rsa]].map(([file, key]) => [`~/.ssh/${file}`, own => {
-      const folder = join(own.tmp, '..', '.ssh');
-      mkdirSync(folder);
-      writeFileSync(join(folder, file), key.privateKey, { mode: 0o600 });
-      return placeForSSH(key.publicKey);
-    }]),
-  ]) {
-    const own = makeHome(`default-${name.replace(/\W+/g, '-')}`);
-    const id = await prepare(own);
-    result = await run(own, ['receive', id, ...at(A)]);
-    check(`default place: ${name}`, { ...good, stdout: messageText }, { ...sent(result), stdout: result.stdout }, result);
-  }
+  const own = makeHome('default-identity-txt-from-keygen');
+  const id = await sendTo(home, (await postQuantumKey(own)).publicKey);
+  result = await run(own, ['receive', id, ...at(A)]);
+  check('default place: identity.txt from keygen', { ...good, stdout: messageText }, { ...sent(result), stdout: result.stdout }, result);
 }
 
 const notDeleted = 'Ciphertext was NOT deleted.';
 
 // Nothing here may open the secret on the server, so that the right key can open it afterwards.
 async function notOpenedWithPrivateKey() {
-  const { age, otherAge, rsa } = testKeys();
+  const { pq, otherPq } = testKeys();
   const home = makeHome('identity-wrong');
-  const places = own => [identityOf(own), ...['id_ed25519', 'id_rsa'].map(file => join(own.tmp, '..', '.ssh', file))];
   const wrongKeys = makeHome('identity-wrong-defaults');
   await postQuantumKey(wrongKeys);
-  mkdirSync(join(wrongKeys.tmp, '..', '.ssh'));
-  writeFileSync(places(wrongKeys)[1], 'not a key\n');
-  writeFileSync(places(wrongKeys)[2], rsa.privateKey);
-  const noDefault = (own, ...reasons) => ['This secret was sent to a public key. Private keys in the default places:',
-    ...places(own).map((path, i) => `  ${path}: ${reasons[i]}`),
+  const noDefault = (own, reason) => ['This secret was sent to a public key. Private key in the default place:',
+    `  ${identityOf(own)}: ${reason}`,
     'error: no private key for this secret was found; the secret was not opened; use --identity <path> or SECREX_IDENTITY for a key in another '
       + `place. ${notDeleted}\n`].join('\n');
   const damaged = `error: the encrypted key of this secret is damaged or has an unknown format; the secret was not opened. ${notDeleted}\n`;
-  const withKey = ['--identity', age.file];
-  const resized = change => master => sealAge(change(master), age);
+  const oldFormat = 'error: this secret has the old format of public key encryption; open it with an older version of the Secrex CLI, '
+    + `or ask the sender to send it again; the secret was not opened. ${notDeleted}\n`;
+  const withKey = ['--identity', pq.file];
   for (const [name, args, stderr, { from = home, envelope } = {}] of [
-    ['another private key', ['--identity', otherAge.file],
+    ['another private key', ['--identity', otherPq.file],
       `error: the private key from --identity does not match any public key that this secret was sent to; the secret was not opened. ${notDeleted}\n`],
-    ['no key in the default places', [], noDefault(home, 'not found', 'not found', 'not found')],
-    ['only other keys in the default places', [], noDefault(wrongKeys, 'does not match this secret', 'line 1 is not a supported private key',
-      'does not match this secret'), { from: wrongKeys }],
+    ['no key in the default place', [], noDefault(home, 'not found')],
+    ['only another key in the default place', [], noDefault(wrongKeys, 'does not match this secret'), { from: wrongKeys }],
     ['envelope of random bytes', withKey, damaged, { envelope: () => randomBytes(200) }],
-    ['envelope with 31 bytes', withKey, damaged, { envelope: resized(master => master.subarray(1)) }],
-    ['envelope with 33 bytes', withKey, damaged, { envelope: resized(master => Buffer.concat([master, Buffer.from('x')])) }],
+    ['truncated PQ-256 envelope', withKey, damaged, { envelope: (_m, raw) => raw.subarray(0, -1) }],
+    ['wrong PQ-256 version', withKey, damaged, { envelope: (_m, raw) => Buffer.concat([Buffer.from('SXPQ256\x02', 'latin1'), raw.subarray(8)]) }],
+    ['old age-encryption.org/v1 envelope', withKey, oldFormat, { envelope: () => oldAgeEnvelope() }],
   ]) {
-    const item = placeFor(age);
+    const item = placeFor(pq);
     const right = item.share.recipientEnvelope;
-    if (envelope) item.share.recipientEnvelope = envelope(item.master).toString('base64url');
+    if (envelope) item.share.recipientEnvelope = envelope(item.master, item.rawEnvelope).toString('base64url');
     const result = await run(from, ['receive', item.id, ...at(A), ...args], { cwd: item.cwd });
     const outcome = sent(result);
     item.share.recipientEnvelope = right;
@@ -3023,40 +3027,25 @@ async function notOpenedWithPrivateKey() {
     check(name, { exit_code: 5, requests: envelopeSent, stdout: '', stderr, opened_afterwards: bodyText },
       { ...outcome, stdout: result.stdout, stderr: result.stderr, opened_afterwards: next.stdout }, result);
   }
-}
 
-async function lockedPrivateKey() {
-  const { locked } = testKeys();
-  const home = makeHome('identity-locked');
-  const id = placeForSSH(locked.publicKey);
-  const args = ['receive', id, ...at(A), '--identity', locked.file];
-  const name = 'the private key from --identity';
-  let result = await run(home, args);
-  check('without a terminal', { exit_code: 2, requests: envelopeSent, stdout: '',
-    stderr: `error: ${name} opens this secret, but it has a passphrase, which cannot be asked for because stdin is not a terminal; the secret was `
-      + `not opened. ${notDeleted}\n` }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
-
-  const prompt = `Passphrase for ${name} (input is hidden):`;
-  const again = 'The passphrase is wrong. Try again, or press Ctrl+C to stop.';
-  const stopped = `error: the passphrase for ${name} is wrong; the secret was not opened. ${notDeleted}`;
-  // The same secret, so the first command has not used it up.
-  for (const [label, passphrases, expected] of [
-    ['wrong three times', [newKey(), '', newKey()], { exit_code: 5, requests: envelopeSent, shown: [again, stopped] }],
-    ['wrong, then right', [newKey(), locked.passphrase], { exit_code: 0, requests: [...envelopeSent, ...claimed], shown: [again, messageText] }],
-  ]) {
-    result = await terminal(home, args, passphrases.map((passphrase, i) => ({ text: prompt, times: i + 1, wait: 0.5, send: `${passphrase}\r` })));
-    check(label, { ...expected, passphrase_shown: false, echo_after: true }, {
-      ...sent(result), shown: shownOn(result, [again, stopped, messageText, keyPrompt]),
-      passphrase_shown: passphrases.some(passphrase => passphrase && leaks(result, passphrase.slice(0, 12))), echo_after: result.echo_after,
-    }, result);
-  }
+  // Swapping the envelope for another valid PQ-256 envelope holding the same 32B master must fail payload AAD authentication with zero plaintext.
+  const swapped = placeFor(pq);
+  swapped.share.recipientEnvelope = sealPQ(swapped.master, pq).toString('base64url');
+  const swapRes = await run(home, ['receive', swapped.id, ...at(A), ...withKey], { cwd: swapped.cwd });
+  check('swapped valid envelope with same master fails AAD', {
+    exit_code: 5, stdout: '', plaintext_leaked: false, aad_failed: true,
+  }, {
+    exit_code: swapRes.exit_code, stdout: swapRes.stdout,
+    plaintext_leaked: swapRes.stdout.includes(bodyText) || swapRes.stderr.includes(bodyText),
+    aad_failed: /decryption|authenticated|damaged/i.test(swapRes.stderr),
+  }, swapRes);
 }
 
 // Only a 404 means that the secret may have a password. Any other problem ends the command.
 async function unlockFails() {
-  const { age } = testKeys();
+  const { pq } = testKeys();
   const home = makeHome('unlock-fails');
-  const item = placeFor(age);
+  const item = placeFor(pq);
   const receiveIt = (...args) => run(home, ['receive', item.id, ...at(A), ...args], { cwd: item.cwd });
   const invalid = 'invalid unlock response from server';
   for (const [name, reply, exit_code, cause] of [
@@ -3105,7 +3094,7 @@ const flowOf = (fromSender, list = requests) => list.filter(({ action }) => send
 const polled = [['wait', A, 'none', 201], ['poll', A, 'none', 200]];
 const waitDone = [...polled, ...envelopeSent, ...claimedAndEnded];
 const cancelledCode = [['cancel', A, 'none', 204]];
-const showCodes = text => text.replace(/\b[2-9A-HJKMNP-Z]{4}(-[2-9A-HJKMNP-Z]{4}){2}\b/g, '<code>')
+const showCodes = text => text.replace(/\b[2-9A-HJKMNP-Z]{4}(-[2-9A-HJKMNP-Z]{4}){2}\.[0-9a-f]{64}\b/g, '<code>')
   .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g, '<time>');
 const waitingText = 'Code: <code>\nIt works for one secret, until <time>. The sender runs:\n\n  secrex send --to-code <code> '
   + `--host ${A}\n\nWaiting for the secret. Press Ctrl+C to stop.\n`;
@@ -3143,25 +3132,31 @@ async function waitAndSend() {
   ]) {
     const cwd = emptyFolder();
     const { code, done } = await startWaiting(recipientHome, args, { cwd });
-    const sending = await send(sender, A, ['--to-code', spell(code), ...sendArgs], { input: '标题 title', keepRequests: true });
+    const waitKey = waits.get(code)?.publicKey ?? '';
+    const waitFp = sha256Hex(waitKey);
+    const fullCode = `${spell(code)}.${waitFp}`;
+    const sending = await send(sender, A, ['--to-code', fullCode, ...sendArgs], { input: '标题 title', keepRequests: true });
     const result = await done;
     const share = shares.get(createBody().id);
+    const shownFull = `${dashed(code)}.${waitFp}`;
     check(`${name}: received`, {
       exit_code: 0, requests: waitDone, stdout: expected.stdout, files: expected.files, stderr: `${arrivedText}${expected.saved}Decrypted secret (text: `
         + `${Buffer.byteLength(messageText)} bytes, attachments: ${expected.attachments}, saved: ${expected.attachments}). Reading session ended and destroyed.\n`
         + 'Deleted from server.\n',
-      code_as_shown: true, left_on_server: { codes: 0, ended: true },
+      code_as_shown: true, fp_not_in_http: true, left_on_server: { codes: 0, ended: true },
     }, {
       exit_code: result.exit_code, requests: flowOf(false), stdout: result.stdout, files: tree(cwd, share ?? {}),
       stderr: showCodes(result.stderr).replaceAll(cwd, '<cwd>').replaceAll('\\', '/'),
-      code_as_shown: result.stderr.startsWith(`Code: ${dashed(code)}\n`), left_on_server: { codes: waits.size, ended: share?.ended ?? false },
+      code_as_shown: result.stderr.startsWith(`Code: ${shownFull}\n`),
+      fp_not_in_http: !requests.some(({ url, raw }) => url.includes(waitFp) || contains(raw, waitFp)),
+      left_on_server: { codes: waits.size, ended: share?.ended ?? false },
     }, result);
 
     const body = createBody();
     const json = sendArgs.includes('--json');
     check(`${name}: sent`, {
       exit_code: 0, requests: [['wait key', A, 'none', 200], ['create', A, 'token A', 201]], stderr: '', code_in_body: true,
-      encrypted_for: ['mlkem768x25519'], stdout: json ? ['url', 'id', 'expiresAt', 'revocable', 'revokeCode', 'publicKeys']
+      encrypted_for: ['pq256'], stdout: json ? ['url', 'id', 'expiresAt', 'revocable', 'revokeCode', 'publicKeys']
         : [...shareLines.with(2, 'Public keys: 1 (age1pq1: 1)'), ''],
     }, {
       exit_code: sending.exit_code, requests: flowOf(true), stderr: sending.stderr, code_in_body: body.waitCode === code, encrypted_for: encryptedFor(body),
@@ -3174,11 +3169,13 @@ async function waitAndSend() {
     const privateKey = /AGE-SECRET-KEY-/i;
     const secrets = [wait.waitToken, session];
     check(`${name}: the private key and the wait token stay secret`, {
-      fields: ['expiresInMinutes', 'publicKey', 'waitToken'], minutes, post_quantum: true, token_format: true, token_sent_with: ['wait', 'poll'],
+      fields: ['expiresInMinutes', 'publicKey', 'waitToken'], minutes, post_quantum: true, commitment_matches_create_wait: true,
+      token_format: true, token_sent_with: ['wait', 'poll'],
       private_key: { sent: false, on_disk: false, shown: false }, tokens: { on_disk: false, shown: false },
       identity_file: false, temporary_files: [],
     }, {
       fields: Object.keys(wait).sort(), minutes: wait.expiresInMinutes, post_quantum: postQuantum.test(wait.publicKey),
+      commitment_matches_create_wait: sha256Hex(wait.publicKey) === waitFp,
       token_format: /^[\w-]{43}$/.test(wait.waitToken), token_sent_with: [...new Set(actionsWith(wait.waitToken))],
       private_key: { sent: requests.some(({ raw }) => privateKey.test(raw.toString('latin1'))), on_disk: files.some(data => privateKey.test(data.toString('latin1'))),
         shown: privateKey.test(result.stdout + result.stderr) },
@@ -3234,15 +3231,23 @@ const notTogether = flag => [
 
 async function toCodeRefused() {
   const home = await homeWith('to-code-refused', tokenA);
-  const flag = ['--to-code', 'ABCD-EFGH-2345'];
-  const invalid = 'error: --to-code: invalid code: a code has 12 letters and digits, such as ABCD-EFGH-2345, and never 0, 1, I, L, or O; '
-    + `${nothingCreated}\n`;
+  const fp = '0'.repeat(64);
+  const flag = ['--to-code', `ABCD-EFGH-2345.${fp}`];
+  const invalid = "error: --to-code: invalid code: a code is the whole text that 'secrex receive --wait' shows: 12 letters and digits, "
+    + `such as ABCD-EFGH-2345, a dot, and 64 hexadecimal digits; ${nothingCreated}\n`;
+  const incomplete = 'error: --to-code: incomplete code: the dot and the 64 hexadecimal digits after it are missing; the recipient sees '
+    + `them with the current version of the Secrex CLI; ${nothingCreated}\n`;
   for (const [name, args, stderr, env] of [
     ...notTogether('--to-code').map(([name, args, ...rest]) => [name, [...flag, ...args], ...rest]),
     ['with --to', [...flag, '--to', recipient], oneMode],
     ['with --email-to', [...flag, ...emailTo], `error: --to-code cannot be used together with --email-to; ${nothingCreated}\n`],
     ['twice', [...flag, ...flag], `error: --to-code can be given only once; ${nothingCreated}\n`],
-    ['11 characters', ['--to-code', 'ABCD-EFGH-234'], invalid], ['the letter O', ['--to-code', 'ABCD-EFGH-234O'], invalid],
+    ['missing commitment', ['--to-code', 'ABCD-EFGH-2345'], incomplete],
+    ['extra dot in commitment', ['--to-code', `ABCD-EFGH-2345.${'0'.repeat(32)}.${'0'.repeat(31)}`], invalid],
+    ['uppercase hex commitment', ['--to-code', `ABCD-EFGH-2345.${'A'.repeat(64)}`], invalid],
+    ['short commitment', ['--to-code', `ABCD-EFGH-2345.${'0'.repeat(63)}`], invalid],
+    ['11 characters', ['--to-code', `ABCD-EFGH-234.${fp}`], invalid],
+    ['the letter O', ['--to-code', `ABCD-EFGH-234O.${fp}`], invalid],
   ]) {
     const result = await send(home, A, args, { env });
     check(name, { exit_code: 2, requests: [], stdout: '', stderr }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
@@ -3259,31 +3264,35 @@ async function waitFails() {
   }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 
   const { publicKey } = await postQuantumKey(home);
+  const { pq, otherPq } = testKeys();
   const code = 'ABCDEFGH2345';
+  const fullCode = `${code}.${sha256Hex(publicKey)}`;
   const asked = status => ['wait key', A, 'none', status];
   const gone = `this code was already used or cancelled, or has expired, or it was never valid on this server; ${nothingCreated}; the recipient gets `
     + "a new code with 'secrex receive --wait'";
   const createFails = [asked(200), ['create', A, 'token A', 404]];
-  for (const [name, key, answers, expected, message, hint = ''] of [
+  for (const [name, key, answers, expected, message, exit_code = 4, hint = ''] of [
     ['a server without codes', undefined, { 'wait key': noSuchEndpoint }, [asked(404)],
-      `could not get the public key of the recipient with this code: ${old}; ${nothingCreated}`, skew.server],
+      `could not get the public key of the recipient with this code: ${old}; ${nothingCreated}`, 4, skew.server],
     ['a code that is not available', undefined, {}, [asked(404)], gone],
     ['a code that is used by someone else at the last moment', publicKey, { create: codeUnavailable }, createFails, gone],
     ['an answer with an age1 key', ageKeyPair().publicKey, {}, [asked(200)],
-      `the server returned an invalid public key for the recipient with this code; ${nothingCreated}`],
+      `the server returned a public key that does not belong to this code; ${nothingCreated}; compare the whole code with the one on the screen of the recipient`, 5],
+    ['server returns another post-quantum key', otherPq.publicKey, {}, [asked(200)],
+      `the server returned a public key that does not belong to this code; ${nothingCreated}; compare the whole code with the one on the screen of the recipient`, 5],
   ]) {
     waits.clear();
     if (key) waits.set(code, { publicKey: key });
     replies = answers;
-    result = await send(home, A, ['--to-code', code]);
-    check(`send to ${name}`, { exit_code: 4, requests: expected, stdout: '', stderr: `error: ${message}\n${hint}` },
+    result = await send(home, A, ['--to-code', fullCode]);
+    check(`send to ${name}`, { exit_code, requests: expected, stdout: '', stderr: `error: ${message}\n${hint}` },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
   }
 
   // The envelope is for another key, so nothing may be claimed.
   waits.clear();
   replies = {};
-  const item = placeFor(ageKeyPair());
+  const item = placeFor(pq);
   let waiting = await startWaiting(home, [], { cwd: item.cwd });
   waits.get(waiting.code).secretId = item.id;
   result = await waiting.done;
@@ -3315,57 +3324,64 @@ async function waitFails() {
 // ---- Public keys of an account ----
 const needsToken = (command, consequence) => `error: ${command} requires an API token, but none is saved for ${A}; ${consequence}; run 'secrex token set `
   + `--host ${A}' first, or set SECREX_TOKEN together with SECREX_TOKEN_HOST=${A}\n`;
-const publishedKey = ({ id, name, fingerprint, createdAt }) => `ID:          ${id}\nName:        ${name}\nFingerprint: ${fingerprint}\n`
+const publishedKey = ({ id, name, fingerprint, createdAt }) => `ID:          ${id}\nName:        ${name}\nFingerprint: ${showFingerprint(fingerprint)}\n`
   + `Created at:  ${new Date(createdAt).toISOString().replace(/\.\d+Z$/, 'Z')}\n`;
 const publishBody = () => JSON.parse(requests.find(({ action }) => action === 'key publish')?.body ?? '{}');
 
 async function keygenPublish() {
-  const guestHome = makeHome('publish-guest');
-  const args = ['keygen', '--publish', '--name', 'Laptop', ...at(A)];
-  let result = await run(guestHome, args);
-  check('without a token', { exit_code: 2, requests: [], stdout: '', stderr: needsToken('keygen --publish', 'no key was created'), file: false },
-    { ...sent(result), stdout: result.stdout, stderr: result.stderr, file: existsSync(identityOf(guestHome)) }, result);
-
   const home = await homeWith('publish', tokenA);
   const path = identityOf(home);
-  result = await run(home, args);
-  const original = existsSync(path) ? choosePrivate(read(path, 'utf8')) : '';
-  const privateKey = original.trim().split('\n').at(-1);
-  const publicKey = result.stdout.trim();
-  check('created and published', {
-    exit_code: 0, requests: [['key publish', A, 'token A', 201]], body: true, post_quantum: true, belongs_to_file: true,
-    file_mode: windows ? 'not applicable' : '600', stderr: `Private key: saved to ${path} (0600)\nPublic key:\nPublished for your account on ${A}:\n`
-      + (published[0] ? publishedKey(published[0]) : ''),
-  }, {
-    ...sent(result), body: isDeepStrictEqual(publishBody(), { publicKey, name: 'Laptop' }), post_quantum: postQuantum.test(publicKey),
-    belongs_to_file: original.includes(`# public key: ${publicKey}\n`), file_mode: windows ? 'not applicable' : (statSync(path).mode & 0o777).toString(8),
-    stderr: result.stderr,
-  }, result);
-  check('the private key and the token stay secret', { sent: false, shown: false, during: [[]], temporary_files: [] }, {
-    sent: requests.some(({ raw }) => containsAny(raw, [privateKey])),
-    shown: showsPart(result, privateKey) || leaks(result, tokenA), during: requests.map(({ temp }) => temp), temporary_files: readdirSync(home.tmp),
-  });
+  let result = await run(home, ['keygen', '--publish', ...at(A)]);
+  check('keygen --publish without --to/--from refused locally', {
+    exit_code: 2, requests: [], stdout: '', file: false,
+    stderr: `error: keygen --publish without --to and --from does not change the public keys of your own account; no key was created; add and delete them at https://${A}/public-keys\n`,
+  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, file: existsSync(path) }, result);
 
-  result = await run(home, args);
-  check('an existing file', {
+  // Offline secrex keygen --preset (256-bit Crockford Base32, 13x4 groups, zero requests).
+  const presetPattern = /^[2-9A-HJ-NP-Z]{4}(-[2-9A-HJ-NP-Z]{4}){12}$/;
+  result = await run(home, ['keygen', '--preset']);
+  const presetOut = result.stdout.trim();
+  choose(presetOut);
+  check('keygen --preset writes 64-char 13x4 key to stdout offline', {
+    exit_code: 0, requests: [], stderr: '', length: 64, matches: true, identity_file: false,
+  }, {
+    ...sent(result), stderr: result.stderr, length: presetOut.length, matches: presetPattern.test(presetOut),
+    identity_file: existsSync(path),
+  }, result);
+
+  const presetFile = join(root, 'cases', 'keygen-preset', 'preset.txt');
+  result = await run(home, ['keygen', '--preset', '--out', presetFile]);
+  const savedPreset = existsSync(presetFile) ? read(presetFile, 'utf8').trim() : '';
+  choose(savedPreset);
+  check('keygen --preset --out saves 0600 file offline', {
+    exit_code: 0, requests: [], stdout: '', stderr: `Preset key: saved to ${presetFile} (0600)\n`,
+    length: 64, matches: true, different: true, file_mode: windows ? 'not applicable' : '600',
+  }, {
+    ...sent(result), stdout: result.stdout, stderr: result.stderr, length: savedPreset.length,
+    matches: presetPattern.test(savedPreset), different: savedPreset !== presetOut,
+    file_mode: existsSync(presetFile) ? (windows ? 'not applicable' : (statSync(presetFile).mode & 0o777).toString(8)) : 'missing',
+  }, result);
+
+  result = await run(home, ['keygen', '--preset', '--out', presetFile]);
+  check('keygen --preset --out refuses existing file', {
     exit_code: 6, requests: [], stdout: '', unchanged: true,
-    stderr: `error: ${path} already exists and was not changed; no key was created; use --out <file> to save a new key somewhere else\n`,
-  }, { ...sent(result), stdout: result.stdout, unchanged: read(path, 'utf8') === original, stderr: result.stderr }, result);
+  }, { ...sent(result), stdout: result.stdout, unchanged: read(presetFile, 'utf8').trim() === savedPreset }, result);
+
+  result = await run(home, ['keygen', '--preset', '--publish']);
+  check('keygen --preset with --publish refused', {
+    exit_code: 2, requests: [], stdout: '', stderr: 'error: --preset can be used only with --out or --stdout; no key was created\n',
+  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 }
 
 async function manageKeys() {
   const home = await homeWith('manage-keys', tokenA);
-  const { publicKey, privateKey, file } = await postQuantumKey(home);
+  const { publicKey } = await postQuantumKey(home);
   const other = await postQuantumKey(home, join(keyDir, 'manage-other'));
-  for (const [name, args, key, label] of [
-    ['publish the key in the default place', ['--name', 'Laptop'], publicKey, 'Laptop'], ['publish an argument', [other.publicKey], other.publicKey],
-    ['publish a file', [writeKey('manage.pub', `# my key\n\n${other.publicKey}\n`), '--name', ' 手机 '], other.publicKey, '手机'],
-  ]) {
-    const result = await run(home, ['key', 'publish', ...args, ...at(A)]);
-    check(name, { exit_code: 0, requests: [['key publish', A, 'token A', 201]], body: true, stderr: '', stdout: publishedKey(published.at(-1) ?? { createdAt: 0 }) }, {
-      ...sent(result), body: isDeepStrictEqual(publishBody(), { publicKey: key, ...(label && { name: label }) }), stderr: result.stderr, stdout: result.stdout,
-    }, result);
-  }
+  const id = `sxp_${randomBytes(8).toString('hex')}`;
+  published = [
+    { id, name: 'Laptop', fingerprint: sha256Hex(publicKey), createdAt: Date.now() - 60_000 },
+    { id: `sxp_${randomBytes(8).toString('hex')}`, name: '手机', fingerprint: sha256Hex(other.publicKey), createdAt: Date.now() },
+  ];
 
   const listed = [['key list', A, 'token A', 200]];
   let result = await run(home, ['key', 'list', ...at(A)]);
@@ -3375,68 +3391,66 @@ async function manageKeys() {
   check('list --json', { exit_code: 0, requests: listed, keys: { keys: published }, stderr: '' },
     { ...sent(result), keys: result.exit_code === 0 ? JSON.parse(result.stdout) : 'none', stderr: result.stderr }, result);
 
-  const [{ id }, ...left] = published;
-  const deleted = status => [['key delete', A, 'token A', status]];
-  for (const [name, exit_code, status, stdout, stderr] of [
-    ['delete', 0, 204, `Public key ${id} deleted from your account on ${A}.\n`, ''],
-    ['delete the same key again', 4, 404, '', 'error: your account has no public key with this ID; nothing was deleted\n'],
+  for (const [name, args, stderr] of [
+    ['key publish without --to/--from refused locally', ['key', 'publish', publicKey, ...at(A)],
+      `error: key publish without --to and --from does not change the public keys of your own account; no public key was published; add and delete them at https://${A}/public-keys\n`],
+    ['key delete refused locally', ['key', 'delete', id, ...at(A)],
+      `error: key delete does not change the public keys of your own account; nothing was deleted; add and delete them at https://${A}/public-keys\n`],
   ]) {
-    result = await run(home, ['key', 'delete', id, ...at(A)]);
-    check(name, { exit_code, requests: deleted(status), method: 'DELETE', bytes: 0, stdout, stderr, others_kept: true }, {
-      ...sent(result), method: requests[0]?.method, bytes: requests[0]?.bytes, stdout: result.stdout, stderr: result.stderr,
-      others_kept: isDeepStrictEqual(published, left),
-    }, result);
-  }
-
-  const oneId = "error: key delete requires one ID from 'secrex key list' (sxp_ followed by 16 hexadecimal digits); nothing was deleted\n";
-  for (const [name, args] of [
-    ['no ID', []], ['two IDs', [id, id]], ['ID that is too short', [id.slice(0, -1)]], ['ID in upper case', ['sxp_ABCDEF0123456789']], ['path', [`${id}/../x`]],
-  ]) {
-    result = await run(home, ['key', 'delete', ...args, ...at(A)]);
-    check(`delete, ${name}`, { exit_code: 2, requests: [], stdout: '', stderr: oneId },
+    result = await run(home, args);
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
-  }
-
-  const isPrivate = 'error: key publish: this is a private key, not a public key; no public key was published';
-  const lower = choose(privateKey.toLowerCase());
-  for (const [name, argument, stderr, secret = privateKey] of [
-    ['private key as the argument', privateKey, `${isPrivate}\n`], ['private key in lower case', lower, `${isPrivate}\n`, lower],
-    ['file with the private key', file, `${isPrivate}; without an argument, the command uses the public key that belongs to identity.txt\n`],
-  ]) {
-    result = await run(home, ['key', 'publish', argument, ...at(A)]);
-    check(`publish, ${name}`, { exit_code: 2, requests: [], stdout: '', stderr, private_key_shown: false },
-      { ...sent(result), stdout: result.stdout, stderr: result.stderr, private_key_shown: showsPart(result, secret) }, result);
   }
 
   const none = makeHome('manage-short-token');
   const badPrefixToken = `sxs_${randomBytes(32).toString('base64url')}`;
-  for (const [name, args, consequence] of [
-    ['keygen --publish', ['keygen', '--publish'], '; no key was created'], ['key publish', ['key', 'publish', publicKey], '; no public key was published'],
-    ['key list', ['key', 'list'], ''], ['key delete', ['key', 'delete', id], '; nothing was deleted'],
-  ]) {
-    result = await run(none, [...args, ...at(A)], { env: envToken(badPrefixToken, A) });
-    check(`${name} with a short-lived token`, {
-      exit_code: 2, requests: [], stdout: '', stderr: `error: invalid API token format in SECREX_TOKEN (expected sxt_ followed by 43 characters)${consequence}\n`,
-      token_shown: false, file: false,
-    }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, token_shown: leaks(result, badPrefixToken), file: existsSync(identityOf(none)) }, result);
-  }
+  result = await run(none, ['key', 'list', ...at(A)], { env: envToken(badPrefixToken, A) });
+  check('key list with a short-lived token', {
+    exit_code: 2, requests: [], stdout: '', stderr: 'error: invalid API token format in SECREX_TOKEN (expected sxt_ followed by 43 characters)\n',
+    token_shown: false,
+  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, token_shown: leaks(result, badPrefixToken) }, result);
 }
 
 async function sentToAccount() {
   const guestHome = makeHome('to-account-guest');
   const home = await homeWith('to-account', tokenA);
   const keys = [await postQuantumKey(home), await postQuantumKey(home, join(keyDir, 'account-other'))];
+  const thirdKey = pqKeyPair();
   directory = { [recipient]: keys.map(({ publicKey }) => publicKey) };
   const to = ['--to', recipient];
+  const expectAll = expectFlags(...keys);
   const sendIt = (from, args, options) => run(from, ['send', ...at(A), '--message-file', 'message', ...to, ...args], options);
   const lookup = auth => ['lookup', A, auth, 200];
+
+  // Non-TTY without saved pin or --expect-fingerprint is refused with exit 2 and zero create.
+  let result = await sendIt(guestHome, []);
+  check('non-TTY first --to without pin or --expect-fingerprint refused', {
+    exit_code: 2, requests: [lookup('none')], stdout: '',
+    has_hint: true,
+  }, {
+    ...sent(result), stdout: result.stdout,
+    has_hint: result.stderr.includes('no fingerprint is saved') && result.stderr.includes('--expect-fingerprint'),
+  }, result);
+
+  // Non-TTY with wrong --expect-fingerprint is hard-refused with exit 5 and zero create.
+  result = await sendIt(guestHome, ['--expect-fingerprint', sha256Hex(thirdKey.publicKey)]);
+  check('non-TTY wrong --expect-fingerprint refused', {
+    exit_code: 5, requests: [lookup('none')], stdout: '', mismatch: true,
+  }, {
+    ...sent(result), stdout: result.stdout,
+    mismatch: result.stderr.includes('does not match --expect-fingerprint'),
+  }, result);
+
+  // Non-TTY with matching --expect-fingerprint succeeds and saves NO local pin record.
+  const spacedFp = showFingerprint(sha256Hex(keys[0].publicKey)).toUpperCase();
   for (const [name, from, args, env, minutes, expected, email] of [
-    ['guest, default lifetime', guestHome, [], {}, 1440, [lookup('none'), ['create', A, 'none', 201]]],
-    ['--expires 1d', guestHome, ['--expires', '1d'], {}, 1440, [lookup('none'), ['create', A, 'none', 201]]],
-    ['API token, --email-to, --attach and --expires 15m', home, [...emailTo, '--attach', 'message', '--expires', '15m'], {}, 15,
+    ['guest, default lifetime (--expect-fingerprint, saves no pin)', guestHome,
+      ['--expect-fingerprint', spacedFp, '--expect-fingerprint', sha256Hex(keys[1].publicKey)], {}, 1440, [lookup('none'), ['create', A, 'none', 201]]],
+    ['--expires 1d', guestHome, [...expectAll, '--expires', '1d'], {}, 1440, [lookup('none'), ['create', A, 'none', 201]]],
+    ['API token, --email-to, --attach and --expires 15m', home, [...expectAll, ...emailTo, '--attach', 'message', '--expires', '15m'], {}, 15,
       [lookup('token A'), ...createdAndEmailed(200)], 'sent'],
   ]) {
-    const result = await sendIt(from, [...args, '--json'], { env });
+    result = await sendIt(from, [...args, '--json'], { env });
     const first = requests.find(({ action }) => action === 'lookup');
     const body = createBody();
     const values = result.exit_code === 0 ? JSON.parse(result.stdout) : {};
@@ -3444,16 +3458,92 @@ async function sentToAccount() {
     check(name, {
       exit_code: 0, requests: expected, lookup: { method: 'POST', url: '/api/secrex/public-keys/lookup', content_type: 'application/json', body: { email: recipient } },
       minutes, public_keys: false, inbox_attempted: known, recipient_email: known ? recipient : 'absent',
-      encrypted_for: ['mlkem768x25519', 'mlkem768x25519'],
-      attachment: args.includes('--attach'), wait_code: false, email, stderr: '',
+      encrypted_for: ['pq256', 'pq256'],
+      attachment: args.includes('--attach'), wait_code: false, email, stderr: '', pins_saved: false,
     }, {
       ...sent(result), lookup: { method: first?.method, url: first?.url, content_type: first?.content_type, body: JSON.parse(first?.body.toString() || '{}') },
       minutes: body.expiresInMinutes,
       public_keys: 'publicKeys' in values, inbox_attempted: values.inboxAttempted, recipient_email: body.recipientEmail ?? 'absent',
       encrypted_for: encryptedFor(body), attachment: body.attachment !== undefined, wait_code: 'waitCode' in body,
-      email: values.email, stderr: result.stderr,
+      email: values.email, stderr: result.stderr, pins_saved: existsSync(pinDirOf(from)) && readdirSync(pinDirOf(from)).length > 0,
     }, result);
   }
+
+  // TTY pin flow: decline -> exit 2 & no pin; confirm -> exit 0 & 0600 pin; second send -> silent;
+  // reduced keys -> ok; added unknown key -> exit 5 zero create; pin list/delete -> resets; corrupt pin -> exit 6.
+  const pinHome = await homeWith('to-account-pin', tokenA);
+  const declineRes = await terminal(pinHome, ['send', ...at(A), '--message-file', 'message', ...to], [
+    { text: 'Does the recipient have all of these fingerprints? [y/N]:', send: 'n\r' },
+  ]);
+  check('TTY first --to declined saves no pin', {
+    exit_code: 2, requests: [lookup('token A')], out_of_band_hint: true, pins_saved: false,
+  }, {
+    ...sent(declineRes),
+    out_of_band_hint: declineRes.screen.includes('another channel') && declineRes.screen.includes(showFingerprint(sha256Hex(keys[0].publicKey))),
+    pins_saved: existsSync(pinDirOf(pinHome)) && readdirSync(pinDirOf(pinHome)).length > 0,
+  }, declineRes);
+
+  const confirmRes = await terminal(pinHome, ['send', ...at(A), '--message-file', 'message', ...to], [
+    { text: 'Does the recipient have all of these fingerprints? [y/N]:', send: 'y\r' },
+  ]);
+  const pinFiles = existsSync(pinDirOf(pinHome)) ? readdirSync(pinDirOf(pinHome)) : [];
+  const pinPath = pinFiles[0] ? join(pinDirOf(pinHome), pinFiles[0]) : '';
+  check('TTY first --to confirmed writes 0600 pin', {
+    exit_code: 0, requests: [lookup('token A'), ['create', A, 'token A', 201]], pin_count: 1,
+    pin_mode: windows ? 'not applicable' : '600', saved_note: true,
+  }, {
+    ...sent(confirmRes), pin_count: pinFiles.length,
+    pin_mode: pinPath ? (windows ? 'not applicable' : (statSync(pinPath).mode & 0o777).toString(8)) : 'missing',
+    saved_note: confirmRes.screen.includes('Fingerprints saved on this computer.'),
+  }, confirmRes);
+
+  // Second send with same keys succeeds silently without prompt (even non-TTY).
+  result = await sendIt(pinHome, ['--json']);
+  check('second --to with saved pin succeeds silently', {
+    exit_code: 0, requests: [lookup('token A'), ['create', A, 'token A', 201]], stderr: '',
+  }, { ...sent(result), stderr: result.stderr }, result);
+
+  // Reduced known key set succeeds.
+  directory = { [recipient]: [keys[0].publicKey] };
+  result = await sendIt(pinHome, ['--json']);
+  check('--to with fewer known keys succeeds', {
+    exit_code: 0, requests: [lookup('token A'), ['create', A, 'token A', 201]], encrypted_for: ['pq256'],
+  }, { ...sent(result), encrypted_for: encryptedFor(createBody()) }, result);
+
+  // Added unknown key hard-rejects with exit 5 and zero create.
+  directory = { [recipient]: [keys[0].publicKey, thirdKey.publicKey] };
+  result = await sendIt(pinHome, []);
+  check('--to with added unknown key hard-rejected', {
+    exit_code: 5, requests: [lookup('token A')], stdout: '', mentions_pin: true,
+  }, { ...sent(result), stdout: result.stdout, mentions_pin: result.stderr.includes('does not match the saved fingerprints') && result.stderr.includes('secrex pin delete') }, result);
+  directory = { [recipient]: keys.map(({ publicKey }) => publicKey) };
+
+  // secrex pin list / --json / delete / reset.
+  const listRes = await run(pinHome, ['pin', 'list', ...at(A)]);
+  const listJson = await run(pinHome, ['pin', 'list', '--json', ...at(A)]);
+  const parsedPins = listJson.exit_code === 0 ? JSON.parse(listJson.stdout) : null;
+  check('secrex pin list and --json', {
+    exit_code: 0, json_exit: 0, requests: [], shows_email: true, pin_count: 1, fp_count: 2,
+  }, {
+    exit_code: listRes.exit_code, json_exit: listJson.exit_code, requests: sent(listJson).requests,
+    shows_email: listRes.stdout.includes(`Email: ${recipient}`) && listRes.stdout.includes(showFingerprint(sha256Hex(keys[0].publicKey))),
+    pin_count: parsedPins?.pins?.length ?? -1, fp_count: parsedPins?.pins?.[0]?.fingerprints?.length ?? -1,
+  }, listRes);
+
+  // Corrupt pin file -> exit 6 on send --to and pin list, zero create.
+  if (pinPath) writeFileSync(pinPath, '{corrupt');
+  const corruptSend = await sendIt(pinHome, []);
+  const corruptList = await run(pinHome, ['pin', 'list', ...at(A)]);
+  check('corrupt pin record exits 6', {
+    send_exit: 6, list_exit: 6, requests: [],
+  }, { send_exit: corruptSend.exit_code, list_exit: corruptList.exit_code, requests: sent(corruptList).requests }, corruptSend);
+
+  // secrex pin delete removes the record, then non-TTY --to requires confirmation again (exit 2).
+  const delRes = await run(pinHome, ['pin', 'delete', recipient, ...at(A)]);
+  const afterDel = await sendIt(pinHome, []);
+  check('secrex pin delete resets confirmation', {
+    delete_exit: 0, after_exit: 2, after_requests: [lookup('token A')],
+  }, { delete_exit: delRes.exit_code, after_exit: afterDel.exit_code, after_requests: sent(afterDel).requests }, delRes);
 
   const invalidKey = `the server returned an invalid public key for ${recipient}; ${nothingCreated}`;
   for (const [name, found, status, message, answers = {}, hint = ''] of [
@@ -3465,7 +3555,7 @@ async function sentToAccount() {
   ]) {
     directory = { [recipient]: found };
     replies = answers;
-    const result = await sendIt(home, []);
+    result = await sendIt(home, expectAll);
     check(name, { exit_code: 4, requests: [['lookup', A, 'token A', status]], stdout: '', stderr: `error: ${message}\n${hint}` },
       { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
   }
@@ -3473,10 +3563,14 @@ async function sentToAccount() {
   const address = `error: --to requires one plain email address, such as name@example.com; ${nothingCreated}\n`;
   for (const [name, args, stderr, env] of [
     ['--expires 7d', [...to, '--expires', '7d'], `error: --expires can be at most 1d with --to; ${nothingCreated}\n`],
+    ['--expect-fingerprint without --to', ['--expect-fingerprint', sha256Hex(keys[0].publicKey)],
+      `error: --expect-fingerprint requires --to <email>; ${nothingCreated}\n`],
+    ['invalid --expect-fingerprint', [...to, '--expect-fingerprint', 'not-hex'],
+      `error: --expect-fingerprint: a fingerprint has 64 hexadecimal digits, with or without spaces between them; ${nothingCreated}\n`],
     ...notTogether('--to').map(([name, args, ...rest]) => [name, [...to, ...args], ...rest]),
     ['twice', [...to, ...to], `error: --to can be given only once; ${nothingCreated}\n`], ['address list', ['--to', `${recipient},second@example.com`], address],
   ]) {
-    const result = await run(home, ['send', ...at(A), '--message-file', 'message', ...args], { env });
+    result = await run(home, ['send', ...at(A), '--message-file', 'message', ...args], { env });
     check(name, { exit_code: 2, requests: [], stdout: '', stderr }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
   }
 }
@@ -3486,7 +3580,7 @@ const [owner, claimant] = ['owner@example.com', 'me+ci@example.com'];
 const deliverTo = ['--to', owner, '--from', claimant];
 const submitted = status => [['submit', A, 'none', status]];
 const submitBody = () => JSON.parse(requests.find(({ action }) => action === 'submit')?.body ?? '{}');
-const deliveredText = publicKey => `Public key submitted to ${A} for ${owner}.\nFingerprint: ${sha256Hex(publicKey)}\nIt has no effect unless it is `
+const deliveredText = publicKey => `Public key submitted to ${A} for ${owner}.\nFingerprint: ${showFingerprint(sha256Hex(publicKey))}\nIt has no effect unless it is `
   + 'confirmed there within 24 hours. The server does not say whether this address has an account.\n';
 const messagePrompt = 'Message (one line, at most 140 characters, or only Enter for none):';
 const notSubmitted = 'no public key was submitted';
@@ -3592,7 +3686,7 @@ async function deliverRefused() {
     ['--from without --to', publish, ['--from', `${marker}@example.com`], '--from requires --to <email>'],
     ['--message without --to and --from', publish, ['--message'], '--message requires --to <email> and --from <email>'],
     ['the same address twice', publish, ['--to', `${marker}@example.com`, '--from', `${marker}@EXAMPLE.com`],
-      '--to and --from must be two different addresses; without them, the public key is published for your own account'],
+      '--to and --from must be two different addresses; the website adds public keys to your own account'],
     ['keygen --name with --to', create, [...deliverTo, '--name', marker], '--name cannot be used together with --to'],
   ]) {
     const keygenUsed = command === create;
@@ -3673,7 +3767,7 @@ async function lookupRefused() {
   const rejected = await homeWith('lookup-rejected', unknownToken);
   // A guest would get this key, so a second lookup without the token would succeed.
   directory = { [recipient]: [(await postQuantumKey(home)).publicKey] };
-  const invalid = (token, fix) => `server error (HTTP 401): ${token} is invalid or has been revoked, so ${nothingCreated}; ${fix}`;
+  const invalid = (token, fix) => `server error (HTTP 401): ${token} is invalid, has expired, or has been revoked, so ${nothingCreated}; ${fix}`;
   const failed = (status, problem) => `could not get the public key of ${recipient}: server error (HTTP ${status}): ${problem}; ${nothingCreated}`;
   const lookup = (auth, status) => ['lookup', A, auth, status];
   for (const [name, from, env, reply, expected, message, hint = ''] of [
@@ -3722,7 +3816,7 @@ function writeIdentity(home, content) {
 async function initDone() {
   const home = makeHome('init');
   const path = identityOf(home);
-  const publishedLines = state => [`Pubkey:   ${state}`, `  ID:          ${published[0]?.id}`, `  Fingerprint: ${published[0]?.fingerprint}`,
+  const publishedLines = state => [`Pubkey:   ${state}`, `  ID:          ${published[0]?.id}`, `  Fingerprint: ${showFingerprint(published[0]?.fingerprint)}`,
     '', 'Next:', `  secrex send --to <email> --email --host ${A}`, `  secrex inbox --host ${A}`, `  secrex receive <ID> --host ${A}`, ''];
   const code = newSetupCode();
   let result = await init(home, ['--name', 'Laptop'], { input: `\r\n  ${code} \r\n` });
@@ -3783,20 +3877,16 @@ async function initDone() {
   const full = makeHome('init-limit');
   result = await init(full, [], { input: newSetupCode() });
   const [last = ''] = issued.slice(-1);
+  const fullPub = existsSync(identityOf(full)) ? /^# public key: (\S+)$/m.exec(read(identityOf(full), 'utf8'))?.[1] ?? '' : '';
   check('limit_reached: the token and the private key are kept', {
     exit_code: 4, requests: initSent(201), token_saved: true, private_key: true,
-    stdout: [...machineLines('Unnamed', last), `Key:      created (0600) ${identityOf(full)}`, 'Pubkey:   NOT published: account limit 5/5', codeIsUsed, ''],
+    stdout: [...machineLines('Unnamed', last), `Key:      created (0600) ${identityOf(full)}`, 'Pubkey:   NOT published: account limit 5/5', codeIsUsed, 'Public key:', fullPub, ''],
     stderr: `${serverLine}error: the API token and the private key are saved, but the public key was not published. Delete a public key at `
-      + `https://${A}/public-keys, then run 'secrex key publish --host ${A}'\n`,
+      + `https://${A}/public-keys, then add this one there\n`,
   }, {
     ...sent(result), token_saved: savedAs(full, last), private_key: existsSync(identityOf(full)) && privateKeyIn(full).length > 40,
     stdout: result.stdout.split('\n'), stderr: result.stderr,
   }, result);
-  published.pop(); // as if deleted on the website
-  result = await run(full, ['key', 'publish', ...at(A)]);
-  check('limit_reached: key publish works afterwards', {
-    exit_code: 0, requests: [['key publish', A, 'new token', 201]], stderr: '', stdout: publishedKey(published.at(-1)), keys: 5,
-  }, { ...sent(result), stderr: result.stderr, stdout: result.stdout, keys: published.length }, result);
 
   published = [];
   const typed = makeHome('init-typed');
@@ -3848,7 +3938,7 @@ async function initRefused() {
   const [one, two] = [await postQuantumKey(maker, join(keyDir, 'init-one')), await postQuantumKey(maker, join(keyDir, 'init-two'))];
   for (const [name, content, reason] of [
     ['damaged', 'not a key\n', 'line 1 is not a supported private key'],
-    ['no post-quantum key', `${testKeys().age.privateKey}\n`, 'it has no post-quantum private key (<key type>)'],
+    ['no post-quantum key', `${testKeys().age.privateKey}\n`, 'line 1: only post-quantum private keys (<key type>) are supported; AGE-SECRET-KEY-1... and SSH private keys are not'],
     ['two post-quantum keys', `${one.privateKey}\n${two.privateKey}\n`, 'it has more than one post-quantum private key'],
   ]) {
     const home = makeHome(`init-refused-${++inputCount}`);
@@ -3922,11 +4012,12 @@ async function initFails() {
   replies = { init: [201, { ...answered, token }] };
   const home = makeHome('init-fingerprint');
   result = await init(home, [], { input: code });
+  const initPub = existsSync(identityOf(home)) ? /^# public key: (\S+)$/m.exec(read(identityOf(home), 'utf8'))?.[1] ?? '' : '';
   check('201 with the fingerprint of another key', {
     exit_code: 3, requests: initSent(201), token_saved: true, private_key: true, token_shown: false,
-    stdout: [...machineLines('Laptop', token), `Key:      created (0600) ${identityOf(home)}`, 'Pubkey:   unknown', codeIsUsed, ''],
+    stdout: [...machineLines('Laptop', token), `Key:      created (0600) ${identityOf(home)}`, 'Pubkey:   unknown', codeIsUsed, 'Public key:', initPub, ''],
     stderr: `${serverLine}error: the API token and the private key are saved, but the answer of the server about the public key is not valid. `
-      + `'secrex key list --host ${A}' shows the published keys, and 'secrex key publish --host ${A}' publishes this one\n`,
+      + `'secrex key list --host ${A}' shows the published keys, and https://${A}/public-keys adds this one\n`,
   }, {
     ...sent(result), token_saved: savedAs(home, token), private_key: existsSync(identityOf(home)), token_shown: leaks(result, token),
     stdout: result.stdout.split('\n'), stderr: result.stderr,
@@ -4002,7 +4093,7 @@ async function inboxFails() {
   for (const [name, message, exit_code, { reply, args = [], env, hint = '' }] of [
     ['items: null', invalid, 3, { reply: [200, { items: null }] }],
     ['an invalid ID', invalid, 3, { reply: [200, { items: [{ ...waitingItem('sam@example.com'), id: '../short' }] }] }],
-    ['401', server(401, 'the saved API token is invalid or has been revoked'), 4, { reply: [401, { error: 'invalid_token' }] }],
+    ['401', server(401, 'the saved API token is invalid, has expired, or has been revoked'), 4, { reply: [401, { error: 'invalid_token' }] }],
     ['403', server(403, 'this token can only send secrets'), 4, { reply: [403, { error: 'token_scope' }] }],
     ['404', server(404, "this server does not support 'secrex inbox'"), 4, { reply: noSuchEndpoint, hint: skew.accounts }],
     ['429', `${server(429, 'too many requests')}; try again in 5 minutes`, 4, { reply: [429, { error: 'rate_limited' }, { 'retry-after': '300' }] }],
@@ -4034,17 +4125,18 @@ async function accountEmail() {
   }
 
   directory = { [address]: keys };
+  const expectKeys = expectFlags(...keys);
   // Every request has the address in lower case.
   const addresses = () => requests.map(({ body }) => JSON.parse(body)).map(({ email, recipientEmail, to }) => email ?? recipientEmail ?? to);
   emailReply = [429, { error: 'rate_limited' }];
-  let result = await sendIt(home, '--to', typed, '--email');
+  let result = await sendIt(home, '--to', typed, ...expectKeys, '--email');
   check('the email limit is reached', {
     exit_code: 7, requests: lookedUp(...createdAndEmailed(429)), addresses: [address, address, address],
     stdout: [...accountLines, queued, 'Email:       not sent', ''], stderr: 'error: the secret was created, but the email was not sent: server error (HTTP 429): '
       + 'the email limit has been reached; try again later; give the ID to the recipient yourself\n',
   }, { ...sent(result), addresses: addresses(), stdout: lines(result.stdout), stderr: result.stderr }, result);
   emailReply = [200, { status: 'sent' }];
-  result = await sendIt(home, '--to', typed, '--email', '--json');
+  result = await sendIt(home, '--to', typed, ...expectKeys, '--email', '--json');
   check('the email is sent, --json', {
     exit_code: 0, requests: lookedUp(...createdAndEmailed(200)), addresses: [address, address, address], stderr: '',
     fields: [['url', '<url>'], ['id', '<id>'], ['expiresAt', '<expiry ms>'], ['revocable', true], ['revokeCode', '<id>.<secret>'], ['inboxAttempted', true],
@@ -4053,7 +4145,7 @@ async function accountEmail() {
     ...sent(result), addresses: addresses(), stderr: result.stderr, fields: result.exit_code === 0 ? Object.entries(JSON.parse(normalize(result.stdout))) : [],
   }, result);
 
-  result = await sendIt(guestHome, '--to', typed);
+  result = await sendIt(guestHome, '--to', typed, ...expectKeys);
   check('guest, text output', {
     exit_code: 0, requests: [['lookup', A, 'none', 200], ['create', A, 'none', 201]], address_in_create: false, stderr: '',
     stdout: [...accountLines, 'Inbox:    Not queued (anonymous send). Share this ID with the recipient.',
@@ -4065,7 +4157,7 @@ async function accountEmail() {
     const outputs = [];
     for (const count of [1, 2]) {
       directory = { [address]: keys.slice(0, count) };
-      result = await sendIt(home, '--to', typed, ...args);
+      result = await sendIt(home, '--to', typed, ...expectKeys, ...args);
       outputs.push({ ...sent(result), encrypted_for: encryptedFor(createBody()).length, stdout: normalize(result.stdout), stderr: result.stderr });
     }
     const [one, two] = outputs;
@@ -4083,7 +4175,7 @@ async function accountEmail() {
   }
 
   replies = { create: [400, { error: 'Invalid Secrex request.' }] };
-  result = await sendIt(home, '--to', typed);
+  result = await sendIt(home, '--to', typed, ...expectKeys);
   check('an older server refuses the address', {
     exit_code: 4, requests: lookedUp(['create', A, 'token A', 400]), stdout: '', stderr: 'error: server error (HTTP 400): Invalid Secrex request. This server '
       + `may be an older version that does not support --to with an API token. If so, it must be updated first. No secret was created.\n${skew.accounts}`,
@@ -4091,21 +4183,21 @@ async function accountEmail() {
 }
 
 async function senderShown() {
-  const { age, otherAge } = testKeys();
+  const { pq, otherPq } = testKeys();
   const home = makeHome('sender-shown');
-  let item = placeFor(age);
+  let item = placeFor(pq);
   item.share.from = 'sam\x1b[31m@example.com\u202e';
-  let result = await run(home, ['receive', item.id, ...at(A), '--identity', age.file, '--end'], { cwd: item.cwd });
+  let result = await run(home, ['receive', item.id, ...at(A), '--identity', pq.file, '--end'], { cwd: item.cwd });
   check('the sender is on stderr, without control characters', {
     exit_code: 0, requests: [...envelopeSent, ...claimedAndEnded], stdout: bodyText,
     stderr: ['From: sam[31m@example.com', summary(0, true), 'Deleted from server.', ''],
   }, { ...sent(result), stdout: result.stdout, stderr: messages(result, item, home) }, result);
 
-  item = placeFor(age);
-  result = await run(home, ['receive', item.id, ...at(A), '--identity', age.file, '--stdout', '--session-out', 'session.json'], { cwd: item.cwd });
+  item = placeFor(pq);
+  result = await run(home, ['receive', item.id, ...at(A), '--identity', pq.file, '--stdout', '--session-out', 'session.json'], { cwd: item.cwd });
   if (result.exit_code !== 0) throw Error(`setup: receive exited with ${result.exit_code}: ${result.stderr}`);
   // This secret was claimed before, so the server will delete it.
-  result = await run(home, ['receive', item.id, ...at(A), '--identity', otherAge.file, '--session-file', 'session.json'], { cwd: item.cwd });
+  result = await run(home, ['receive', item.id, ...at(A), '--identity', otherPq.file, '--session-file', 'session.json'], { cwd: item.cwd });
   check('a wrong private key with --session-file', {
     exit_code: 5, requests: [], stdout: '',
     stderr: 'error: the private key from --identity does not match any public key that this secret was sent to; the secret was not opened\n',
@@ -4127,8 +4219,8 @@ async function helpText() {
     sections: [
       ['1 Send:', ['send']],
       ['2 Receive:', ['receive', 'inbox']],
-      ['3 Account:', ['status', 'token', 'init', 'key', 'keygen']],
-      ['4 More:', ['revoke', 'end', 'version']],
+      ['3 Account:', ['status', 'token', 'init', 'key', 'pin', 'keygen']],
+      ['4 More:', ['revoke', 'end', 'version', 'verify-release']],
     ],
   }, { ...sent(result), stderr: result.stderr, interrupted: /^ {2}130 {2}'receive --wait' or '-it' stopped with Ctrl\+C$/m.test(rootHelp), sections: root }, result);
 
@@ -4162,7 +4254,7 @@ async function helpText() {
     }, result);
   }
 
-  const topics = ['init', 'send', 'inbox', 'receive', 'status', 'token', 'key', 'keygen', 'end', 'revoke', 'version', '-it'];
+  const topics = ['init', 'send', 'inbox', 'receive', 'status', 'token', 'key', 'pin', 'keygen', 'end', 'revoke', 'verify-release', 'version', '-it'];
   const pages = new Map([['root', rootHelp]]);
   const pageIssues = [];
   const shortHelp = await run(corrupt, ['-h']);
@@ -4193,7 +4285,7 @@ async function helpText() {
   const inboxCodes = exitCodesOf(pages.get('inbox'));
   const sendHelp = pages.get('send');
   const itHelp = pages.get('-it');
-  check('all 13 help pages fit 80 columns and list exit codes', {
+  check('all 15 help pages fit 80 columns and list exit codes', {
     issues: [], over80: [], missing_exit_codes: [],
     token_no_3_or_4: true, inbox_has_2_3_4_6: true,
     end_usage: true, revoke_usage: true, send_quota: true,
@@ -4213,7 +4305,7 @@ async function helpText() {
 
   for (const [name, args, stderr] of [
     ['help unknown topic', ['help', 'not-a-command'],
-      'error: unknown help topic (use init, send, inbox, receive, status, token, key, keygen, end, revoke, version, or -it)\n'],
+      'error: unknown help topic (use init, send, inbox, receive, status, token, key, pin, keygen, end, revoke, verify-release, version, or -it)\n'],
     ['help with two topics', ['help', 'send', 'receive'], 'error: help accepts at most one subcommand\n'],
   ]) {
     result = await run(corrupt, args);
@@ -4369,7 +4461,7 @@ async function interactiveMenu() {
   const selfHostedStatus = await terminal(tokenHome, ['-it', '--host', A], [
     { text: 'q) Quit', send: '1\r' },
     { text: 'Step 1/3: How will they open it?', send: '2\r' },
-    { text: 'Code from their screen:', send: '\x1b' },
+    { text: 'The whole code from their screen:', send: '\x1b' },
     { text: 'Step 1/3: How will they open it?', times: 2, send: 'b\r' },
     { text: 'q) Quit', times: 2, send: '3\r' },
     { text: '2) Check status', send: '2\r' },
@@ -4385,13 +4477,13 @@ async function interactiveMenu() {
     self_hosted_basic_and_guest_auth: true, step1_requests: 0,
   }, {
     basic_default_password: basicStep1.exit_code === 130
-      && basicStep1.screen.includes('1) Send      With a password, a short code, or a public key')
+      && basicStep1.screen.includes('1) Send      With a password, a code, or a public key')
       && basicStep1.screen.includes('1) Give them a password')
       && basicStep1.screen.includes('Secrex makes a password for you to share with them. No account needed.')
       && basicStep1.screen.slice(basicStep1.screen.lastIndexOf('Step 1/3')).includes('Choose [1]:'),
     basic_hides_account: !basicStep1.screen.includes('Send by email address'),
     full_default_email: fullStep1.exit_code === 130
-      && fullStep1.screen.includes('1) Send      To an account, a short code, a password, or a public key')
+      && fullStep1.screen.includes('1) Send      To an account, a code, a password, or a public key')
       && fullStep1.screen.includes('1) Send by email address (Secrex account or saved contact)')
       && fullStep1.screen.includes('Opens with their matching private key. Email sends them the ID.')
       && fullStep1.screen.slice(fullStep1.screen.lastIndexOf('Step 1/3')).includes('Choose [1]:'),
@@ -4508,8 +4600,8 @@ async function interactiveMenu() {
     { text: 'q) Quit', times: 2, send: '2\r' },
     { text: '1) Browse inbox  (this token can only send)', send: 'b\r' },
     { text: 'q) Quit', times: 3, send: '3\r' },
-    { text: '2) Manage public keys', send: '2\r' },
-    { text: '1) List published keys  (this token can only send)', send: 'b\r' },
+    { text: '2) Public keys', send: '2\r' },
+    { text: '1) List public keys  (this token can only send)', send: 'b\r' },
     { text: '3) API token', times: 2, send: '3\r' },
     { text: '1) Replace the saved token', send: '1\r' },
     { text: 'API token for', send: `${tokenA}\r` },
@@ -4613,7 +4705,7 @@ async function interactiveMenu() {
   const optCode = await terminal(tokenHome, ['-it'], [
     { text: 'q) Quit', send: '1\r' },
     { text: 'Step 1/3: How will they open it?', send: '2\r' },
-    { text: 'Code from their screen:', send: 'ABCD-EFGH-2345\r' },
+    { text: 'The whole code from their screen:', send: `ABCD-EFGH-2345.${'0'.repeat(64)}\r` },
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'o\r' },
@@ -4634,7 +4726,7 @@ async function interactiveMenu() {
     to_max_1d: expiryBlock.includes('1) 1d') && !expiryBlock.includes('7d'),
     same_path_refused: optSamePath.exit_code === 130 && optSamePath.screen.includes('This path is already used for the other file.'),
     file_only_disables_4: optFileOnly.exit_code === 130 && optFileOnly.screen.includes('(only together with text)'),
-    code_disables_email_to: optCode.exit_code === 130 && optCode.screen.includes('(not with a short code)'),
+    code_disables_email_to: optCode.exit_code === 130 && optCode.screen.includes('(not with a code)'),
     requests: requests.length,
   }, optFullRes);
 
@@ -4861,8 +4953,8 @@ async function interactiveMenu() {
     { text: '1) Check status', send: '1\r' },
     { text: 'Press Enter to continue.', send: '\r' },
     { text: 'q) Quit', times: 2, send: '3\r' },
-    { text: '2) Manage public keys', send: '2\r' },
-    { text: '1) List published keys', send: '1\r' },
+    { text: '2) Public keys', send: '2\r' },
+    { text: '1) List public keys', send: '1\r' },
     { text: 'Press Enter to continue.', times: 2, send: '\r' },
     { text: 'q) Quit', times: 3, send: 'q\r' },
   ], {}, { cwd: menuDir });
@@ -5116,7 +5208,7 @@ async function credentialStatus() {
   const report = values => ({
     host: A, cliVersion, server: 'supported', localKey: { exists: true, path: identityOf(home), fingerprint }, cloudKeyMatch: 'skipped', ...values,
   });
-  const check401 = 'error: server error (HTTP 401): the API token in SECREX_TOKEN is invalid or has been revoked\n';
+  const check401 = 'error: server error (HTTP 401): the API token in SECREX_TOKEN is invalid, has expired, or has been revoked\n';
   for (const [name, from, env, expected, output, { keys = [], answers = {}, exit_code = 0, stderr = '' } = {}] of [
     ['guest without a key', guestHome, {}, [asked('none')], report({
       credentialSource: 'guest', credentialValid: null, scope: 'guest', localKey: { exists: false, path: identityOf(guestHome), fingerprint: null },
@@ -5149,7 +5241,7 @@ async function credentialStatus() {
   check('text output', {
     exit_code: 0, requests: [asked('token A'), listed], stderr: '', secrets_shown: false, stdout: [
       `Host:        ${A}`, `CLI version: ${cliVersion}`, 'Server:      supports this check', 'Credential:  API token in SECREX_TOKEN, accepted by the server',
-      'Scope:       full', `Private key: ${identityOf(home)}`, `Fingerprint: ${fingerprint}`, `Public key:  published for your account as ${own.id}`, ''],
+      'Scope:       full', `Private key: ${identityOf(home)}`, `Fingerprint: ${showFingerprint(fingerprint)}`, `Public key:  published for your account as ${own.id}`, ''],
   }, {
     ...sent(result), stderr: result.stderr, secrets_shown: containsAny(result.stdout, [tokenA, tokenB]) || showsPart(result, privateKey),
     stdout: result.stdout.split('\n'),
@@ -5374,7 +5466,7 @@ async function tokenFromEnvironment() {
   result = await send(none, null, [], { env: envToken(unknownToken) });
   check('rejected when creating', {
     exit_code: 4, requests: [['create', defaultHost, 'unknown token', 401]], stdout: '',
-    stderr: 'error: server error (HTTP 401): the API token in SECREX_TOKEN is invalid or has been revoked, so no secret was created; '
+    stderr: 'error: server error (HTTP 401): the API token in SECREX_TOKEN is invalid, has expired, or has been revoked, so no secret was created; '
       + 'set SECREX_TOKEN to a valid token, or unset it to use the saved token or, without one, to send as a guest\n',
   }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 
@@ -5566,12 +5658,109 @@ async function controlCharacters() {
   }
 }
 
+async function verifyRelease() {
+  const home = makeHome('verify-release');
+  const { publicKey, privateKey } = generateKeyPairSync('ml-dsa-65');
+  const pubPem = publicKey.export({ format: 'pem', type: 'spki' });
+  const pubFile = join(root, 'cases', 'verify-release-pub.pem');
+  mkdirSync(join(root, 'cases'), { recursive: true });
+  writeFileSync(pubFile, pubPem);
+  const tag = 'secrex-0123456789ab';
+  const signSums = data => cryptoSign(null, data, { key: privateKey, context: Buffer.from('secrex-release-v1') });
+
+  const makeRelease = (name, files = [
+    [`secrex_${tag}_linux_amd64.tar.gz`, Buffer.from('linux-archive-bytes')],
+    [`secrex_${tag}_windows_amd64.zip`, Buffer.from('windows-archive-bytes')],
+  ]) => {
+    const dir = join(root, 'cases', `vr-${name}`);
+    mkdirSync(dir, { recursive: true });
+    const lines = [];
+    for (const [file, data] of files) {
+      writeFileSync(join(dir, file), data);
+      lines.push(`${sha256Hex(data)}  ${file}`);
+    }
+    const sums = Buffer.from(`${lines.join('\n')}\n`);
+    writeFileSync(join(dir, 'SHA256SUMS.txt'), sums);
+    writeFileSync(join(dir, 'SHA256SUMS.txt.mldsa65.sig'), signSums(sums));
+    return { dir, sums, files };
+  };
+
+  // Valid release with --public-key passes (exit 0); same release without --public-key (built-in key) fails (exit 5).
+  const good = makeRelease('good');
+  const ok = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, good.dir]);
+  check('valid ML-DSA-65 release passes with --public-key', {
+    exit_code: 0, requests: [], stderr: '',
+    node_pqc: true,
+    stdout: `Signature: valid (ML-DSA-65)\nTag:       ${tag}\n`
+      + `SHA-256:   matches secrex_${tag}_linux_amd64.tar.gz\n`
+      + `SHA-256:   matches secrex_${tag}_windows_amd64.zip\n`,
+  }, {
+    ...sent(ok), stderr: ok.stderr, node_pqc: process.version.startsWith('v24.') && pubPem.includes('BEGIN PUBLIC KEY'),
+    stdout: ok.stdout,
+  }, ok);
+
+  const builtin = await run(home, ['verify-release', '--tag', tag, good.dir]);
+  check('default built-in public key rejects test-signed release', {
+    exit_code: 5, requests: [], stdout: '', invalid_sig: true,
+  }, { ...sent(builtin), stdout: builtin.stdout, invalid_sig: builtin.stderr.includes('not a valid signature') }, builtin);
+
+  // Tampered SHA256SUMS.txt -> exit 5.
+  const badSums = makeRelease('bad-sums');
+  writeFileSync(join(badSums.dir, 'SHA256SUMS.txt'), `${badSums.sums.toString('utf8')} `);
+  const resSums = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, badSums.dir]);
+  check('tampered SHA256SUMS.txt rejected', { exit_code: 5, requests: [], stdout: '' },
+    { ...sent(resSums), stdout: resSums.stdout }, resSums);
+
+  // Tampered .sig -> exit 5.
+  const badSig = makeRelease('bad-sig');
+  const sig = read(join(badSig.dir, 'SHA256SUMS.txt.mldsa65.sig'));
+  sig[0] ^= 0xff;
+  writeFileSync(join(badSig.dir, 'SHA256SUMS.txt.mldsa65.sig'), sig);
+  const resSig = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, badSig.dir]);
+  check('tampered .sig rejected', { exit_code: 5, requests: [], stdout: '' },
+    { ...sent(resSig), stdout: resSig.stdout }, resSig);
+
+  // Tampered archive (signature still valid!) -> exit 5.
+  const badArchive = makeRelease('bad-archive');
+  writeFileSync(join(badArchive.dir, `secrex_${tag}_linux_amd64.tar.gz`), Buffer.from('tampered-archive-bytes'));
+  const resArchive = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, badArchive.dir]);
+  check('tampered archive rejected', { exit_code: 5, requests: [], stdout: '', sha_mismatch: true },
+    { ...sent(resArchive), stdout: resArchive.stdout, sha_mismatch: resArchive.stderr.includes('SHA-256') }, resArchive);
+
+  // Wrong tag (signature and archive SHA-256 both valid!) -> exit 5.
+  const resTag = await run(home, ['verify-release', '--tag', 'secrex-ffffffffffff', '--public-key', pubFile, good.dir]);
+  check('wrong --tag rejected', { exit_code: 5, requests: [], stdout: '', tag_mismatch: true },
+    { ...sent(resTag), stdout: resTag.stdout, tag_mismatch: resTag.stderr.includes('does not belong to') }, resTag);
+
+  // Missing archive file -> exit 6.
+  const missing = makeRelease('missing');
+  rmSync(join(missing.dir, `secrex_${tag}_windows_amd64.zip`));
+  const resMissing = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, missing.dir]);
+  check('missing archive exits 6', { exit_code: 6, requests: [], stdout: '' },
+    { ...sent(resMissing), stdout: resMissing.stdout }, resMissing);
+
+  // --public-key edge cases: invalid PEM (5), missing key file (6), stdin '-' / repeated (2).
+  const badPem = join(root, 'cases', 'verify-release-bad.pem');
+  writeFileSync(badPem, 'not a pem\n');
+  for (const [name, args, exit_code] of [
+    ['invalid --public-key PEM', ['--tag', tag, '--public-key', badPem, good.dir], 5],
+    ['missing --public-key file', ['--tag', tag, '--public-key', join(root, 'cases', 'no-such.pem'), good.dir], 6],
+    ['--public-key - refused', ['--tag', tag, '--public-key', '-', good.dir], 2],
+    ['repeated --public-key refused', ['--tag', tag, '--public-key', pubFile, '--public-key', pubFile, good.dir], 2],
+  ]) {
+    const r = await run(home, ['verify-release', ...args]);
+    check(name, { exit_code, requests: [], stdout: '' }, { ...sent(r), stdout: r.stdout }, r);
+  }
+}
+
 function docs() {
   for (const [readme, guide, patterns] of [
     ['README.md', 'docs/CLI_GUIDE.md',
-      { guest: /sent as a guest/, host: /sent only to the host it was saved for/, password: /never needs your account password/ }],
+      { guest: /sent as a guest/, host: /sent only to the host it was saved for/, password: /never needs your account password/,
+        pin: /secrex pin/, verify: /secrex verify-release/, preset: /keygen --preset/ }],
     ['README.zh-CN.md', 'docs/CLI_GUIDE.zh-CN.md',
-      { guest: /访客（guest）/, host: /只会发往保存时对应的服务器/, password: /不需要你的账户密码/ }],
+      { guest: /访客（guest）/, host: /只会发往保存时对应的服务器/, password: /不需要你的账户密码/,
+        pin: /secrex pin/, verify: /secrex verify-release/, preset: /keygen --preset/ }],
   ]) {
     for (const [file, all] of [
       [readme, { set: /secrex token set/, id: /Secret ID:/ }],
@@ -5618,8 +5807,8 @@ const groups = [
   [2, 'P5 private key is refused before any request', privateKeyRefused],
   [2, 'P6 receive with a private key', receiveWithPrivateKey],
   [2, 'P7 not opened with a private key', notOpenedWithPrivateKey],
-  [2, 'P8 private key with a passphrase', lockedPrivateKey],
   [2, 'P9 the server does not say how to open the secret', unlockFails],
+  [2, 'VR1 verify-release (ML-DSA-65)', verifyRelease],
   [4, 'W1 receive --wait and send --to-code', waitAndSend],
   [4, 'W2 Ctrl+C while waiting', waitInterrupted],
   [4, 'W3 receive --wait is refused before any request', waitRefused],

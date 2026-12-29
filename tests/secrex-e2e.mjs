@@ -9,7 +9,7 @@ import https from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { ageKeyPair, changeKey } from './age.mjs';
+import { ageKeyPair, changeKey, oldAgeEnvelope, PQ_ENTRY_BYTES, PQ_MAGIC } from './age.mjs';
 import { sealSecret } from './secret.mjs';
 
 const { TMPDIR: tmp, GITHUB_RUN_ID: run_id, GITHUB_RUN_ATTEMPT: run_attempt } = process.env;
@@ -537,7 +537,9 @@ const envelope = (attachmentBytes, bodyBytes = 100) => ({
   id: remember(random(16)), claim: remember(random(32)), body: random(bodyBytes), bodyNonce: random(12), wrapped: random(48),
   wrapNonce: random(12), ...(attachmentBytes && { attachment: random(attachmentBytes), attachmentNonce: random(12) }),
 });
-const withRecipient = (recipientEnvelope = random(100)) => ({ ...envelope(), recipientEnvelope });
+const fakeEnvelope = (count, { magic = PQ_MAGIC, delta = 0 } = {}) =>
+  Buffer.concat([magic, Buffer.from([count]), randomBytes(Math.max(0, count * PQ_ENTRY_BYTES + delta))]).toString('base64url');
+const withRecipient = (recipientEnvelope = fakeEnvelope(1)) => ({ ...envelope(), recipientEnvelope });
 const create = (secret, headers) => call('/api/secrex/', JSON.stringify(secret), headers);
 const supported = { 'X-Secrex-Attachment': '1' };
 const claimSecret = ({ id, claim }, session, headers = supported) =>
@@ -718,8 +720,17 @@ async function recipientLifecycle() {
 
 async function recipientLimits() {
   for (const [name, value, http_status, headers] of [
-    ['32768', random(32_768), 201], ['32769', random(32_769), 400], ['empty', '', 400], ['null', null, 400],
-    ['padded', `${random(32)}=`, 400], ['with-key-check', random(100), 400, { 'X-Secrex-Key-Check': random(32) }],
+    ['1', fakeEnvelope(1), 201],
+    ['28', fakeEnvelope(28), 201],
+    ['0', fakeEnvelope(0), 400],
+    ['29', fakeEnvelope(29), 400],
+    ['short', fakeEnvelope(1, { delta: -1 }), 400],
+    ['long', fakeEnvelope(1, { delta: 1 }), 400],
+    ['wrong-magic', fakeEnvelope(1, { magic: Buffer.from('SXPQ255\x01', 'latin1') }), 400],
+    ['wrong-version', fakeEnvelope(1, { magic: Buffer.from('SXPQ256\x02', 'latin1') }), 400],
+    ['old-age', oldAgeEnvelope().toString('base64url'), 400],
+    ['empty', '', 400], ['null', null, 400],
+    ['padded', `${fakeEnvelope(1)}=`, 400], ['with-key-check', fakeEnvelope(1), 400, { 'X-Secrex-Key-Check': random(32) }],
   ]) {
     const secret = withRecipient(value);
     const result = await create(secret, headers);
@@ -778,7 +789,7 @@ const waitCall = (path, body, headers) => call(`/api/secrex/wait${path}`, body &
 const lookUp = code => waitCall(`/${code}`);
 const poll = ({ code, waitToken }) => waitCall(`/${code}/poll`, { waitToken });
 const cancel = ({ code, waitToken }) => waitCall(`/${code}/cancel`, { waitToken });
-const createFor = (code, attachmentBytes) => ({ ...envelope(attachmentBytes), recipientEnvelope: random(100), waitCode: code });
+const createFor = (code, attachmentBytes) => ({ ...envelope(attachmentBytes), recipientEnvelope: fakeEnvelope(1), waitCode: code });
 const hasNoStore = ({ headers }) => /\bno-store\b/.test(headers['cache-control']);
 const storedCode = code => code.replaceAll('-', '');
 
@@ -999,15 +1010,17 @@ async function waitPolling() {
 
 // Only here the real CLI meets the real server. The other checks of the CLI use a mock server, see secrex-token.mjs.
 async function waitWithCli() {
-  const codes = async () => (await query('SELECT code FROM secrex_wait')).map(({ code }) => code);
-  const known = new Set(await codes());
+  const rows = async () => query('SELECT code, public_key FROM secrex_wait');
+  const known = new Set((await rows()).map(({ code }) => code));
   const receiving = execute(['receive', '--wait', '--host', host], ca, {}, '', false, bin, true);
-  let code;
-  for (let i = 0; i < 100 && !code; i++) {
+  let row;
+  for (let i = 0; i < 100 && !row; i++) {
     await delay(100);
-    code = (await codes()).find(item => !known.has(item));
+    row = (await rows()).find(({ code }) => !known.has(code));
   }
-  const sending = await execute(['send', '--host', host, '--message', 'sent to a code\n', '--to-code', code ?? 'none', '--json'], ca, {}, '', false, bin, true);
+  const code = row?.code;
+  const fullCode = row ? `${row.code}.${createHash('sha256').update(row.public_key).digest('hex')}` : 'none';
+  const sending = await execute(['send', '--host', host, '--message', 'sent to a code\n', '--to-code', fullCode, '--json'], ca, {}, '', false, bin, true);
   const share = JSON.parse(sending.stdout);
   remember(share.revokeCode.split('.')[1]);
   const received = await receiving;
@@ -1091,7 +1104,7 @@ async function diskFull() {
   try {
     await start('full', 'full', { DATA_DIR: disk });
     attachmentsDir = join(disk, 'attachments');
-    const large = { ...envelope(5_000_000), recipientEnvelope: random(100) };
+    const large = { ...envelope(5_000_000), recipientEnvelope: fakeEnvelope(1) };
     const result = await create(large);
     const files = storedFiles().length;
     const db = await openReadonly();
