@@ -369,4 +369,3 @@ jobs:
           name: secrex-upgrade-check-${{ github.run_id }}-${{ github.run_attempt }}-darwin_arm64
           path: ${{ runner.temp }}/secrex-upgrade-summary.txt
           if-no-files-found: error
-
