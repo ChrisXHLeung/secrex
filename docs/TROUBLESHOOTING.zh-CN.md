@@ -2,7 +2,7 @@
 
 [English](TROUBLESHOOTING.md) · [返回 README](../README.zh-CN.md)
 
-找到你看到的提示（或其中一部分），按右边的说明处理。API token、预设 key、账户的公钥、GitHub Actions OIDC 和邮件只有闭源 Server（`secrex.scaletag.top`）才有，自己部署的开源 Server 没有。
+找到你看到的提示（或其中一部分），按右边的说明处理。API token、预设 key、账户的公钥和邮件只有闭源 Server（`secrex.scaletag.top`）才有，自己部署的开源 Server 没有。
 
 ## 安装
 
@@ -66,13 +66,12 @@
 
 | 看到的提示或现象 | 怎么办 |
 | --- | --- |
-| `This server may be an older version that does not support --to-key and --to-github` | 需要服务器的管理员[更新](SELF_HOSTING.zh-CN.md#更新)。使用密码仍然可以发送。 |
-| `no file with this name can be read` | 检查路径，或公钥的开头。SSH 公钥要加引号。 |
-| `this is a private key, not a public key` | 改用公钥。`secrex keygen` 生成的，在以 `# public key:` 开头的那一行；SSH 的，在以 `.pub` 结尾的文件里。 |
-| `cannot be used together with other public keys` | 为以 `age1pq1` 开头的公钥发一封密信，为其他公钥另发一封。 |
+| `This server may be an older version that does not support --to-key` | 需要服务器的管理员[更新](SELF_HOSTING.zh-CN.md#更新)。使用密码仍然可以发送。 |
+| `no file with this name can be read` | 检查路径，或公钥的开头，公钥必须以 `age1pq1` 开头。 |
+| `this is a private key, not a public key` | 改用公钥。`secrex keygen` 生成的，在以 `# public key:` 开头的那一行。 |
+| `only post-quantum public keys (age1pq1...) are accepted` | 收件人用 `secrex keygen` 生成密钥对。以 `age1` 但不是 `age1pq1` 开头的公钥，以及 SSH 公钥，不能再用来发送；以前发给它们的密信仍能用对应的私钥打开。 |
 | `there are too many public keys` | 分成几封密信，每封用一部分公钥。 |
-| `GitHub does not have this user` | 检查用户名。 |
-| `has no supported public key (ssh-ed25519 or ssh-rsa)` | 这个 GitHub 用户没有 Secrex 能用的公钥。用 `--to-key` 指定收件人的其他公钥。 |
+| `--to-github was removed` | GitHub 上的公钥是 SSH 公钥。请用 `--to-key`，写以 `age1pq1` 开头的公钥。 |
 | 运行 `secrex keygen` 后出现 `already exists and was not changed` | 这个位置已经有私钥，它的公钥在以 `# public key:` 开头的那一行。要生成另一对密钥，用 `--out`。 |
 | `no private key for this secret was found` | 用 `--identity` 指定存放私钥的文件。这条提示上面几行列出了试过哪些文件。 |
 | `does not match any public key that this secret was sent to` | 换一个私钥，或问发件人用的是哪个公钥。 |
@@ -90,8 +89,8 @@
 | `secrex send --to` 发送成功，但没有人能打开密信 | 一种可能的原因：发送时，这个邮箱没有账户，或账户没有发布公钥，也没有用到你的账户为它确认过的公钥。`secrex send` 不会显示这一点。收件人先用 `secrex init`、`secrex keygen --publish` 或 `secrex key publish` 发布公钥，或者[向你的账户投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)并由你确认，然后你重新发送内容。只有用你账户的 token 发送时，才会用到确认过的公钥。 |
 | `secrex send --to` 发送成功，但收件人的私钥不匹配 | 一种可能的原因：你的账户为这个邮箱确认过公钥，而收件人用的是另一个私钥。`secrex send` 不会显示这一点。密信过期之前，与确认过的公钥对应的私钥仍然能打开它：`secrex receive <ID> --identity <path>`。如果收件人已经没有这个私钥，就用同一个邮箱重新[投递公钥](CLI_GUIDE.zh-CN.md#没有账户时投递公钥)，由你确认，然后你重新发送内容。收件人只把公钥发布到自己的账户没有用，因为你的账户只会取得确认过的那一个。 |
 | `--expires can be at most 1d with --to` | 改用 `15m`、`1h` 或 `1d`，或不写 `--expires`。 |
-| `Choose one recipient mode` | 密信没有发出。`--to`、`--to-code`，以及 `--to-key` 或 `--to-github`，只能选一种。最后这两个可以一起用。 |
-| `This server may be an older version that does not support --to with an API token or OIDC` | 密信没有发出。需要服务器的管理员更新。 |
+| `Choose one recipient mode` | 密信没有发出。`--to`、`--to-key` 和 `--to-code` 只能选一种。 |
+| `This server may be an older version that does not support --to with an API token` | 密信没有发出。需要服务器的管理员更新。 |
 | `requires an API token, but none is saved` | 运行 `secrex init` 或 `secrex token set`，或设置 `SECREX_TOKEN`。 |
 | `HTTP 401` 之后有 `so no secret was created` | 服务器不接受 token，`secrex send --to` 在查询公钥时就会这样。提示里写了怎样更换 token。 |
 | `this server does not accept this token for getting public keys` | 什么都没有发出。服务器版本较旧。 |
@@ -121,10 +120,9 @@
 | `NOT published: account limit 5/5` | token 和私钥已经保存。在网站的公钥页面删除一个公钥，再运行 `secrex key publish`。 |
 | `identity.txt cannot be used and was not changed` | 没有发出请求。这个文件里的后量子私钥（以 `AGE-SECRET-KEY-PQ-1` 开头）不是正好一个。把文件移到别处，就会生成新的私钥；也可以用 `--send-only`。 |
 | `your account already has as many active API tokens as it can have` | 没有保存任何内容。在网站的 **API token** 页面吊销一个。 |
-| `requires an API token (sxt_); OIDC tokens (sxs_) cannot read inbox` | 没有发出请求。去掉 `--oidc-rule`，取消设置 `SECREX_OIDC_RULE`，并使用 API token。 |
-| `No waiting items from authenticated senders` | 目前没有未读密信是由有账户或规则的发件人用 `--to` 发给你的。如果你有 ID，可以用 `secrex receive` 打开密信。 |
+| `No waiting items from authenticated senders` | 目前没有未读密信是由有账户的发件人用 `--to` 发给你的。如果你有 ID，可以用 `secrex receive` 打开密信。 |
 
-## 预设 key 和 GitHub Actions
+## 预设 key
 
 只有闭源 Server（`secrex.scaletag.top`）才有这些功能。下面的情况都没有创建密信。
 
@@ -132,17 +130,12 @@
 | --- | --- |
 | `--key is not accepted` | 请用 `--key-file` 或 `SECREX_KEY`，或等 Secrex 询问时再输入。如果 `--key` 后面写的是真正的 key，它已经留在终端的历史记录里，请更换。 |
 | `is a preset key, which requires an API token` | 用 `secrex token set` 保存 token；或者取消设置 `SECREX_KEY`，改用随机密码发送。 |
-| `cannot be a preset key` | 提示里写了原因，见[要求](CLI_GUIDE.zh-CN.md#使用预设-key)。如果文件里的 key 只含允许的字符，请把文件存成不带 BOM 的 UTF-8。 |
+| `cannot be a preset key` | 提示里写了原因，见[要求](CLI_GUIDE.zh-CN.md#使用预设-key)。固定格式之前的 key 仍能打开用它发出的密信；要发送，请在网站的**预设密钥**页面重新生成一个。如果文件里的 key 格式正确，请把文件存成不带 BOM 的 UTF-8。 |
 | `the key in SECREX_KEY is empty` | 在 CI 里，请检查存放 key 的 secret 是否存在。想用随机密码时，不要设置这个变量。 |
 | `is not one of the preset keys of your account` | 检查 key，或在网站的 **Preset keys** 页面添加它。 |
 | `your account has no preset keys` | 先在网站的 **Preset keys** 页面添加这个 key。 |
 | `this server does not support preset keys` | 你用的是开源 Server。发送时请不要使用自己的 key。 |
 | `too many attempts with a key` | 检查 key，过一会儿再发送。 |
-| `works only in a GitHub Actions job` | 在 job 里加上 `permissions: id-token: write`。来自 fork 的 pull request 的 job 通常得不到这个权限。 |
-| `cannot be used together`，并且提到 `SECREX_TOKEN` | OIDC 规则和 token 只能用一个。 |
-| `the server did not accept this job for the OIDC rule` | 把网站 **GitHub Actions** 页面上的规则和 job 对照一下：规则编号、仓库，以及分支、tag 或 environment。如果规则限制了 environment，job 里也要有 `environment:`。 |
-| `the server did not accept the identity token of this job` | 检查 job 里有没有 `permissions: id-token: write`，再重新运行 job 取得新的 token。token 是为提示里的地址签发的，它必须是服务器的地址。 |
-| `too many failed GitHub Actions sign-ins` | 改正规则或 job，过一会儿再运行。 |
 
 ## 用邮件发送
 
@@ -157,7 +150,7 @@
 | `the email was not sent` | 邮件没有发出。请自己用两种不同的方式把链接和密码告诉收件人。 |
 | `the email limit has been reached` | 邮件没有发出。每个账户 24 小时内最多发 10 封。请自己把链接和密码告诉收件人。 |
 | `could not be confirmed whether the email was sent` | 邮件可能已经发出。先问收件人有没有收到，再决定要不要重发。 |
-| 密信发送成功，但收件人没有收到邮件，例如显示 `Email:    not sent (...)` | 命令里有 `--email`（和 `--to` 一起用）或 `--email-to`，并且使用 API token 或 `--oidc-rule`，才会发邮件；`secrex status` 会显示服务器是否接受它们。每个账户 24 小时内最多发 10 封，发送失败和无法确认的也计入。收件人也可以用 `secrex receive` 和 ID 打开密信。 |
+| 密信发送成功，但收件人没有收到邮件，例如显示 `Email:    not sent (...)` | 命令里有 `--email`（和 `--to` 一起用）或 `--email-to`，并且使用 API token，才会发邮件；`secrex status` 会显示服务器是否接受它。每个账户 24 小时内最多发 10 封，发送失败和无法确认的也计入。收件人也可以用 `secrex receive` 和 ID 打开密信。 |
 
 ## 读取
 
@@ -192,7 +185,10 @@
 | `This CLI (version ...) needs an update` | 运行下一行的安装命令，再重新运行原来的命令。 |
 | `secrex status` 里出现 `is invalid or has been revoked` | 在网站上生成新的 token 或接入码，再运行 `secrex token set` 或 `secrex init`。 |
 | `network transport error` | 检查网络后重试。如果是在打开密信时出现的，密信可能已经被用掉。可以再试一次；如果提示密信不可用，请发件人重新发送。 |
-| `required curl binary was not found in PATH` | 安装 `curl`。 |
+| `TLS handshake failed; this CLI requires TLS 1.3 with X25519MLKEM768` | 服务器，或自己解开 TLS 连接的代理，没有同时支持这两项。自己部署的服务器，请管理员看[配置 HTTPS](SELF_HOSTING.zh-CN.md#4-配置-https)。 |
+| `TLS certificate verification failed` | 证书不是系统信任的，例如代理使用了自己的证书。在 Linux 上，可以用 `SSL_CERT_FILE` 指定含有证书颁发机构的文件。`CURL_CA_BUNDLE` 不起作用。 |
+| `the proxy address in`、`the type of the proxy in` | 改正提示里写的环境变量。支持 `http://`、`https://`、`socks5://` 和 `socks5h://`。 |
+| `GitHub Actions OIDC was removed` | 去掉 `--oidc-rule`，取消设置 `SECREX_OIDC_RULE`，改用 `SECREX_TOKEN` 里的 API token。密信没有发出。 |
 | `Secrex is busy. Try again shortly.` | 稍等片刻，再重新运行命令。 |
 | `because stdin is not a terminal` | 当前环境（例如脚本）无法询问密码。请用 `--key-file` 或 `SECREX_KEY`。 |
 | `SECREX_ATTACHMENT_PASSWORD is no longer used`，或 `was removed, because emails have no attachment anymore` | 现在的邮件里只有 ID。请去掉这个变量或选项。见[发邮件给收件人](CLI_GUIDE.zh-CN.md#发邮件给收件人)。 |

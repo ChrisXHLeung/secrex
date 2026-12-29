@@ -68,10 +68,10 @@ type Client struct {
 	Transport transport.Transport
 }
 
-// New creates a Client using the provided Transport (defaulting to CurlTransport if nil).
+// New creates a Client using the provided Transport (defaulting to transport.New if nil).
 func New(t transport.Transport) *Client {
 	if t == nil {
-		t = transport.NewCurlTransport()
+		t = transport.New()
 	}
 	return &Client{Transport: t}
 }
@@ -80,7 +80,7 @@ func (c *Client) transport() transport.Transport {
 	if c != nil && c.Transport != nil {
 		return c.Transport
 	}
-	return transport.NewCurlTransport()
+	return transport.New()
 }
 
 // SendInput holds inputs for creating a new encrypted Secrex secret.
@@ -158,8 +158,8 @@ type RevokeInput struct {
 	Secret string
 }
 
-// secretPattern matches API tokens, short-lived tokens, setup codes, and private keys, even if they are cut off.
-var secretPattern = regexp.MustCompile(`(?i)(sx[tsu]_|AGE-SECRET-KEY-)[A-Za-z0-9_-]+`)
+// secretPattern matches API tokens, setup codes, and private keys, even if they are cut off.
+var secretPattern = regexp.MustCompile(`(?i)(sx[tu]_|AGE-SECRET-KEY-)[A-Za-z0-9_-]+`)
 
 // sanitizeServerMessage makes an error text of the server safe to show. A server must not repeat a credential, but if
 // it does, the credential is left out.
@@ -209,7 +209,6 @@ func defaultStatusMessage(statusCode int) string {
 // codeMessages explains the error codes of the closed-source server that need more than the status code.
 var codeMessages = map[string]string{
 	"preset_key_limit": "too many attempts with a key that is not one of your preset keys; check the key, wait a while, and try again",
-	"oidc_limit":       "too many failed GitHub Actions sign-ins; check the rule ID and the rule, wait a while, and run the job again",
 
 	"public_key_exists": "this public key is already published for your account",
 	"public_key_count":  "your account already has 5 public keys, which is the most it can have",

@@ -144,17 +144,3 @@ func RemovePrivateFile(dir, name string) (bool, error) {
 	}
 	return true, nil
 }
-
-// WriteTempPrivateFile writes data to a 0600 file called name inside a fresh 0700 temporary
-// directory. cleanup removes the directory and is non-nil only on success.
-func WriteTempPrivateFile(name string, data []byte) (dir string, cleanup func(), err error) {
-	dir, err = os.MkdirTemp("", "secrex-")
-	if err != nil {
-		return "", nil, errors.New("failed to create temporary directory")
-	}
-	if err := writeNewPrivateFile(filepath.Join(dir, name), data); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", nil, err
-	}
-	return dir, func() { _ = os.RemoveAll(dir) }, nil
-}

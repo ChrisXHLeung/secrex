@@ -43,8 +43,8 @@ func lookupError(resp transport.Response) error {
 }
 
 // LookupPublicKeys returns the public keys that the server has for this email address. The list can be empty. The caller
-// must check the keys. apiToken is an API token or a short-lived token, and empty for a guest. A rejected token is an
-// error, and the request is never repeated without it.
+// must check the keys. apiToken is empty for a guest. A rejected token is an error, and the request is never repeated
+// without it.
 func (c *Client) LookupPublicKeys(ctx context.Context, origin, apiToken, email string) ([]string, error) {
 	body, err := json.Marshal(protocol.LookupRequest{Email: email})
 	if err != nil {

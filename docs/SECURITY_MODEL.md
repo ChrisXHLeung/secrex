@@ -2,7 +2,7 @@
 
 [中文](SECURITY_MODEL.zh-CN.md) · [Back to the README](../README.md)
 
-This page explains who can see a secret, how long it is kept, and when it can be lost. It applies to both the open-source server in this repository and the closed-source server at `secrex.scaletag.top`. Accounts, API tokens, preset keys, published public keys, GitHub Actions rules, the website, and email exist only on the closed-source server; those parts are marked. Technical details are in [Development](DEVELOPMENT.md#encryption-and-security-boundary).
+This page explains who can see a secret, how long it is kept, and when it can be lost. It applies to both the open-source server in this repository and the closed-source server at `secrex.scaletag.top`. Accounts, API tokens, preset keys, published public keys, the website, and email exist only on the closed-source server; those parts are marked. Technical details are in [Development](DEVELOPMENT.md#encryption-and-security-boundary).
 
 ## How it works
 
@@ -27,7 +27,7 @@ sequenceDiagram
 
 **An attachment is encrypted separately.** The attached file or folder is packed into one archive, with the names inside it, and encrypted with a key of its own. The encrypted text contains a fingerprint of the archive, so `secrex receive` notices if the server returns a different or incomplete attachment. The server stores the encrypted attachment as a file under a random name, not in its database.
 
-**The server cannot read what it stores.** It has neither the password nor a private key of the recipient. With `--to-code` and `--to`, the server also provides the public key; see [Who provides the public key](#who-provides-the-public-key). On this page, "password" also means a preset key, unless it says otherwise. The server stores the encrypted content and a check value that lets it recognize the right password. It never receives the password itself. It does know the secret's ID, its size, when it was created, and whether it was opened, cancelled, or expired. If you use an API token or a GitHub Actions rule (closed-source server only), it also knows which account sent it.
+**The server cannot read what it stores.** It has neither the password nor a private key of the recipient. With `--to-code` and `--to`, the server also provides the public key; see [Who provides the public key](#who-provides-the-public-key). On this page, "password" also means a preset key, unless it says otherwise. The server stores the encrypted content and a check value that lets it recognize the right password. It never receives the password itself. It does know the secret's ID, its size, when it was created, and whether it was opened, cancelled, or expired. If you use an API token (closed-source server only), it also knows which account sent it.
 
 **The link and the password do different jobs.** The link says which encrypted content to fetch. The password proves to the server that you may fetch it, and it decrypts the content. The link does not contain the password, so neither is enough alone. Anyone who has both can open the secret, so send them separately.
 
@@ -38,7 +38,6 @@ sequenceDiagram
 | Option | Where `secrex send` gets the public key |
 | --- | --- |
 | `--to-key` | From the sender, who got it from the recipient without Secrex |
-| `--to-github` | From GitHub |
 | `--to-code` | From the Secrex server, which got it from the `secrex receive --wait` that shows the code |
 | `--to` (closed-source server only) | From the Secrex server, on which the account with this email address published it, on the website or with its API token. With a token of your account, first the key that your account has [confirmed](CLI_GUIDE.md#deliver-a-public-key-without-an-account) for this address |
 
@@ -52,12 +51,29 @@ The code is not a part of the encryption. Anyone who has it can get the public k
 
 - **Anyone who has both the link and the password**, if they are the first to open it. Secrex does not check who that person is. This is why you should send the two separately.
 - **With a [public key](CLI_GUIDE.md#public-keys): anyone who has the ID and one of the private keys**, if they are the first to open it.
-- **Not the server.** Text, title, file names, and files are encrypted on the sender's computer and decrypted on the recipient's. The server never receives the password. With `--to-code` and `--to`, this depends on the public key that the server provides, as described [above](#who-provides-the-public-key). A random password is too long to guess; for a preset key, see below.
+- **Not the server.** Text, title, file names, and files are encrypted on the sender's computer and decrypted on the recipient's. The server never receives the password. With `--to-code` and `--to`, this depends on the public key that the server provides, as described [above](#who-provides-the-public-key). Random passwords and preset keys are too long to guess.
 - **Not someone who has only the link (or the ID in it) or only the password.** A wrong password does not open the secret or use it up.
 
 With [email sending](CLI_GUIDE.md#send-by-email) (closed-source server only), the email contains only the ID, not the password. If the secret has an attachment, the email says so, but gives no file name, folder name, or path. Someone who can read the email cannot open the secret without the password.
 
-**With a [preset key](CLI_GUIDE.md#use-a-preset-key), a secret is only as safe as that key is strong.** For every secret, the CLI derives new, unrelated values from the ID and the key, and makes guessing slow on purpose. Still, someone who has the server's data, including the operator, can guess on their own computer without a limit. A short or common key can be found in this way; a long random one cannot. Use a different key for each recipient, because everyone who knows the key and gets an ID can open that secret. If a key may have leaked, replace it, and cancel unopened secrets that were sent with it.
+**A [preset key](CLI_GUIDE.md#use-a-preset-key) is 32 random bytes in a fixed format.** `secrex send` refuses any other key. For every secret, the CLI derives new, unrelated values from the ID and the key. Everyone who knows the key and gets an ID can open that secret. Deleting a preset key on the website does not change secrets that were already sent with it. A secret that was sent with an older, shorter key is only as safe as that key is strong, because someone who has the server's data can guess on their own computer without a limit.
+
+## Post-quantum cryptography
+
+Someone could record data now and try to decrypt it later with a quantum computer. Against this, Secrex uses post-quantum algorithms or long random keys in these parts:
+
+- **Content for public keys**: `secrex send` encrypts only for keys that start with `age1pq1`, which combine ML-KEM-768 and X25519. The content itself is encrypted with AES-256-GCM.
+- **The connection of the CLI**: TLS 1.3 with the key exchange X25519MLKEM768. The CLI ends with an error if the other side does not support it.
+- **Passwords**: random passwords, and preset keys that the website generates, have 256 random bits.
+
+It does not cover these parts:
+
+- **Certificates**: the certificate that proves the identity of a server uses classical signatures.
+- **Browsers**: the website of `secrex.scaletag.top` does not require a post-quantum key exchange.
+- **Public keys from the server**: with `--to` and `--to-code`, the server provides the public key, as described [above](#who-provides-the-public-key).
+- **Older secrets**: `secrex receive` still opens secrets that were sent to `age1...` or SSH keys. Those keys are not post-quantum.
+
+For `secrex.scaletag.top`, the TLS connection of the CLI ends at Cloudflare. Cloudflare can see API tokens and the data about a secret, such as its ID, times, and size, but not its content or key. Which key exchange is used between Cloudflare and the server has not been verified. For a server of your own, the connection ends at your [reverse proxy](SELF_HOSTING.md#4-add-https).
 
 ## What the server knows
 
@@ -65,22 +81,20 @@ Both servers know:
 
 - The ID of each secret, when it was created, whether it was opened, cancelled, or expired, and when that happened. The server keeps this entry after it deletes the content.
 - The size of the encrypted content, and whether it has an attachment and how large that is. The server does not know any names or how many files there are.
-- For a secret sent to public keys: how many keys there are and of which type. For each SSH key, also a short ID (32 bits of its SHA-256 hash), by which someone who knows the public key can recognize it. Keys that start with `age1` have no such ID. Anyone who has the ID of the secret can see the same until it is opened.
+- For a secret sent to public keys: how many keys there are and of which type. Anyone who has the ID of the secret can see the same until it is opened.
 
 - For a [code](CLI_GUIDE.md#send-with-a-code): the code, the recipient's public key, when the code expires, which secret was sent with it, and a hash of a random token that proves that later requests come from the same `secrex receive --wait`. All of this is deleted when the secret is opened or cancelled, when the code is cancelled, or when it expires.
 - The IP address of a computer that uses a code. To limit the number of requests, the server counts them for each address in memory. It does not store the address in its database or logs.
 
-With `--to-github`, GitHub sees a request for the public keys of that user. The request has nothing about the secret.
-
 The closed-source server also knows:
 
-- Your account's email address, and the names of your API tokens, preset keys, and GitHub Actions rules, with the repository and the branch, tag, or environment of each rule.
-- For secrets sent with an API token or a rule: which account and which token or rule sent them. Entries in **Sent secrets** are removed 90 days after the secret expires.
+- Your account's email address, and the names of your API tokens and preset keys. GitHub Actions rules from before they were removed stay in its database, with their name, repository, and branch, tag, or environment.
+- For secrets sent with an API token: which account and which token sent them. Entries in **Sent secrets** are removed 90 days after the secret expires.
 - For email: the recipient's address, which is passed to a mail service to deliver the email. The email shows the sender's account address.
-- For [published public keys](CLI_GUIDE.md#public-keys-of-an-account): the keys, their names, and when they were published. Anyone who knows the email address of an account can get its public keys. With `--to`, the server receives the email address that the sender gives. With an API token or a rule, it also knows which account asks for the public keys of this address.
+- For [published public keys](CLI_GUIDE.md#public-keys-of-an-account): the keys, their names, and when they were published. Anyone who knows the email address of an account can get its public keys. With `--to`, the server receives the email address that the sender gives. With an API token, it also knows which account asks for the public keys of this address.
 - For [public keys delivered without an account](CLI_GUIDE.md#deliver-a-public-key-without-an-account): both email addresses, the public key, and the message, which is not encrypted. A public key that is not confirmed within 24 hours can no longer be confirmed.
-- For the [inbox](CLI_GUIDE.md#inbox): if a secret is sent with `--to` and an API token or a rule, which account it is for. The recipient sees the account address or the repository of the sender, in the inbox and when opening the secret.
-- For preset keys: a hash that lets it recognize the key, and when the key was last used. The key itself never leaves your browser or computer. When you send with a preset key, the CLI computes a check value from the key and a salt of your account and sends only that value. Someone who has the value and the salt could use them to guess a weak key. Secrex treats the check value like a token: it is not shown or logged, and only sent to the token's server.
+- For the [inbox](CLI_GUIDE.md#inbox): if a secret is sent with `--to` and an API token, which account it is for. The recipient sees the account address of the sender, in the inbox and when opening the secret.
+- For preset keys: a hash that lets it recognize the key, and when the key was last used. The key itself never leaves your browser or computer. When you send with a preset key, the CLI computes a check value from the key and a salt of your account and sends only that value. Someone who has the value and the salt could use them to guess a weak key that was added before the fixed format. Secrex treats the check value like a token: it is not shown or logged, and only sent to the token's server.
 
 ## How many times it can be opened
 
@@ -135,7 +149,7 @@ API tokens exist only on the closed-source server (`secrex.scaletag.top`).
 
 On macOS and Linux, only your user can open the file. On Windows, the permissions of your user folder apply.
 
-In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. `secrex key` and `secrex keygen --publish` can use it too. The same is true of a key in `SECREX_KEY` or `SECREX_IDENTITY`. A GitHub Actions job can also do without a stored token: it gets one that lasts 5 minutes and can only send secrets. See [Use Secrex in CI](CI.md).
+In CI, `secrex send` can take the token from the environment variable `SECREX_TOKEN` instead and does not store it. `secrex key` and `secrex keygen --publish` can use it too. The same is true of a key in `SECREX_KEY` or `SECREX_IDENTITY`. See [Use Secrex in CI](CI.md).
 
 Someone who gets the token can send secrets and emails in your account's name, can list, publish, and delete the public keys of your account, and can list your [inbox](CLI_GUIDE.md#inbox) with the IDs, senders, times, and sizes of the unread secrets. The token does not let them sign in to your account, and it does not open secrets that were already sent.
 

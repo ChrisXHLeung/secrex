@@ -3,14 +3,13 @@ package crypto
 import (
 	"bytes"
 	"crypto/sha256"
+	"regexp"
 
 	"golang.org/x/crypto/pbkdf2"
 )
 
 const (
-	minPresetKeyChars = 16
-	maxPresetKeyChars = 256
-	maxRepeatedChars  = 8
+	maxRepeatedChars = 8
 
 	// The server compares check values, so these must never change.
 	presetCheckSaltPrefix = "secrex-preset-key-v1:"
@@ -26,27 +25,20 @@ func (p PresetKeyProblem) Error() string {
 }
 
 const (
-	problemCharacter PresetKeyProblem = "it contains a character that is not allowed; only English letters, digits, spaces, and ASCII symbols are"
-	problemShort     PresetKeyProblem = "it is shorter than 16 characters"
-	problemLong      PresetKeyProblem = "it is longer than 256 characters"
-	problemEdgeSpace PresetKeyProblem = "it starts or ends with a space"
-	problemRepeated  PresetKeyProblem = "it only repeats the same 1 to 8 characters"
+	problemFormat PresetKeyProblem = "it is not in the format of the keys that the website generates: 64 characters, in 13 groups of 4 " +
+		"with hyphens between them; for an older preset key, generate a new one on the website"
+	problemRepeated PresetKeyProblem = "it only repeats the same 1 to 8 characters"
 )
 
-// CheckPresetKey returns a PresetKeyProblem if key cannot be a preset key. The website applies the same rules.
+// presetKeyFormat is the format of 32 random bytes in Base32 without I, L, O, and U. The last character has only 1 bit of
+// them.
+var presetKeyFormat = regexp.MustCompile(`^(?:[0-9A-HJKMNP-TV-Z]{4}-){12}[0-9A-HJKMNP-TV-Z]{3}[0G]$`)
+
+// CheckPresetKey returns a PresetKeyProblem if a new secret cannot be encrypted with key. The website applies the same
+// rules. They do not apply to a key that opens a secret, which can be an older one.
 func CheckPresetKey(key []byte) error {
-	for _, c := range key {
-		if c < 0x20 || c > 0x7e {
-			return problemCharacter
-		}
-	}
-	switch {
-	case len(key) < minPresetKeyChars:
-		return problemShort
-	case len(key) > maxPresetKeyChars:
-		return problemLong
-	case key[0] == ' ' || key[len(key)-1] == ' ':
-		return problemEdgeSpace
+	if !presetKeyFormat.Match(key) {
+		return problemFormat
 	}
 	for size := 1; size <= maxRepeatedChars; size++ {
 		if bytes.Equal(key[size:], key[:len(key)-size]) {

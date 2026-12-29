@@ -24,7 +24,7 @@ secrex/
 │       ├── database.js           # 用 DB_ENCRYPTION_KEY 打开 SQLCipher 数据库
 │       ├── encryption.js         # 校验 DB_ENCRYPTION_KEY 的格式
 │       └── errors.js             # AppError：结构化的 HTTP 错误类型
-├── cli/                          # Secrex_cli（Go 1.25+、通过 curl 走 HTTPS）
+├── cli/                          # Secrex_cli（Go 1.25+）
 │   ├── go.mod
 │   ├── go.sum                    # 依赖的校验和
 │   ├── README.md
@@ -38,7 +38,7 @@ secrex/
 │       ├── protocol/             # 校验 HTTPS 来源、域名、接口地址和分享链接，以及类型定义
 │       ├── recipient/            # 公钥和私钥：按 age 格式加密 master
 │       ├── tokenstore/           # 在用户配置目录中按服务器保存 API token
-│       ├── transport/            # 加固的 curl HTTPS 传输（TLS >= 1.2，拒绝跳转）
+│       ├── transport/            # HTTPS 传输（TLS 1.3 加 X25519MLKEM768，拒绝跳转）和代理
 │       └── ttyinput/             # 终端输入：隐藏输入的 key 和直接输入的文字（Unix、Windows 控制台、Git Bash）
 ├── docs/                         # 使用、自部署和开发文档
 ├── tests/                        # 测试，只在 GitHub Actions 中运行
@@ -50,7 +50,7 @@ secrex/
 ## 加密与安全边界
 
 - **只在客户端加密和解密**：加密、密钥派生、压缩和解密都在 `Secrex_cli` 中完成（`secrex-v1` 线协议；密钥由密信编号和提取 key 经 Argon2id 与 HMAC-SHA-256 派生，内容用 AES-256-GCM 加密，带长度前缀的 AAD 绑定协议版本、密信编号和用途）。
-- **收件人公钥**：使用 `send --to-key` 或 `--to-github` 时，用随机生成的 32 字节 master 代替 Argon2id 的输出。CLI 用公钥把它加密成一个 [age](https://age-encryption.org/v1) 文件，也就是 `recipientEnvelope`。其余部分和使用提取 key 时相同。
+- **收件人公钥**：使用 `send --to-key` 时，用随机生成的 32 字节 master 代替 Argon2id 的输出。CLI 用公钥把它加密成一个 [age](https://age-encryption.org/v1) 文件，也就是 `recipientEnvelope`。其余部分和使用提取 key 时相同。
 - **短码**：`receive --wait` 在内存里生成一对 age 密钥（ML-KEM-768 加 X25519），通过 `POST /api/secrex/wait` 登记公钥和一个 32 字节的随机令牌。`send --to-code` 用短码取得公钥，创建带有 `recipientEnvelope` 和 `waitCode` 的密信。收件人用令牌轮询，解开 envelope，认领密信，然后结束会话。公钥由服务端提供，所以 CLI 无法核实它是谁的。
 - **服务端永远收不到**：文字、标题和文件的原文，提取 key，私钥，master，数据加密密钥（DEK），以及 URL 中 `#` 后面的内容。
 - **服务端保存**：加密后的数据、经 Argon2id 哈希的认领凭证、会话的 SHA-256 哈希，以及撤回凭证的 SHA-256 校验值。加密附件存成文件（`0600`），文件名随机，放在 `attachments` 目录（`0700`）里，数据库只记录它的文件名、nonce 和大小。`secrex_recipient` 表保存未读密信的 recipientEnvelope，在第一次认领、end、撤回或过期时删除。`secrex_wait` 表保存短码：短码、等待令牌文字的 SHA-256 哈希、公钥、过期时间，以及密信到达后它的编号。短码被取消或过期，以及对应的密信第一次认领、撤回、end 或过期时，会删除这条记录。删除数据后，`secrex_history` 表仍保留每封密信的编号、创建时间、状态和结束时间。
@@ -135,13 +135,15 @@ secrex/
 
 ## CLI（`cli/`）
 
-`Secrex_cli` 构建时需要 Go 1.25 或更高版本，运行时需要 `curl`。除 Go 标准库外，它只使用 `golang.org/x/crypto`（Argon2id、PBKDF2 和 SSH 密钥）、`filippo.io/age`（公钥和私钥），以及它们需要的 `filippo.io/edwards25519`、`filippo.io/hpke` 和 `golang.org/x/sys`。构建时会下载这些模块，并按 `go.sum` 校验。CLI 直接调用 `curl` 通过 `443` 端口走 HTTPS：TLS 1.2 或更高版本，校验证书，拒绝跳转，第一个参数是 `-q`，并去掉 `CURL_HOME`。请求体通过 stdin 传递；stdin 用来传 API token 时，改用私有的临时文件。
+`Secrex_cli` 构建时需要 Go 1.25 或更高版本。它不使用 `curl`。除 Go 标准库外，它只使用 `golang.org/x/crypto`（Argon2id、PBKDF2 和 SSH 密钥）、`filippo.io/age`（公钥和私钥），以及它们需要的 `filippo.io/edwards25519`、`filippo.io/hpke` 和 `golang.org/x/sys`。构建时会下载这些模块，并按 `go.sum` 校验。CLI 用 `net/http` 和 `crypto/tls` 通过 `443` 端口走 HTTPS：只用 TLS 1.3，密钥交换只用 X25519MLKEM768，校验证书，拒绝跳转。握手完成后会再核对一次协议版本和密钥交换算法。每个请求都新建一个 HTTP/1.1 连接。
 
+- **限制**：建立连接（包括 TLS 握手）最多 15 秒，整个请求最多 120 秒，响应最多 9,437,184 字节。
+- **证书**：使用系统信任的证书。在 Linux 上，可以用 `SSL_CERT_FILE` 和 `SSL_CERT_DIR` 指定其他证书。`CURL_CA_BUNDLE` 不起作用。
+- **代理**：先看 `HTTPS_PROXY`，再看 `ALL_PROXY`，也都支持小写。支持 `http://`、`https://`、`socks5://` 和 `socks5h://`，没有写类型时按 `http://` 处理。地址无效或类型不支持时会报错，不会改为直接连接。连接 `https://` 代理时，TLS 要求相同。`NO_PROXY` 列出直接连接的域名，用逗号或空格分隔，也包括它们的子域名；`*` 表示全部。
 - **默认服务器**：`https://secrex.scaletag.top`（闭源）。使用自己部署的服务器时，加上 `--host <your-https-domain>`。
-- **敏感输入**：文字、标题、提取 key、分享链接、会话令牌和撤回码从本地文件或 stdin（`-`）读取。在终端里，`send` 还可以询问文字，`receive` 会用隐藏输入询问提取 key。API token 和 `init` 的接入码来自隐藏输入或 stdin；`init` 还会读取 `SECREX_SETUP_TOKEN`，`send` 还会读取 `SECREX_TOKEN`，这两个变量都会从子进程的环境里去掉。提取 key 来自 `--key-file`、`SECREX_KEY`（同样会从环境里去掉）、隐藏输入（`receive`）或随机生成（`send`）。私钥来自 `--identity`、`SECREX_IDENTITY`（同样会从环境里去掉）或默认位置的文件。`ACTIONS_ID_TOKEN_REQUEST_TOKEN` 也会从环境里去掉。这些内容都不能写成参数，例外是 `send --message` 可以接受文字，`send --to-key` 和 `key publish` 可以接受公钥，`send --to-code` 可以接受短码，`send --to`，以及 `key publish` 和 `keygen --publish` 的 `--to` 和 `--from` 可以接受邮箱地址，`receive` 可以接受密信的 ID，或不带 `#` 部分的分享链接。
-- **GitHub**：`send --to-github` 用同样设置的 `curl` 获取 `https://github.com/<用户名>.keys`，限时 30 秒，最多 256 KiB。用户名最多 39 个字符，只能有字母、数字、连字符和下划线。
+- **敏感输入**：文字、标题、提取 key、分享链接、会话令牌和撤回码从本地文件或 stdin（`-`）读取。在终端里，`send` 还可以询问文字，`receive` 会用隐藏输入询问提取 key。API token 和 `init` 的接入码来自隐藏输入或 stdin；`init` 还会读取 `SECREX_SETUP_TOKEN`，`send` 还会读取 `SECREX_TOKEN`，这两个变量都会从子进程的环境里去掉。提取 key 来自 `--key-file`、`SECREX_KEY`（同样会从环境里去掉）、隐藏输入（`receive`）或随机生成（`send`）。私钥来自 `--identity`、`SECREX_IDENTITY`（同样会从环境里去掉）或默认位置的文件。!!X从环境里去掉。这些内容都不能写成参数，例外是 `send --message` 可以接受文字，`send --to-key` 和 `key publish` 可以接受公钥，`send --to-code` 可以接受短码，`send --to`，以及 `key publish` 和 `keygen --publish` 的 `--to` 和 `--from` 可以接受邮箱地址，`receive` 可以接受密信的 ID，或不带 `#` 部分的分享链接。
 - **输出文件**用 `O_CREATE|O_EXCL|O_WRONLY` 创建，权限为 `0600`，不会覆盖已有文件，也不会跟随符号链接。
-- **API token**：`secrex token set|status|delete` 为每个服务器管理一个 token。`secrex init` 用接入码换取 token，也会保存一个。只有 `send`、`inbox`、`key` 和 `keygen --publish` 会使用它，而且只用于保存时对应的那个服务器。`key publish` 和 `keygen --publish` 使用 `--to` 和 `--from` 时，既不读取也不发送 token。`protocol` 里的 `CheckEndpoint` 列出了 CLI 能请求的全部方法和路径，以及哪些可以带 token。`SECREX_TOKEN` 优先，但只用于默认服务器，或 `SECREX_TOKEN_HOST` 指定的服务器。`send --oidc-rule` 则用 GitHub Actions 的身份 token 换取短时 token，只放在内存里。token、OIDC、预设 key（请求头 `X-Secrex-Key-Check`）、账户的公钥（`key`、`keygen --publish` 和 `send --to`）、`init`、`inbox` 和发邮件是闭源 Server 的功能。本仓库的服务端会忽略 token，也没有其余功能的接口，这时 CLI 会报错。其他功能两种 Server 都能用。
+- **API token**：`secrex token set|status|delete` 为每个服务器管理一个 token。`secrex init` 用接入码换取 token，也会保存一个。只有 `send`、`inbox`、`key` 和 `keygen --publish` 会使用它，而且只用于保存时对应的那个服务器。`key publish` 和 `keygen --publish` 使用 `--to` 和 `--from` 时，既不读取也不发送 token。`protocol` 里的 `CheckEndpoint` 列出了 CLI 能请求的全部方法和路径，以及哪些可以带 token。`SECREX_TOKEN` 优先，但只用于默认服务器，或 `SECREX_TOKEN_HOST` 指定的服务器。token、预设 key（请求头 `X-Secrex-Key-Check`）、账户的公钥（`key`、`keygen --publish` 和 `send --to`）、`init`、`inbox` 和发邮件是闭源 Server 的功能。本仓库的服务端会忽略 token，也没有其余功能的接口，这时 CLI 会报错。其他功能两种 Server 都能用。
 
 在仓库根目录开始构建：
 

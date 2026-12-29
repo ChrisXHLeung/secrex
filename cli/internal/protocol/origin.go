@@ -20,8 +20,6 @@ const (
 	CreatePath = "/api/secrex/"
 	// PresetKeySaltPath returns the salt for the preset keys of an account (closed-source server only).
 	PresetKeySaltPath = "/api/secrex/preset-keys/salt"
-	// OIDCPath exchanges a GitHub Actions identity token for a short-lived token (closed-source server only).
-	OIDCPath = "/api/auth/github-oidc"
 	// WaitPath creates a code under which a recipient waits for a secret.
 	WaitPath = "/api/secrex/wait"
 	// LookupPath returns the public keys for an email address (closed-source server only).
@@ -181,9 +179,9 @@ type TokenUse int
 const (
 	// NoToken means that the request must not have an Authorization header.
 	NoToken TokenUse = iota
-	// SendToken allows an API token or a short-lived token, and also none.
+	// SendToken allows an API token, and also none.
 	SendToken
-	// AccountToken requires an API token. A short-lived token can only send.
+	// AccountToken requires an API token.
 	AccountToken
 )
 
@@ -193,7 +191,7 @@ func CheckEndpoint(method, path string) (use TokenUse, ok bool) {
 	switch method + " " + path {
 	case "POST " + CreatePath, "GET " + PresetKeySaltPath, "POST " + LookupPath, "GET " + StatusPath:
 		return SendToken, true
-	case "POST " + OIDCPath, "POST " + WaitPath, "POST " + SubmitKeyPath, "POST " + InitPath:
+	case "POST " + WaitPath, "POST " + SubmitKeyPath, "POST " + InitPath:
 		return NoToken, true
 	case "GET " + AccountKeysPath, "POST " + AccountKeysPath, "GET " + InboxPath:
 		return AccountToken, true

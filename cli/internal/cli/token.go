@@ -45,7 +45,7 @@ const (
 	tokenHostEnv = "SECREX_TOKEN_HOST"
 )
 
-// sendToken is the API token or short-lived token that a send command uses. value is empty for a guest.
+// sendToken is the API token that a send command uses. value is empty for a guest.
 type sendToken struct {
 	value string
 	name  string // what messages call the token
@@ -106,8 +106,8 @@ func needsAccountError(problem, origin string) error {
 	}
 	return &Error{
 		Code: ExitUsage,
-		Message: fmt.Sprintf("%s, but none is saved for %s%s; run 'secrex token set%s' first, set %s, or use %s in GitHub Actions",
-			problem, hostOf(origin), nothingCreated, hostArg(origin), variables, oidcRuleFlag),
+		Message: fmt.Sprintf("%s, but none is saved for %s%s; run 'secrex token set%s' first, or set %s",
+			problem, hostOf(origin), nothingCreated, hostArg(origin), variables),
 	}
 }
 

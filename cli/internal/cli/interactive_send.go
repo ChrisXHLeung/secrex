@@ -11,7 +11,6 @@ import (
 	"github.com/ChrisXHLeung/secrex/cli/internal/crypto"
 	"github.com/ChrisXHLeung/secrex/cli/internal/protocol"
 	"github.com/ChrisXHLeung/secrex/cli/internal/recipient"
-	"github.com/ChrisXHLeung/secrex/cli/internal/transport"
 	"github.com/ChrisXHLeung/secrex/cli/internal/ttyinput"
 )
 
@@ -38,7 +37,6 @@ type sendPlan struct {
 	email     string // for toAccount
 	code      string // for toCode
 	publicKey string // for toKeys: a key, or the path of a file with keys
-	github    string // for toKeys
 
 	text       []byte
 	textFile   string
@@ -63,8 +61,8 @@ func (m *menu) sendMenu() error {
 		"     Secrex makes a password for you to share with them. No account needed.", "", to(toPassword)}
 	code := menuItem{"Use a code from someone waiting now\n" +
 		"     They run 'secrex receive --wait' and give you the code on their screen.", "", to(toCode)}
-	keys := menuItem{"Use their public key or GitHub username\n" +
-		"     Opens with their own private key (age or SSH). No account needed.", "", to(toKeys)}
+	keys := menuItem{"Use their public key\n" +
+		"     Opens with their own private key (age1pq1...). No account needed.", "", to(toKeys)}
 	const title = "Step 1/3: How will they open it?"
 	if !m.full {
 		return m.pick(title, password, code, keys)
@@ -92,7 +90,7 @@ func (p *sendPlan) start(mode recipientMode) error {
 // switchTo clears the recipient, and the options that do not apply to the new way to send.
 func (p *sendPlan) switchTo(mode recipientMode) {
 	p.started, p.mode = true, mode
-	p.email, p.code, p.publicKey, p.github = "", "", "", ""
+	p.email, p.code, p.publicKey = "", "", ""
 	p.emailID = mode == toAccount
 	if mode == toAccount || mode == toCode {
 		p.emailTo = ""
@@ -119,7 +117,7 @@ func (p *sendPlan) askRecipient() (err error) {
 	case toCode:
 		p.code, err = m.waitCode()
 	case toKeys:
-		err = p.askKeys()
+		p.publicKey, err = m.publicKeyOrFile()
 	default:
 		err = errSkip
 	}
@@ -213,31 +211,9 @@ func (m *menu) waitCode() (string, error) {
 	}
 }
 
-func (p *sendPlan) askKeys() error {
-	m := p.m
-	for {
-		fmt.Fprint(m.w, "\nUse their public key or GitHub username\n"+
-			"  1) Enter their public key or choose a public-key file\n"+
-			"  2) Enter their GitHub username to use their public SSH keys\n"+
-			"  b) Back\n")
-		choice, err := m.choose("1", "12", "")
-		if err != nil {
-			return err
-		}
-		p.publicKey, p.github = "", ""
-		if choice == "1" {
-			p.publicKey, err = m.publicKeyOrFile()
-		} else {
-			p.github, err = m.githubUser()
-		}
-		if !errors.Is(err, errBack) {
-			return err
-		}
-	}
-}
-
 func (m *menu) publicKeyOrFile() (string, error) {
-	fmt.Fprintln(m.w, "\nThey open it with the matching private key. No Secrex account needed.")
+	fmt.Fprintln(m.w, "\nUse their public key (age1pq1...)\n"+
+		"They open it with the matching private key. No Secrex account needed.")
 	m.a.showHint()
 	for {
 		answer, err := m.field("Their public key, or a file with one public key per line: ")
@@ -249,6 +225,10 @@ func (m *menu) publicKeyOrFile() (string, error) {
 			fmt.Fprintln(m.w, "This is a private key. Type the public key.")
 			continue
 		case recipient.LooksLikeKey(answer):
+			if _, err := new(recipient.PublicKeys).AddLines([]byte(answer)); err != nil {
+				fmt.Fprintln(m.w, "This is not a complete post-quantum public key. It starts with age1pq1.")
+				continue
+			}
 			return answer, nil
 		case answer != "":
 			path := m.path(answer)
@@ -257,22 +237,6 @@ func (m *menu) publicKeyOrFile() (string, error) {
 			}
 		}
 		fmt.Fprintln(m.w, "This is neither a public key nor the path of a file that can be read.")
-	}
-}
-
-func (m *menu) githubUser() (string, error) {
-	fmt.Fprintln(m.w, "\nSecrex uses their public Ed25519 or RSA SSH keys from GitHub.\n"+
-		"They open it with a matching private key, not by signing in to GitHub.")
-	m.a.showHint()
-	for {
-		answer, err := m.field("Their GitHub username: ")
-		if err != nil {
-			return "", err
-		}
-		if transport.IsValidGitHubUsername(answer) {
-			return answer, nil
-		}
-		fmt.Fprintln(m.w, "A GitHub username has at most 39 letters, digits, hyphens, and underscores.")
 	}
 }
 
@@ -318,9 +282,6 @@ func (p *sendPlan) show() {
 		toAccount: p.email, toCode: "the person waiting with the short code", toKeys: "public key",
 		toPassword: "anyone with the ID and the new password",
 	}[p.mode]
-	if p.github != "" {
-		to = "GitHub user " + p.github
-	}
 	email := "no"
 	switch {
 	case p.emailID:
@@ -528,7 +489,6 @@ func (p *sendPlan) command() (args, words []string) {
 	add(toFlag, p.email, "EMAIL")
 	add(toCodeFlag, p.code, "CODE")
 	add(toKeyFlag, p.publicKey, "KEYFILE")
-	add(toGitHubFlag, p.github, "GITHUB_USER")
 	if p.emailID {
 		args, words = append(args, "--email"), append(words, "--email")
 	}

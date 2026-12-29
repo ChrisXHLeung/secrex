@@ -3,7 +3,7 @@ package protocol
 // InboxItem describes an unread secret for the account of the caller.
 type InboxItem struct {
 	ID string `json:"id"`
-	// From is the authenticated sender: an email address, or owner/repo for GitHub Actions.
+	// From is the authenticated sender: an email address, or owner/repo for an older secret from GitHub Actions.
 	From string `json:"from"`
 	// SentAt and ExpiresAt are in milliseconds since 1970.
 	SentAt    int64 `json:"sentAt"`

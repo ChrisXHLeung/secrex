@@ -16,7 +16,7 @@ const (
 	ExitOK = 0
 	// ExitUsage indicates invalid CLI arguments, input format, URL/origin validation, or payload limit error.
 	ExitUsage = 2
-	// ExitNetwork indicates a curl, DNS, TLS/certificate, timeout, redirect, or transport error.
+	// ExitNetwork indicates a DNS, proxy, TLS/certificate, timeout, redirect, or transport error.
 	ExitNetwork = 3
 	// ExitServer indicates a Secrex API business or state error (e.g., 404/409/429/503).
 	ExitServer = 4

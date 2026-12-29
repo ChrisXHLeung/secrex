@@ -9,6 +9,6 @@ import (
 )
 
 func main() {
-	app := cli.NewApp(transport.NewCurlTransport())
+	app := cli.NewApp(transport.New())
 	os.Exit(app.Run(context.Background(), os.Args[1:]))
 }

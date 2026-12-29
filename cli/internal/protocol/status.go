@@ -6,9 +6,8 @@ const (
 	// ScopeSendOnly is the scope of a token that can only send.
 	ScopeSendOnly = "send_only"
 
-	// SourceToken, SourceOIDC, and SourceGuest are the kinds of credentials in StatusResponse.
+	// SourceToken and SourceGuest are the kinds of credentials in StatusResponse.
 	SourceToken = "token"
-	SourceOIDC  = "oidc"
 	SourceGuest = "guest"
 )
 
@@ -24,8 +23,6 @@ func (s StatusResponse) IsValid() bool {
 	switch s.Source {
 	case SourceToken:
 		return s.Authenticated && (s.Scope == ScopeFull || s.Scope == ScopeSendOnly)
-	case SourceOIDC:
-		return s.Authenticated && s.Scope == ScopeSendOnly
 	case SourceGuest:
 		return !s.Authenticated && s.Scope == SourceGuest
 	}

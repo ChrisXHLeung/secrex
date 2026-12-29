@@ -47,8 +47,6 @@ type menu struct {
 	env    secretEnv
 	origin string
 	closed bool // whether origin is the closed-source server, the only one with accounts
-	// ruleSet says that SECREX_OIDC_RULE was set. The menu does not use it.
-	ruleSet bool
 	// changed says that something was saved or deleted before the menu ended.
 	changed bool
 	// code is the exit code of the command that ends the menu.
@@ -87,10 +85,8 @@ func (a *App) runInteractive(ctx context.Context, args []string) int {
 	a.menu, a.plainInput = true, os.Getenv("TERM") == "dumb"
 	m := &menu{
 		a: a, ctx: ctx, in: in, w: a.stderr(), env: takeSecretEnv(), origin: origin,
-		closed: origin == protocol.DefaultOrigin, ruleSet: os.Getenv(oidcRuleEnv) != "",
+		closed: origin == protocol.DefaultOrigin,
 	}
-	// The rule is for GitHub Actions. Without it, every command uses the credential that the menu shows.
-	_ = os.Unsetenv(oidcRuleEnv)
 	switch err := m.main(); {
 	case err == nil:
 		return m.code
@@ -176,8 +172,6 @@ func (m *menu) refresh() {
 			reason = "the saved API token file is damaged and is not used"
 		case err != nil:
 			reason = "the saved API token cannot be read"
-		case saved == "" && m.ruleSet:
-			reason = "no API token; this menu does not use " + oidcRuleEnv
 		case saved == "":
 			reason = "no API token on this computer (3 Account adds one)"
 		default:
@@ -1029,9 +1023,7 @@ func (m *menu) inbox() error {
 	var failure error
 	var now time.Time
 	shown := m.stay(func() error {
-		if failure = checkInboxToken(m.env); failure == nil {
-			items, now, failure = m.a.waitingItems(m.ctx, m.origin, m.env)
-		}
+		items, now, failure = m.a.waitingItems(m.ctx, m.origin, m.env)
 		return failure
 	})
 	if failure != nil {
@@ -1104,8 +1096,7 @@ Basic and full mode:
 
 Sending in 3 steps:
   1  How will they open it? By email address (full mode), with a code from
-     someone waiting now, with a password, or with their public key or GitHub
-     username
+     someone waiting now, with a password, or with their public key
   2  What do you send?
   3  Check and confirm: y sends, o changes options, b goes back
   The options are email, expiry, an attachment, and files for the cancel code

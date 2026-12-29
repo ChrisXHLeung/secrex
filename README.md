@@ -165,19 +165,13 @@ The real public key is one line of about 2,000 characters. The recipient gives i
 secrex send --to-key partner.pub --attach certificates --host secrex.example.com
 ```
 
-If the recipient has SSH keys on GitHub, their user name is enough, and they do not need `secrex keygen`:
-
-```sh
-secrex send --to-github octocat --attach certificates --host secrex.example.com
-```
-
-In both cases, the output has a `Public keys:` line instead of a password. The recipient needs only the ID and runs one command, which finds the private key by itself:
+The output has a `Public keys:` line instead of a password. The recipient needs only the ID and runs one command, which finds the private key by itself:
 
 ```sh
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-The keys from `secrex keygen` are post-quantum hybrid keys (ML-KEM-768 with X25519). Which other keys work, and where Secrex looks for the private key: [Public keys](docs/CLI_GUIDE.md#public-keys)
+The keys from `secrex keygen` are post-quantum hybrid keys (ML-KEM-768 with X25519). Secrex encrypts only for keys of this type. Where it looks for the private key: [Public keys](docs/CLI_GUIDE.md#public-keys)
 
 ## Cancel a secret
 
@@ -234,9 +228,11 @@ flowchart LR
 
 The CLI creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
 
-With `--to-key` or `--to-github`, a random key takes the place of the password. The CLI encrypts it for the recipient's public keys, and the server passes it on in this form. Only a matching private key can decrypt it.
+With `--to-key`, a random key takes the place of the password. The CLI encrypts it for the recipient's public keys, and the server passes it on in this form. Only a matching private key can decrypt it.
 
 With `--to-code`, the public key comes from the recipient's `secrex receive --wait` by way of the server. The server provides this key, and the CLI cannot check whose key it is. See [Security and privacy](docs/SECURITY_MODEL.md#who-provides-the-public-key).
+
+The CLI connects only with TLS 1.3 and the post-quantum hybrid key exchange X25519MLKEM768. What this covers and what it does not: [Post-quantum cryptography](docs/SECURITY_MODEL.md#post-quantum-cryptography)
 
 ## The closed-source service secrex.scaletag.top
 
@@ -249,7 +245,6 @@ With `--to-code`, the public key comes from the recipient's `secrex receive --wa
 - **[Inbox](docs/CLI_GUIDE.md#inbox)**, a list of the unread secrets that were sent to an account.
 - **[Email](docs/CLI_GUIDE.md#send-by-email)** to the recipient with the ID, without the password.
 - **[Preset keys](docs/CLI_GUIDE.md#use-a-preset-key)**, to use one agreed key for many secrets.
-- **GitHub Actions OIDC**, to send from a job [without a stored token](docs/CI.md#github-actions-without-a-stored-token).
 - **Website in 9 languages**, with optional two-factor authentication for signing in.
 
 How to register and use them: <https://secrex.scaletag.top/help>

@@ -45,9 +45,8 @@ func (s *serverKeys) check(fs *flag.FlagSet, others recipientKeys, keys keySourc
 	if len(s.codes) == 0 {
 		name = toFlag
 	}
-	// --to-key and --to-github can be used together, because both only add public keys.
 	if len(s.codes) > 0 && len(s.emails) > 0 || others.given() {
-		return &Error{Code: ExitUsage, Message: "Choose one recipient mode: --to, --to-key, --to-github, or --to-code."}
+		return &Error{Code: ExitUsage, Message: "Choose one recipient mode: --to, --to-key, or --to-code."}
 	}
 	other := ""
 	switch {
@@ -150,7 +149,7 @@ func (s *serverKeys) explainRefused(err error, attachment, inbox bool) error {
 		return &Error{
 			Code: ExitServer,
 			Message: err.Error() + " This server may be an older version that does not support " + toFlag +
-				" with an API token or OIDC. If so, it must be updated first. No secret was created.",
+				" with an API token. If so, it must be updated first. No secret was created.",
 			Err:  err,
 			Skew: client.ServerWithoutAccounts,
 		}

@@ -32,7 +32,6 @@ type secretEnv struct {
 	setupCode    envValue
 	key          envValue
 	identity     envValue
-	oidcToken    string
 	oldPasswords bool
 	// guest makes send and status use no API token at all. Only the menu sets it, and its first screen says so.
 	guest bool
@@ -51,7 +50,6 @@ func takeSecretEnv() secretEnv {
 	env.setupCode = takeEnv(setupCodeEnv)
 	env.key = takeEnv(keyEnv)
 	env.identity = takeEnv(identityEnv)
-	env.oidcToken = takeEnv(oidcRequestTokenEnv).value
 	env.oldPasswords = takeEnv(oldPasswordEnv).set
 	return env
 }
@@ -82,6 +80,21 @@ func (f *refusedFlag) IsBoolFlag() bool { return true }
 func (f *refusedFlag) Set(string) error {
 	f.used = true
 	return errors.New("this flag is not accepted")
+}
+
+// GitHub Actions OIDC was removed. A rule must never become a send as a guest or with another credential.
+const (
+	oidcRuleFlag = "--oidc-rule"
+	oidcRuleEnv  = "SECREX_OIDC_RULE"
+	removedOIDC  = ", because GitHub Actions OIDC was removed; use an API token in " + tokenEnv + " instead"
+)
+
+// checkRemovedOIDC refuses the environment of a job that still has a rule, even an empty one.
+func checkRemovedOIDC() error {
+	if _, set := os.LookupEnv(oidcRuleEnv); set {
+		return &Error{Code: ExitUsage, Message: oidcRuleEnv + " is not accepted anymore" + removedOIDC + ", and unset " + oidcRuleEnv}
+	}
+	return nil
 }
 
 const removedAttachment = " was removed, because emails have no attachment anymore; "

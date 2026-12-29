@@ -22,11 +22,9 @@ const (
 	serverUnsupported = "unsupported"
 
 	sourceEnvToken    = "env_token"
-	sourceEnvOIDC     = "env_oidc"
 	sourceStoredToken = "stored_token"
 	sourceGuest       = "guest"
 
-	scopeOIDC  = "oidc"
 	scopeGuest = "guest"
 
 	matchFound        = "matched"
@@ -47,7 +45,6 @@ type statusReport struct {
 	LocalKey         localKeyStatus `json:"localKey"`
 	CloudKeyMatch    string         `json:"cloudKeyMatch"`
 	CloudKeyID       string         `json:"cloudKeyId,omitempty"`
-	OIDCEnvReady     *bool          `json:"oidcEnvReady,omitempty"`
 }
 
 // localKeyStatus describes the private key in the default place.
@@ -79,13 +76,7 @@ func (a *App) runStatus(ctx context.Context, args []string, env secretEnv) error
 	}
 	// The same order as for 'secrex send'. Nothing falls back to another credential.
 	var token sendToken
-	rule, err := findOIDCRule("", false, env, "")
-	if err != nil {
-		return err
-	}
-	if rule.id != "" {
-		report.CredentialSource = sourceEnvOIDC
-	} else if !env.guest {
+	if !env.guest {
 		if token, err = a.resolveToken(origin, env.token, ""); err != nil {
 			return err
 		}
@@ -98,7 +89,7 @@ func (a *App) runStatus(ctx context.Context, args []string, env secretEnv) error
 	}
 	report.LocalKey = a.localKeyStatus()
 
-	checkErr := a.checkCredential(ctx, origin, rule, token, env, &report)
+	checkErr := a.checkCredential(ctx, origin, token, &report)
 	// A refused credential is a result too. After any other error, the report would be incomplete.
 	refused := report.CredentialValid != nil && !*report.CredentialValid
 	if checkErr != nil && !refused {
@@ -111,26 +102,7 @@ func (a *App) runStatus(ctx context.Context, args []string, env secretEnv) error
 }
 
 // checkCredential asks the server about the credential and completes the report.
-func (a *App) checkCredential(ctx context.Context, origin string, rule oidcRule, token sendToken, env secretEnv, report *statusReport) error {
-	if rule.id != "" {
-		in, ready := rule.input(origin, env)
-		report.OIDCEnvReady = &ready
-		if ready {
-			value, err := a.client().ExchangeOIDC(ctx, in)
-			switch {
-			case client.SkewOf(err) != client.NoSkew:
-				report.Server, report.CloudKeyMatch = serverUnsupported, matchUnsupported
-				return nil
-			case client.IsOIDCRejected(err):
-				report.CredentialValid = new(bool)
-				return statusFailure("GitHub Actions OIDC failed: "+err.Error(), err)
-			case err != nil:
-				return statusFailure("GitHub Actions OIDC failed: "+err.Error(), err)
-			}
-			token = sendToken{value: value, name: "the short-lived token for this job"}
-		}
-	}
-
+func (a *App) checkCredential(ctx context.Context, origin string, token sendToken, report *statusReport) error {
 	status, supported, err := a.client().Status(ctx, origin, token.value)
 	a.sendOnlySeen = a.sendOnlySeen || token.value != "" && err == nil && status.Scope == protocol.ScopeSendOnly
 	switch {
@@ -148,14 +120,9 @@ func (a *App) checkCredential(ctx context.Context, origin string, rule oidcRule,
 	case report.CredentialSource == sourceGuest:
 		report.Scope = pointer(scopeGuest)
 		return nil
-	case token.value == "": // a rule that cannot be used here
-		return nil
 	}
 	report.CredentialValid = pointer(true)
 	report.Scope = &status.Scope
-	if status.Source == protocol.SourceOIDC {
-		report.Scope = pointer(scopeOIDC)
-	}
 	if status.Scope != protocol.ScopeFull || report.LocalKey.Fingerprint == nil {
 		return nil
 	}
@@ -246,7 +213,6 @@ func (a *App) printStatus(r statusReport, jsonOut bool) error {
 	}
 	credential := map[string]string{
 		sourceEnvToken:    "API token in " + tokenEnv,
-		sourceEnvOIDC:     "GitHub Actions rule in " + oidcRuleEnv,
 		sourceStoredToken: "saved API token",
 		sourceGuest:       "none (secrets are sent as a guest)",
 	}[r.CredentialSource]
@@ -261,7 +227,7 @@ func (a *App) printStatus(r statusReport, jsonOut bool) error {
 	scope := "unknown"
 	if r.Scope != nil {
 		scope = map[string]string{
-			protocol.ScopeFull: "full", protocol.ScopeSendOnly: "can only send", scopeOIDC: "can only send (GitHub Actions)", scopeGuest: "guest",
+			protocol.ScopeFull: "full", protocol.ScopeSendOnly: "can only send", scopeGuest: "guest",
 		}[*r.Scope]
 	}
 	key := r.LocalKey.Path
@@ -280,13 +246,6 @@ func (a *App) printStatus(r statusReport, jsonOut bool) error {
 
 	w := a.stdout()
 	fmt.Fprintf(w, "Host:        %s\nCLI version: %s\nServer:      %s\nCredential:  %s\nScope:       %s\n", r.Host, r.CLIVersion, server, credential, scope)
-	if r.OIDCEnvReady != nil {
-		state := "ready"
-		if !*r.OIDCEnvReady {
-			state = fmt.Sprintf("not ready: %s or %s is not set; a GitHub Actions job gets them with 'permissions: id-token: write'", oidcRequestURLEnv, oidcRequestTokenEnv)
-		}
-		fmt.Fprintf(w, "OIDC:        %s\n", state)
-	}
 	fmt.Fprintf(w, "Private key: %s\n", key)
 	if r.LocalKey.Fingerprint != nil {
 		fmt.Fprintf(w, "Fingerprint: %s\n", *r.LocalKey.Fingerprint)
@@ -309,22 +268,20 @@ Examples:
   # without the server, which does not have this check
   secrex status --host HOST
 
-The credential is the rule in SECREX_OIDC_RULE, then SECREX_TOKEN if it
-belongs to the host, then the saved API token. Without any of them, secrets
-are sent as a guest. The key is the one in secrex/identity.txt in your
-configuration folder.
+The credential is SECREX_TOKEN if it belongs to the host, then the saved API
+token. Without them, secrets are sent as a guest. The key is the one in
+secrex/identity.txt in your configuration folder.
 
 Fields with --json:
   host, cliVersion
   server            "supported" or "unsupported"
-  credentialSource  "env_token", "env_oidc", "stored_token", or "guest"
+  credentialSource  "env_token", "stored_token", or "guest"
   credentialValid   true, false, or null if it was not checked
-  scope             "full", "send_only", "oidc", "guest", or null
+  scope             "full", "send_only", "guest", or null
   localKey          {"exists", "path", "fingerprint", "error"}, with error
                     only if the file cannot be used
   cloudKeyMatch     "matched", "not_published", "skipped", or "unsupported"
   cloudKeyId        Only if cloudKeyMatch is "matched"
-  oidcEnvReady      Only if credentialSource is "env_oidc"
 
 Flags:
   --json         Write JSON to stdout

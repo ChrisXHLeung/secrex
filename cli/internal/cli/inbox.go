@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -18,8 +17,6 @@ import (
 )
 
 const (
-	inboxNeedsToken = "secrex inbox requires an API token (sxt_); OIDC tokens (sxs_) cannot read inbox."
-
 	// The table is at most 79 characters wide.
 	inboxRow       = "%-22s  %-28s  %-7s  %-9s  %s\n"
 	inboxFromChars = 28
@@ -33,7 +30,6 @@ func (a *App) runInbox(ctx context.Context, args []string, env secretEnv) error 
 	hostFlag := fs.String("host", protocol.DefaultHost, "")
 	from := fs.String("from", "", "")
 	jsonOut := fs.Bool("json", false, "")
-	fs.Var(&refusedFlag{message: inboxNeedsToken}, strings.TrimLeft(oidcRuleFlag, "-"), "")
 	if err := parseFlags(fs, args, "inbox"); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			a.printInboxHelp(a.stdout())
@@ -41,12 +37,9 @@ func (a *App) runInbox(ctx context.Context, args []string, env secretEnv) error 
 		}
 		return err
 	}
-	if err := checkInboxToken(env); err != nil {
-		return err
-	}
 	filter := strings.TrimSpace(*from)
 	if flagGiven(fs, "from") && filter == "" {
-		return &Error{Code: ExitUsage, Message: "--from requires a part of the sender, such as sam@example.com, example.com, or owner/repo"}
+		return &Error{Code: ExitUsage, Message: "--from requires a part of the sender, such as sam@example.com or example.com"}
 	}
 	origin, err := protocol.ValidateHost(*hostFlag)
 	if err != nil {
@@ -66,14 +59,6 @@ func (a *App) runInbox(ctx context.Context, args []string, env secretEnv) error 
 		return a.printInboxJSON(shown)
 	}
 	a.printInbox(origin, filter, shown, len(items), now)
-	return nil
-}
-
-// checkInboxToken refuses the credentials of GitHub Actions, which cannot read the inbox.
-func checkInboxToken(env secretEnv) error {
-	if _, set := os.LookupEnv(oidcRuleEnv); set || protocol.HasShortTokenPrefix(strings.TrimSpace(env.token)) {
-		return &Error{Code: ExitUsage, Message: inboxNeedsToken}
-	}
 	return nil
 }
 
@@ -233,9 +218,8 @@ func (a *App) printInboxHelp(w io.Writer) {
   secrex inbox [--from <text>] [--json] [--host <host>]
 
 Lists unread secrets sent to your account with 'secrex send --to' and an API
-token or OIDC rule. Nothing is opened or deleted. Needs an API token from
-'secrex init', 'secrex token set', or SECREX_TOKEN (secrex.scaletag.top
-only).
+token. Nothing is opened or deleted. Needs an API token from 'secrex init',
+'secrex token set', or SECREX_TOKEN (secrex.scaletag.top only).
 
 Examples:
   secrex inbox
@@ -244,7 +228,7 @@ Examples:
 
 Columns:
   ID       For 'secrex receive <ID>'
-  FROM     Account or repository of the sender, cut off if it is long
+  FROM     Account of the sender, cut off if it is long
   EXPIRES  Remaining time. "!" marks less than 2 hours
   SIZE     Size of the encrypted content
   FILES    Whether a file or folder is attached

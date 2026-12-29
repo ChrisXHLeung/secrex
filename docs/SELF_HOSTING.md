@@ -69,6 +69,19 @@ sudo systemctl reload caddy
 curl https://secrex.example.com/readyz
 ```
 
+The CLI connects only with TLS 1.3 and the key exchange X25519MLKEM768, so the reverse proxy must support both:
+
+| Reverse proxy | Requirement |
+| --- | --- |
+| Caddy | [Version 2.10.0](https://github.com/caddyserver/caddy/releases/tag/v2.10.0) or later, which offers `x25519mlkem768` by default. A `curves` line in the [`tls` directive](https://caddyserver.com/docs/caddyfile/directives/tls) replaces the default list and must then contain it |
+| nginx | [Built with OpenSSL 3.5 or later](https://blog.nginx.org/blog/pqc-nginx), which offers X25519MLKEM768 by default. `ssl_protocols` must include `TLSv1.3`. An `ssl_ecdh_curve` line replaces the default list and must then contain `X25519MLKEM768` |
+
+With OpenSSL 3.5 or later on your computer, this shows the key exchange in the line `Negotiated TLS1.3 group: X25519MLKEM768`:
+
+```sh
+openssl s_client -connect secrex.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null
+```
+
 If you use nginx instead, set `client_max_body_size 10m;`. Its default limit of 1 MB blocks larger attachments. Do not redirect or rewrite requests, because the CLI refuses redirects.
 
 With nginx, also set `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` if you use `TRUST_PROXY_HOPS`, which is described under [Client addresses](#client-addresses). Caddy sets this header by itself.
@@ -132,7 +145,7 @@ Start it again with the `docker run` command from step 3. Your data stays in the
 - An older CLI cannot open a secret with an attachment from the current CLI. The server answers `426` and keeps the secret unopened.
 - Secrets that were already stored before the update can still be opened.
 
-**Sending to a public key also needs both.** An older server refuses `--to-key` and `--to-github` with `400`, and nothing is stored. An older CLI cannot open such a secret: it asks for a password, no password is right, and the secret stays unopened.
+**Sending to a public key also needs both.** An older server refuses `--to-key` with `400`, and nothing is stored. An older CLI cannot open such a secret: it asks for a password, no password is right, and the secret stays unopened.
 
 **`secrex receive --wait` and `--to-code` need both as well.** With an older server, both commands say that this server does not support waiting for a secret with a code, and nothing is created. All other commands work as before. An older CLI works with the current server as before.
 
@@ -169,7 +182,8 @@ With `TRUST_PROXY_HOPS=1`, the server takes the client address from the header `
 | `403` or `Invalid request origin.` | `PUBLIC_ORIGIN` does not match the domain you pass to `--host`. |
 | `413` when sending attachments | Raise the request size limit in your reverse proxy to 10 MB, and update the server and the CLI. |
 | `400` when sending attachments | The server is an older version. [Update](#update) it. |
-| `400` when sending with `--to-key` or `--to-github` | The server is an older version. [Update](#update) it. |
+| `this CLI requires TLS 1.3 with X25519MLKEM768` | The reverse proxy does not support both. See [Add HTTPS](#4-add-https). |
+| `400` when sending with `--to-key` | The server is an older version. [Update](#update) it. |
 | `this server does not support waiting for a secret with a code` | The server is an older version. [Update](#update) it. |
 | `429` with `--wait` or `--to-code` although few people use the server | All clients share the limits. Set `TRUST_PROXY_HOPS`; see [Client addresses](#client-addresses). |
 | `410` or `The attachment is no longer available.` | The file is missing from `attachments`, for example after restoring only the database. The sender must send the secret again. |

@@ -9,7 +9,6 @@ A CI job can send a secret, and a CI job can open one. This page shows both for 
 | [Send](#send-a-certificate) without an account, with a new random password | Yes | Yes |
 | [Open a secret](#receive-in-ci) | Yes | Yes |
 | [Send to a public key](#send-to-a-public-key), without a password | Yes | Yes |
-| [GitHub Actions OIDC](#github-actions-without-a-stored-token), no stored token | No | Yes |
 | [API token](#with-an-api-token) in `SECREX_TOKEN` | No | Yes |
 | [Preset key](#the-preset-key) in `SECREX_KEY` when sending | No | Yes |
 | Send to an [account](#send-to-an-account) with `--to`, and email the ID with `--email` | No | Yes |
@@ -40,7 +39,7 @@ The recipient needs two values from `secrex.json`: the ID in the field `id`, and
 
 - The folder can have up to 5 MiB after compression. Symbolic links in it are skipped, and the log shows how many. See [Send files](CLI_GUIDE.md#send-files).
 - A secret waits 7 days to be opened. `--expires 15m`, `1h`, or `1d` makes this shorter.
-- To send text instead of a folder, use `--message-file -`, as in the [example below](#github-actions-without-a-stored-token).
+- To send text instead of a folder, use `--message-file -`, as in the [example below](#with-an-api-token).
 - When sending, `SECREX_KEY` is only for preset keys. With the open-source server, sending while it is set is an error, and nothing is sent.
 
 A person opens the secret with this command and enters the password:
@@ -100,7 +99,7 @@ secrex keygen --out ci-identity.txt > ci-public.txt
           secrex send --attach certificates --to-key "$SECREX_PUBLIC_KEY" --host secrex.example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
 
-To send to a person with SSH keys on GitHub, use `--to-github octocat` with their user name instead of `--to-key`. To send to a person who waits with [`secrex receive --wait`](CLI_GUIDE.md#send-with-a-code), use `--to-code` with their code; the recipient's command then receives the secret by itself. On `secrex.scaletag.top`, `--to sam@example.com` sends to the [public keys of an account](CLI_GUIDE.md#public-keys-of-an-account), with or without a token; see [Send to an account](#send-to-an-account). With `--to-key`, `--to-github`, and `--to-code`, `secrex.json` has `publicKeys` instead of `password`. With `--to`, it has neither, but `inboxAttempted`.
+To send to a person who waits with [`secrex receive --wait`](CLI_GUIDE.md#send-with-a-code), use `--to-code` with their code; the recipient's command then receives the secret by itself. On `secrex.scaletag.top`, `--to sam@example.com` sends to the [public keys of an account](CLI_GUIDE.md#public-keys-of-an-account), with or without a token; see [Send to an account](#send-to-an-account). With `--to-key` and `--to-code`, `secrex.json` has `publicKeys` instead of `password`. With `--to`, it has neither, but `inboxAttempted`.
 
 **The job that receives** uses this step:
 
@@ -113,12 +112,12 @@ To send to a person with SSH keys on GitHub, use `--to-github octocat` with thei
 ```
 
 - `SECREX_IDENTITY` holds the private key itself, not a path. `--identity <path|->` is used before it. If it is set but empty, that is an error, and the secret stays unopened.
-- `SECREX_IDENTITY` cannot be used together with `SECREX_KEY` or `--key-file`, and `--to-key`, `--to-github`, `--to-code`, and `--to` cannot either. The exit code is then `2`.
+- `SECREX_IDENTITY` cannot be used together with `SECREX_KEY` or `--key-file`, and `--to-key`, `--to-code`, and `--to` cannot either. The exit code is then `2`.
 - `secrex receive --wait` creates its own key. Together with `SECREX_IDENTITY` or `SECREX_KEY`, the exit code is `2`.
 - An SSH private key with a passphrase cannot be used in a job, because Secrex cannot ask for the passphrase there. The exit code is `2`.
 - The key pair stays the same for every secret; only `SECREX_ID` changes.
 
-All types of keys are listed under [Public keys](CLI_GUIDE.md#public-keys).
+The public key must start with `age1pq1`. More about keys: [Public keys](CLI_GUIDE.md#public-keys).
 
 ## The output file
 
@@ -132,38 +131,34 @@ All types of keys are listed under [Public keys](CLI_GUIDE.md#public-keys).
 
 This section works only with `secrex.scaletag.top`. A job can send from your account, use a preset key that the recipient already knows, and have Secrex email the ID. The [help page](https://secrex.scaletag.top/help#ci) shows the same workflows.
 
-### GitHub Actions without a stored token
+### With an API token
 
-GitHub can confirm to Secrex which repository a job belongs to. This is called OIDC. No Secrex token is stored on GitHub.
+An [API token](CLI_GUIDE.md#api-token) in `SECREX_TOKEN` works in every CI system.
 
 **Prepare this once:**
 
-1. Sign in on <https://secrex.scaletag.top> and open **GitHub Actions** to add a rule. Enter the repository as `owner/repo` and at least one of these: the branch or tag (`ref`, such as `refs/heads/main`), or the `environment`. Copy the rule ID, which starts with `sxg_`. It is not a secret.
+1. [Create an API token](https://secrex.scaletag.top/help#setup) on <https://secrex.scaletag.top>.
 2. Add a [preset key](CLI_GUIDE.md#use-a-preset-key) on the **Preset keys** page and give it to the recipient.
-3. In the secrets of your GitHub repository, add `SECREX_KEY` with the preset key, and `MESSAGE` with the text.
+3. In the secrets of your GitHub repository, add `SECREX_TOKEN` with the token, `SECREX_KEY` with the preset key, and `MESSAGE` with the text.
 
-**Then use this job.** Replace the rule ID and the email address with your own:
+**Then use this job.** Replace the email address with your own:
 
 ```yaml
 jobs:
   send:
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write
     steps:
       - name: Install Secrex
         run: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
       - name: Send the secret
         env:
-          SECREX_OIDC_RULE: sxg_0123456789abcdef
+          SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
           SECREX_KEY: ${{ secrets.SECREX_KEY }}
           MESSAGE: ${{ secrets.MESSAGE }}
         run: |
           umask 077
           printf '%s' "$MESSAGE" | secrex send --message-file - --email-to sam@example.com --json > "$RUNNER_TEMP/secrex.json"
 ```
-
-If your rule names an environment, also add `environment: <name>` to the job.
 
 To send the certificate from the first example instead, leave out `MESSAGE` and use this as the last line:
 
@@ -173,42 +168,25 @@ secrex send --attach certificates --email-to sam@example.com --json > "$RUNNER_T
 
 The recipient gets an email with the ID and enters the preset key. If the recipient is a CI job, its `SECREX_KEY` is the preset key and stays the same; only `SECREX_ID` changes with each secret.
 
-**How it works:** Secrex asks GitHub for an identity token that is valid only for this Secrex server, and exchanges it for a token that lasts 5 minutes and can only send secrets. Both stay in memory. If any step fails, nothing is sent; Secrex never goes on as a guest.
-
-- `--oidc-rule sxg_...` does the same as `SECREX_OIDC_RULE` and is used before it.
-- Setting `SECREX_TOKEN` at the same time is an error.
-- The short-lived token cannot manage [published public keys](CLI_GUIDE.md#public-keys-of-an-account). `secrex key` and `secrex keygen --publish` need an API token.
-- A token saved with `secrex token set` is not used while a rule is given.
-- Jobs for pull requests from forks usually cannot get an identity token.
-
-### With an API token
-
-This works in every CI system. [Create an API token](https://secrex.scaletag.top/help#setup) and store it as a secret called `SECREX_TOKEN`. In the example above, leave out `permissions` and use this `env` instead:
-
-```yaml
-        env:
-          SECREX_TOKEN: ${{ secrets.SECREX_TOKEN }}
-          SECREX_KEY: ${{ secrets.SECREX_KEY }}
-          MESSAGE: ${{ secrets.MESSAGE }}
-```
-
 - An empty `SECREX_TOKEN` counts as not set. Spaces and line breaks around the token are ignored. A token in the wrong format is an error; Secrex then uses neither a saved token nor a guest.
 - `SECREX_TOKEN` belongs to `secrex.scaletag.top`. If yours is for another host, set `SECREX_TOKEN_HOST` to that host. When you send to any other host, the token is not used and Secrex prints a note. It then uses the token saved for that host, or sends as a guest.
 
+GitHub Actions OIDC (`--oidc-rule` and `SECREX_OIDC_RULE`) was removed. Every command except `version` and the help ends with exit code `2` if either is given, before any network request. An API token takes its place.
+
 ### Send to an account
 
-`--to` encrypts for the published public keys of the account with this email address, or only for the one that your account has [confirmed](CLI_GUIDE.md#deliver-a-public-key-without-an-account) for it. There is no password. With `SECREX_OIDC_RULE` or `SECREX_TOKEN` set as above:
+`--to` encrypts for the published public keys of the account with this email address, or only for the one that your account has [confirmed](CLI_GUIDE.md#deliver-a-public-key-without-an-account) for it. There is no password. With `SECREX_TOKEN` set as above:
 
 ```sh
 secrex send --attach certificates --to sam@example.com --email --json > "$RUNNER_TEMP/secrex.json"
 ```
 
 - `--email` emails the ID to this address, and `email` in the file shows the result. An account can send 10 emails in 24 hours. Without `--email`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward this limit.
-- The server can list the secret in the [inbox](CLI_GUIDE.md#inbox) of the recipient, which shows the repository or account that sent it. `inboxAttempted` in the file is `true`. The output is the same whether or not the address has an account.
+- The server can list the secret in the [inbox](CLI_GUIDE.md#inbox) of the recipient, which shows the account that sent it. `inboxAttempted` in the file is `true`. The output is the same whether or not the address has an account.
 - The secret expires after 1 day at most, which is also the default.
 - `SECREX_KEY` cannot be set at the same time. The exit code is then `2`.
 
-A job can list the inbox of an account with `secrex inbox --json` and an API token in `SECREX_TOKEN`. The short-lived token of GitHub Actions OIDC does not work for this, and the exit code is then `2`.
+A job can list the inbox of an account with `secrex inbox --json` and an API token in `SECREX_TOKEN`.
 
 To save a token on a runner that keeps its files, a job can also run `secrex init --send-only` with a setup code in `SECREX_SETUP_TOKEN`. The code works once.
 
@@ -224,7 +202,7 @@ To replace a key, delete it on the website, add a new one, and change `SECREX_KE
 
 - The examples pass values through `env` and use them as `"$MESSAGE"`, so the shell treats them as plain text. GitHub pastes a `${{ secrets.MESSAGE }}` inside `run` into the script itself, where the shell can run parts of it.
 - Keys and tokens are not accepted in the command. `--key` is an error.
-- `SECREX_KEY`, `SECREX_IDENTITY`, `SECREX_TOKEN`, `SECREX_SETUP_TOKEN`, and GitHub's request token are not passed on to the programs that Secrex starts.
+- `SECREX_KEY`, `SECREX_IDENTITY`, `SECREX_TOKEN`, and `SECREX_SETUP_TOKEN` are not passed on to the programs that Secrex starts.
 
 ## If something fails
 

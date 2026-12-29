@@ -3,7 +3,7 @@
 Standalone Go 1.25+ CLI client for the `secrex-v1` protocol. It is open source and works with two servers:
 
 - **Open-source server** (`Secrex_server` in [`server/`](../server/)), which you [run yourself](../docs/SELF_HOSTING.md). It only relays encrypted content: no accounts, API tokens, email, or website.
-- **Closed-source server** at `secrex.scaletag.top`. It relays content in the same way and adds accounts, API tokens, preset keys, GitHub Actions OIDC, a website, and email sending. The CLI is fully compatible with it. Only `init`, `inbox`, `token`, `key`, `keygen --publish`, and the `send` options `--to`, `--email`, `--email-to`, `--key-file`, and `--oidc-rule` need this server.
+- **Closed-source server** at `secrex.scaletag.top`. It relays content in the same way and adds accounts, API tokens, preset keys, a website, and email sending. The CLI is fully compatible with it. Only `init`, `inbox`, `token`, `key`, `keygen --publish`, and the `send` options `--to`, `--email`, `--email-to`, and `--key-file` need this server.
 
 Which server is used:
 
@@ -25,7 +25,6 @@ The installed command is `secrex`; the examples below use `./secrex` for a local
 ## Requirements & Build
 
 - **Go 1.25+**. Apart from the standard library, the CLI uses only `golang.org/x/crypto`, `filippo.io/age`, and the modules they need (`filippo.io/edwards25519`, `filippo.io/hpke`, and `golang.org/x/sys`). `go build` downloads them and checks them against `go.sum`
-- **`curl`** on `PATH` at runtime (invoked directly without a shell for HTTPS transport)
 
 ```sh
 cd cli
@@ -81,7 +80,7 @@ The summary on stdout ends with a `Secret ID:` line; with `--json`, the same val
 ```
 
 - Works only with the closed-source server (`secrex.scaletag.top`), which limits [how many emails an account can send](../docs/CLI_GUIDE.md#send-by-email). On the open-source server with an API token, the secret is created and shown as usual, the CLI reports that the server does not support sending email, and the exit code is `7`.
-- Accepts one plain address and requires an API token for the host or `--oidc-rule`. Both are checked before anything is created.
+- Accepts one plain address and requires an API token for the host. Both are checked before anything is created.
 - The CLI sends the server only the recipient address (`{"to": "..."}`). The email has the ID and instructions, and no attachment. The extraction key and the revoke code are not in it.
 - Pass a random password on by phone or chat, **never by email**.
 - With `--json`, the output also has `email` (`sent`, `failed`, or `unconfirmed`).
@@ -93,32 +92,30 @@ The summary on stdout ends with a `Secret ID:` line; with `--json`, the same val
 ./secrex send --message-file ./example-note.txt --key-file ./example-key.txt
 ```
 
-- **Closed-source server only**, with an API token or `--oidc-rule`. A guest gets an error before any network request. On the open-source server, and on an account without preset keys, the command fails before anything is created. It never goes on with a random password.
+- **Closed-source server only**, with an API token. A guest gets an error before any network request. On the open-source server, and on an account without preset keys, the command fails before anything is created. It never goes on with a random password.
 - **Sources**: `--key-file <path|->` first, then the environment variable `SECREX_KEY`. Never an argument; `--key` is refused. One LF or CRLF at the end of a file is removed; the variable is used exactly as it is. An empty file or a variable that is set but empty exits with `2`. The variable is removed from the environment.
 - **stdin**: with `--key-file -`, the key is asked for at a hidden prompt if stdin is a terminal, and read from the pipe otherwise. Only one flag can use `-`, and the text cannot be typed then.
-- **Rules**: 16 to 256 characters from `U+0020` to `U+007E`, no space at either end, and not one piece of 1 to 8 characters repeated to the end. A violation exits with `2` before any network request.
+- **Format**: `^(?:[0-9A-HJKMNP-TV-Z]{4}-){12}[0-9A-HJKMNP-TV-Z]{3}[0G]$`, which is 32 bytes in 13 groups of 4 characters, 64 characters in all, and not one piece of 1 to 8 characters repeated to the end. The key is not converted: lower case, spaces, and missing hyphens are errors. Anything else exits with `2` before any network request. `receive` does not check the format.
 - **Matching**: the CLI does not say which preset key it is. If the server finds no match, the exit code is `4`, and nothing is created or emailed.
 - **Output**: the key is never shown. The summary has `Key: the one you provided` instead of the `Password:` line, and `--json` has `"keyProvided": true` instead of `password`. `--password-out` cannot be used.
-- **Strength**: someone with the server's data can guess offline. Use a long random key, such as from `openssl rand -base64 24`, a different one for each recipient, and replace it if it leaks.
+- **Keys from before**: a preset key in another format opens secrets that were sent with it, but `send` refuses it. The website generates a new one.
 
 Without a key, `send` creates a random password of 256 bits. It is shown once, in the `Password:` line or the `password` field, or saved with `--password-out`.
 
-#### Send to public keys (`--to-key`, `--to-github`)
+#### Send to public keys (`--to-key`)
 
 ```sh
 ./secrex send --message-file ./example-note.txt --to-key ./example-public-keys.txt
-./secrex send --message-file ./example-note.txt --to-github octocat --json
 ```
 
-- **`--to-key <key|path>`**: a value that starts with `age1`, or with an SSH key type and a space, is a public key. Anything else is the path of a file (max 262,144 bytes) with one public key per line; empty lines and lines that start with `#` are ignored. Write `./` in front of a file name that starts like a key. `-` is refused.
-- **`--to-github <user name>`**: gets `https://github.com/<user name>.keys` without following redirects, within 30 seconds and up to 262,144 bytes. The user name has 1 to 39 letters, digits, hyphens, and underscores, and does not start with a hyphen.
-- Both can be given more than once and together. The same key counts once.
-- **Supported keys**: `age1pq1...` (ML-KEM-768 with X25519), `age1...` (X25519), `ssh-ed25519`, and `ssh-rsa` with at least 2,048 bits. From GitHub, only the SSH types are used, and everything else is left out. In a file, SSH keys of other types are left out, and any other line is an error with its number. The number of keys left out is shown on stderr. A source without a supported key exits with `2`.
-- **Not mixed**: `age1pq1...` cannot be used together with any other type, not even with one that would be left out. Exits with `2`.
+- **`--to-key <key|path>`**: a value that starts with `age1`, or with an SSH key type and a space, is read as a public key. Anything else is the path of a file (max 262,144 bytes) with one public key per line; empty lines and lines that start with `#` are ignored. Write `./` in front of a file name that starts like a key. `-` is refused.
+- **`--to-github`** was removed and exits with `2` before any network request, because the public keys on GitHub are SSH keys.
+- It can be given more than once. The same key counts once.
+- **Supported keys**: only `age1pq1...` (ML-KEM-768 with X25519). A line with `age1...`, an SSH key, or anything else is an error with its number, `line 2: only post-quantum public keys (age1pq1...) are accepted; age1... and SSH keys are not`, and the whole command exits with `2` before any network request. A source without a key does the same.
 - **No password**: together with `--key-file`, `SECREX_KEY`, or `--password-out`, the command exits with `2`.
 - All keys are read and checked, and the envelope is created, before the content is read. More than 32,768 bytes exit with `2`.
-- **Exit codes**: `6` if a file cannot be read, `3` if GitHub cannot be reached or redirects, `4` for any other answer of GitHub than `200`.
-- **Output**: the summary has `Public keys: 2 (ssh-ed25519: 1, ssh-rsa: 1)` instead of the `Password:` line. `--json` has `publicKeys` instead of `password`: an object with the number of keys of each type, with the names `age1pq1`, `age1`, `ssh-ed25519`, and `ssh-rsa`.
+- **Exit codes**: `6` if a file cannot be read.
+- **Output**: the summary has `Public keys: 2 (age1pq1: 2)` instead of the `Password:` line. `--json` has `"publicKeys": {"age1pq1": 2}` instead of `password`.
 - An older server answers `400`, and nothing is created.
 
 #### Send with a code (`--to-code`)
@@ -131,7 +128,7 @@ Without a key, `send` creates a random password of 256 bits. It is shown once, i
 - **Code**: 12 characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`. Hyphens and upper and lower case do not matter. Anything else exits with `2` before any network request.
 - The public key must be a valid `age1pq1...` key; otherwise the command exits with `4`, and nothing is created. The CLI cannot check whose key it is.
 - A code that is unknown, used, cancelled, or expired exits with `4`, also if this happens while the content is being entered. Nothing is created.
-- **Exits with `2`** if given more than once, or together with `--to`, `--to-key`, `--to-github`, `--key-file`, `SECREX_KEY`, `--password-out`, or `--email-to`.
+- **Exits with `2`** if given more than once, or together with `--to`, `--to-key`, `--key-file`, `SECREX_KEY`, `--password-out`, or `--email-to`.
 - **Output**: as for `--to-key`, with `Public keys: 1 (age1pq1: 1)` or `"publicKeys": {"age1pq1": 1}`. There are no additional JSON fields. The default for `--expires` stays `7d`.
 - On a server without this feature, the command exits with `4`, and nothing is created.
 
@@ -141,27 +138,24 @@ Without a key, `send` creates a random password of 256 bits. It is shown once, i
 ./secrex send --message-file ./example-note.txt --to name@example.com --email
 ```
 
-- Closed-source server only. The CLI sends `{"email": "..."}` to `POST /api/secrex/public-keys/lookup` and encrypts for all keys in the answer (1 to 5), each of which must be a valid `age1pq1...` key. With an API token or `--oidc-rule`, this request carries the token, so the server knows which account asks. A guest sends no credentials. The CLI cannot check whose keys they are.
+- Closed-source server only. The CLI sends `{"email": "..."}` to `POST /api/secrex/public-keys/lookup` and encrypts for all keys in the answer (1 to 5), each of which must be a valid `age1pq1...` key. With an API token, this request carries the token, so the server knows which account asks. A guest sends no credentials. The CLI cannot check whose keys they are.
 - If the account of the token has [confirmed a public key](#deliver-a-public-key-without-an-account---to---from) for this address, the server returns only that key. Otherwise, and always for a guest, it returns the published keys of the account with this address. The answer and the output do not say which.
 - A token that the server rejects (`401`) or does not accept for this request (`403`) exits with `4`, and nothing is created. The lookup is not repeated as a guest.
-- With `--oidc-rule`, the CLI reads the content first, then exchanges the short-lived token once, and uses it for the lookup, for creating the secret, and for the email.
 - The address follows the rules of `--email-to`. It is converted to lower case, and the same form goes into every request. It is never part of a URL.
-- With an API token or `--oidc-rule`, the address is also sent when the secret is created (`recipientEmail`), so that the server can list the secret in the inbox of the account. The answer does not say whether it did. A guest does not send the address again.
-- **Output**: `Public keys: provided by the server (age1pq1)`, and after the ID either `Inbox:    Queued if recipient has an active account with a published key.` or, for a guest, `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` The next line is about the email: `Email:       sent to name@example.com` with `--email`; `Email:    not sent (add --email to email the ID)` without `--email` and `--email-to`; `Email:    not sent (no API token or --oidc-rule)` for a guest. `--json` has neither `password` nor `publicKeys`, but `inboxAttempted` (`true` or `false`). The output does not depend on whether the address has an account.
+- With an API token, the address is also sent when the secret is created (`recipientEmail`), so that the server can list the secret in the inbox of the account. The answer does not say whether it did. A guest does not send the address again.
+- **Output**: `Public keys: provided by the server (age1pq1)`, and after the ID either `Inbox:    Queued if recipient has an active account with a published key.` or, for a guest, `Inbox:    Not queued (anonymous send). Share this ID with the recipient.` The next line is about the email: `Email:       sent to name@example.com` with `--email`; `Email:    not sent (add --email to email the ID)` without `--email` and `--email-to`; `Email:    not sent (no API token)` for a guest. `--json` has neither `password` nor `publicKeys`, but `inboxAttempted` (`true` or `false`). The output does not depend on whether the address has an account.
 - `--expires` can be `15m`, `1h`, or `1d` (default). `7d` exits with `2` before any network request.
 - If there is no confirmed key, and the account does not exist or has published no key, `secrex.scaletag.top` still returns a valid public key, but nobody has its private key. The secret is created as usual with exit code `0` and without a notice, and nobody can open it. An empty list of keys, or a server without this feature, exits with `4`, and nothing is created.
-- Without `--email` and `--email-to`, an API token is not needed. If there is one, it is used for the lookup, to create the secret, and for `--email` and `--email-to`. `--oidc-rule` and `--attach` can be added too.
-- **`--email`** emails the ID to the same address, as `--email-to` does for any address. It exits with `2` without `--to`, together with `--email-to`, or without an API token or `--oidc-rule`. Without `--email` and `--email-to`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours.
-- **Exits with `2`** if given more than once, or together with `--to-code`, `--to-key`, `--to-github`, `--key-file`, `SECREX_KEY`, or `--password-out`. For the first three, the message is `Choose one recipient mode: --to, --to-key, --to-github, or --to-code.`
+- Without `--email` and `--email-to`, an API token is not needed. If there is one, it is used for the lookup, to create the secret, and for `--email` and `--email-to`. `--attach` can be added too.
+- **`--email`** emails the ID to the same address, as `--email-to` does for any address. It exits with `2` without `--to`, together with `--email-to`, or without an API token. Without `--email` and `--email-to`, the secret only goes to the inbox on the server, no email is sent, and nothing counts toward the limit of 10 emails in 24 hours.
+- **Exits with `2`** if given more than once, or together with `--to-code`, `--to-key`, `--key-file`, `SECREX_KEY`, or `--password-out`. For the first two, the message is `Choose one recipient mode: --to, --to-key, or --to-code.`
 
-#### GitHub Actions OIDC (`--oidc-rule`, `SECREX_OIDC_RULE`)
+#### GitHub Actions OIDC was removed (`--oidc-rule`, `SECREX_OIDC_RULE`)
 
-- Closed-source server only. The value is the ID of a rule from the website (`sxg_` and hexadecimal digits), which is not a secret. The flag comes before the variable. A variable that is set but empty is an error.
-- It is used instead of a saved API token. Together with `SECREX_TOKEN`, the command exits with `2`. Only `send` uses it. `inbox` exits with `2` if it is given.
-- The job needs `permissions: id-token: write`, which sets `ACTIONS_ID_TOKEN_REQUEST_URL` (must be `https`) and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` (sent only to that URL and removed from the environment).
-- The CLI asks GitHub for an identity token whose audience is the origin of the server, such as `https://secrex.scaletag.top`, and exchanges it for a short-lived token that can only send. Both are kept only in memory. A failure never falls back to another credential or a guest.
+- Every command except `version` and the help exits with `2` before any network request if the flag is given or the variable exists, even if it is empty. This includes `-it`.
+- An API token in `SECREX_TOKEN` takes its place. The message says so.
 
-See [Use Secrex in CI](../docs/CI.md) for an example.
+See [Use Secrex in CI](../docs/CI.md) for examples with `SECREX_TOKEN`.
 
 ### 2. `receive` — Claim a reading session and decrypt
 
@@ -273,7 +267,7 @@ For scripts, `--url-file` can be used instead of the argument. Then at least one
 ./secrex key delete sxp_0123456789abcdef
 ```
 
-- Closed-source server only. All three need an API token, from `SECREX_TOKEN` or saved, as described for `token`; otherwise they exit with `2`. The exception is `publish` with `--to` and `--from`, which never uses one. A short-lived token from GitHub Actions OIDC does not work. `--host` selects the server.
+- Closed-source server only. All three need an API token, from `SECREX_TOKEN` or saved, as described for `token`; otherwise they exit with `2`. The exception is `publish` with `--to` and `--from`, which never uses one. `--host` selects the server.
 - **`publish [<public key or file>]`**: one `age1pq1...` key, or the path of a file with exactly one such key; empty lines and lines that start with `#` are ignored. Without an argument, the public key is computed from the private key in the default file of `keygen`; the comment in this file is not used. No or several post-quantum private keys in it exit with `2`. A private key as the argument or in the given file exits with `2` and is not repeated in the message.
 - **`--name <name>`**: 1 to 64 characters (UTF-16 code units) without control characters. Spaces at both ends are removed. Without it, the server chooses the name `Public key`.
 - **`list`**: `ID:`, `Name:`, `Fingerprint:`, and `Created at:` for each key, with an empty line between keys. `--json` prints `{"keys": [{"id", "name", "fingerprint", "createdAt"}]}`, with `createdAt` in milliseconds since 1970. The fingerprint is the SHA-256 hash of the text of the public key in lowercase hexadecimal digits.
@@ -341,7 +335,7 @@ API tokens are a feature of the closed-source server (`secrex.scaletag.top`). Th
 ./secrex inbox --from partner-a.com --json
 ```
 
-- Closed-source server only. `GET /api/secrex/inbox` with an API token, from `SECREX_TOKEN` or saved. Without one, or with a short-lived token (`sxs_`), `--oidc-rule`, or `SECREX_OIDC_RULE`, the command exits with `2` before any request. It changes nothing on the server.
+- Closed-source server only. `GET /api/secrex/inbox` with an API token, from `SECREX_TOKEN` or saved. Without one, the command exits with `2` before any request. It changes nothing on the server.
 - **`--from <text>`**: matches at the start of the sender, or directly after `@`, `.`, or `/`, without regard to case. If the text itself starts with one of these characters, it matches anywhere. The end can be left out.
 - **Output**: a table with at most 79 columns. The ID is always complete, and a long sender is cut off. Control and format characters are removed. Expired secrets are left out, by the clock of this computer. The last line is the `receive` command, with the ID if exactly one secret is shown.
 - **`--json`**: `{"items": [{"id", "from", "sentAt", "expiresAt", "sizeBytes", "hasAttachment"}]}` after the filter, with times in milliseconds since 1970 and complete values. Without results, `items` is `[]`, and the exit code is `0`.
@@ -366,7 +360,7 @@ Every help page goes to stdout with exit code `0`, has lines of at most 80 colum
 ```
 
 - Sends `GET /api/secrex/status`, and with a token that has full access and a usable default private key also `GET /api/secrex/account-keys`. Changes nothing on this computer. The output never has a token, a private key, or the value of an environment variable.
-- **Credential**: chosen as for `send`: `SECREX_OIDC_RULE`, then `SECREX_TOKEN` if it belongs to the host, then the saved token, then guest. A rule is exchanged for a short-lived token first. If `ACTIONS_ID_TOKEN_REQUEST_URL` or `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is missing, only the support of the server is checked, without a credential.
+- **Credential**: chosen as for `send`: `SECREX_TOKEN` if it belongs to the host, then the saved token, then guest.
 - **Key**: the default file of `keygen`. Its public key is compared by its SHA-256 fingerprint.
 - **Open-source server**, or an older closed-source one: `server` is `unsupported`, and the exit code is `0`.
 
@@ -377,13 +371,12 @@ Every help page goes to stdout with exit code `0`, has lines of at most 80 colum
 | `host` | Host name without `https://` |
 | `cliVersion` | Version of this CLI, `dev` if it is not a release |
 | `server` | `supported`, `unsupported` |
-| `credentialSource` | `env_token`, `env_oidc`, `stored_token`, `guest` |
+| `credentialSource` | `env_token`, `stored_token`, `guest` |
 | `credentialValid` | `true`, `false`, or `null` if it was not checked |
-| `scope` | `full`, `send_only`, `oidc`, `guest`, or `null` if it is not known |
+| `scope` | `full`, `send_only`, `guest`, or `null` if it is not known |
 | `localKey` | `{"exists", "path", "fingerprint", "error"}`. `fingerprint` is `null` without a usable key. `error` is present only if the file cannot be used |
 | `cloudKeyMatch` | `matched`, `not_published`, `skipped` (no full access, or no usable key), `unsupported` |
 | `cloudKeyId` | ID of the published key, present only with `matched` |
-| `oidcEnvReady` | `true` or `false`, present only with `env_oidc` |
 
 **Exit codes**: `0` the check was completed, whatever it found; `2` arguments or environment variables; `3` the server could not be reached, reported an error of its own (`5xx`), or sent an invalid answer; `4` the server refused the credential or the request; `6` the saved token could not be read. If the credential is refused, stdout still has the result, with `credentialValid` `false`. In all other failures, stdout is empty.
 
@@ -409,7 +402,6 @@ Writes `secrex <version>` to stdout without any network request. A build that se
 - **Terminal**: stdin, stdout, and stderr must all be terminals. Otherwise the command exits with `2` and `error: secrex -it needs a terminal; see 'secrex --help'`, before it reads the environment or a file.
 - **Mode**: found out locally before every main menu, without a request. `full` needs `secrex.scaletag.top` and a valid token in `SECREX_TOKEN` (if it belongs to this host) or else a saved one. Everything else is `basic`, and the line says why: another `--host`, no token, an invalid `SECREX_TOKEN` or `SECREX_TOKEN_HOST`, or a token file that is damaged or cannot be read. An invalid `SECREX_TOKEN` does not lead to the saved token.
 - **Basic mode** sends as a guest and uses no token. With another `--host`, no saved token is read at all.
-- **OIDC**: the menu ignores `SECREX_OIDC_RULE`.
 - **Token that can only send**: known after `init --send-only`, after `status`, or after the server answers `403` with `token_scope`. The inbox and the public keys then cannot be chosen until another token is used. This is kept only in memory.
 - **Goes on** after `status`, `key list`, `inbox`, `token set`, `token delete`, `init`, and every action that is not confirmed, also after an error of these commands. Their errors do not change the exit code of the menu.
 - **Ends** after `send`, `receive`, `receive --wait`, `keygen`, `key publish`, `key delete`, `revoke`, and `end`, with the exit code of that command.
@@ -435,7 +427,7 @@ Command that updates the CLI: curl -fsSL https://secrex.scaletag.top/cli/install
 | --- | --- | --- |
 | `0` | `ExitOK` | Command completed successfully. |
 | `2` | `ExitUsage` | Invalid arguments, flags, input format, URL/origin/host validation error, or payload limit error. |
-| `3` | `ExitNetwork` | Network, `curl` execution, DNS, TLS/certificate verification, timeout, redirect, or transport error. |
+| `3` | `ExitNetwork` | Network, proxy, DNS, TLS (also without TLS 1.3 and X25519MLKEM768), certificate verification, timeout, redirect, or transport error. |
 | `4` | `ExitServer` | Server business/state error (`401` API token rejected, `403` key is not a preset key of the account, `404`, `409`, `429`, `503`, etc.). |
 | `5` | `ExitCrypto` | AEAD authentication/decryption failure, gzip bomb/decompression failure, bundle integrity error, no matching private key, or wrong passphrase. |
 | `6` | `ExitFile` | Local file I/O error, unreadable or corrupted API token file, permission error, existing output file, symlink rejection, or received content that could not be saved completely. |
@@ -445,14 +437,14 @@ Command that updates the CLI: curl -fsSL https://secrex.scaletag.top/cli/install
 ## Security & Protocol Guarantees
 
 - **Key derivation**: `master = Argon2id(extraction key, salt, m = 64 MiB, t = 3, p = 4, 32 B)` (version `0x13`), where `salt` is the first 16 bytes of `SHA-256("secrex-master-v2:" + ID)` and the ID is used as text. Then `claim = HMAC-SHA-256(master, "secrex-v2-claim")` and `wrapKey = HMAC-SHA-256(master, "secrex-v2-wrap")`. The extraction key is used as its UTF-8 bytes; a random password is the 43-character base64url text of 32 random bytes. The same key gives unrelated values for every ID. Secrets sent by versions with the older HKDF derivation cannot be opened.
-- **Recipient keys**: `master` is 32 random bytes instead of the Argon2id output; `claim` and `wrapKey` are derived from it in the same way. The `recipientEnvelope` is the unpadded base64url of a binary age v1 file (not armored) with one stanza for each public key (`mlkem768x25519`, `X25519`, `ssh-ed25519`, or `ssh-rsa`), whose content is exactly these 32 bytes. It has up to 32,768 bytes before encoding.
+- **Recipient keys**: `master` is 32 random bytes instead of the Argon2id output; `claim` and `wrapKey` are derived from it in the same way. The `recipientEnvelope` is the unpadded base64url of a binary age v1 file (not armored) with one stanza for each public key, whose content is exactly these 32 bytes. `send` writes only `mlkem768x25519` stanzas; `receive` also reads `X25519`, `ssh-ed25519`, and `ssh-rsa`. It has up to 32,768 bytes before encoding.
 - **Encryption (`secrex-v1` wire format)**: AES-256-GCM (`12 B` random nonces, `16 B` tag, length-prefixed big-endian AAD), v2 bundle framing with gzip for text (with v1 and legacy UTF-8 decryption compatibility), v3 for a secret with an attachment (see below), and independent sender revocation (`X-Secrex-Revoke-Verifier`).
 - **Attachments**: the tar.gz is encrypted separately from the body with AES-256-GCM, a random nonce, the key `HMAC-SHA-256(DEK, "secrex-v3-attachment")`, and an AAD with the purpose `attachment`. The body is then a v3 bundle, not compressed, with big-endian lengths: `00 53 58 46 03 00 ff fe`, title length (2 B), text length (4 B), tar.gz length (4 B), SHA-256 of the tar.gz (32 B), title, and text. An attachment that is missing or does not match this is an error, and the secret is not destroyed.
-- **Hardened `curl` transport**: Direct `exec.CommandContext("curl", ...)` with `-q` as `argv[1]`, `CURL_HOME` removed, `--proto =https`, `--proto-redir =https`, `--max-redirs 0` (no `-L`, plus explicit `3xx` rejection), `--tlsv1.2`, `--data-binary @-` (body via stdin), timeouts (120 seconds in total), and a response cap of 9,437,184 bytes. When an API token is used, it and the check value of a preset key are passed to `curl` through stdin (`-K -`), never through arguments or environment variables, and the request body (encrypted content, the recipient address for `--email-to`, `--email`, and `--to`, or the public key for `key publish`) is read from a `0600` temporary file that is removed afterwards.
-- **Allowed requests**: the CLI can only send the methods and paths that it needs, and each has a fixed rule for credentials. Requests for codes, `/unlock`, `/claim`, `/end`, `/revoke`, and the delivery of a public key with `--to` and `--from` can never carry a token. The lookup of public keys can carry an API token or a short-lived token, or none.
+- **Transport**: `net/http` and `crypto/tls` of the Go standard library. TLS 1.3 only, X25519MLKEM768 only, checked again after the handshake, with certificate verification. Redirects are errors. Each request has a new HTTP/1.1 connection, 15 seconds to connect including the TLS handshake, 120 seconds in total, and a response cap of 9,437,184 bytes. Tokens and the check value of a preset key are never in arguments, environment variables of other programs, files, or error messages.
+- **Certificates**: those that the system trusts. On Linux, `SSL_CERT_FILE` and `SSL_CERT_DIR` select others. `CURL_CA_BUNDLE` has no effect.
+- **Proxies**: `HTTPS_PROXY`, then `ALL_PROXY`, each also in lower case, with `http://`, `https://`, `socks5://`, or `socks5h://`; without a type, `http://` applies. Any other type or an invalid address is an error, never a direct connection. The TLS requirements also apply to an `https://` proxy. `NO_PROXY` has domain names, separated by commas or spaces, that are reached directly, together with the names below them; `*` stands for all.
+- **Allowed requests**: the CLI can only send the methods and paths that it needs, and each has a fixed rule for credentials. Requests for codes, `/unlock`, `/claim`, `/end`, `/revoke`, and the delivery of a public key with `--to` and `--from` can never carry a token. The lookup of public keys can carry an API token or none.
 - **Public keys from the server**: with `--to-code` and `--to`, the CLI checks the format of the public key, including the checksum and the ML-KEM coefficients, but it cannot check whose key it is.
-- **Public keys from GitHub**: `curl` is used with the same settings. The address is `https://github.com/`, the checked user name, and `.keys`; no environment variable or option changes it. The request has no credentials.
-- **GitHub Actions OIDC**: the request token goes to `curl` through stdin (`-K -`), and the identity token in the request body, also through stdin. The request to GitHub refuses redirects as well.
 - **Preset key check**: the CLI gets the salt of the account from `GET /api/secrex/preset-keys/salt` and sends the header `X-Secrex-Key-Check` when it creates the secret. The value is the unpadded base64url of PBKDF2-HMAC-SHA-256 (key, salt `secrex-preset-key-v1:<salt as received>`, 600,000 iterations, 32 B). It is kept as confidential as the token.
 - **Zero write on failure**: Full AEAD authentication, bounded decompression, and bundle validation finish in memory before any plaintext is written to stdout or disk. An archive may hold only regular files and folders with safe names, below one top name. Every file is created new inside the chosen directory without following symlinks.
 

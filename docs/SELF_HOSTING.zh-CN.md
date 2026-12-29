@@ -69,6 +69,19 @@ sudo systemctl reload caddy
 curl https://secrex.example.com/readyz
 ```
 
+CLI 只用 TLS 1.3 和密钥交换 X25519MLKEM768 建立连接，所以反向代理必须同时支持这两项：
+
+| 反向代理 | 要求 |
+| --- | --- |
+| Caddy | [2.10.0](https://github.com/caddyserver/caddy/releases/tag/v2.10.0) 或更高版本，默认提供 `x25519mlkem768`。[`tls` 指令](https://caddyserver.com/docs/caddyfile/directives/tls)里的 `curves` 会替换默认列表，写了它就必须包含这一项 |
+| nginx | [用 OpenSSL 3.5 或更高版本构建](https://blog.nginx.org/blog/pqc-nginx)，默认提供 X25519MLKEM768。`ssl_protocols` 必须包含 `TLSv1.3`。`ssl_ecdh_curve` 会替换默认列表，写了它就必须包含 `X25519MLKEM768` |
+
+如果你的电脑上有 OpenSSL 3.5 或更高版本，下面的命令会在 `Negotiated TLS1.3 group: X25519MLKEM768` 这一行显示所用的密钥交换：
+
+```sh
+openssl s_client -connect secrex.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null
+```
+
 如果用 nginx，请设置 `client_max_body_size 10m;`，默认的 1 MB 会拦住较大的附件。不要对请求做跳转或改写，CLI 会拒绝跳转。
 
 如果要使用 `TRUST_PROXY_HOPS`（见[客户端地址](#客户端地址)），nginx 还要设置 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`。Caddy 会自动设置这个请求头。
@@ -132,7 +145,7 @@ docker rm -f secrex
 - 旧版 CLI 打不开新版 CLI 发的带附件的密信。服务器会返回 `426`，密信仍是未打开的状态。
 - 更新之前已经存在服务器上的密信仍然可以打开。
 
-**用公钥发送也需要两者都是新版。** 旧服务器会用 `400` 拒绝 `--to-key` 和 `--to-github`，不会保存任何内容。旧版 CLI 打不开这种密信：它会询问密码，但输入什么都不对，密信仍是未打开的状态。
+**用公钥发送也需要两者都是新版。** 旧服务器会用 `400` 拒绝 `--to-key`，不会保存任何内容。旧版 CLI 打不开这种密信：它会询问密码，但输入什么都不对，密信仍是未打开的状态。
 
 **`secrex receive --wait` 和 `--to-code` 也需要两者都是新版。** 连接旧服务器时，这两条命令都会提示服务器不支持用短码等待密信，不会创建任何内容。其他命令照常可用。旧版 CLI 可以照常使用新服务器。
 
@@ -169,7 +182,8 @@ docker rm -f secrex
 | `403` 或 `Invalid request origin.` | `PUBLIC_ORIGIN` 与 `--host` 使用的域名不一致。 |
 | 发送附件时出现 `413` | 把反向代理的请求大小上限调到 10 MB，并更新服务器和 CLI。 |
 | 发送附件时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
-| 用 `--to-key` 或 `--to-github` 发送时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
+| `this CLI requires TLS 1.3 with X25519MLKEM768` | 反向代理没有同时支持这两项，见[配置 HTTPS](#4-配置-https)。 |
+| 用 `--to-key` 发送时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
 | `this server does not support waiting for a secret with a code` | 服务器版本较旧，请[更新](#更新)。 |
 | 使用的人不多，`--wait` 或 `--to-code` 却出现 `429` | 全部客户端共用了限制。设置 `TRUST_PROXY_HOPS`，见[客户端地址](#客户端地址)。 |
 | `410` 或 `The attachment is no longer available.` | `attachments` 里缺少对应的文件，例如只恢复了数据库。请发件人重新发送。 |

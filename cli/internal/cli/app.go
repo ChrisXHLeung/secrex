@@ -45,7 +45,7 @@ type App struct {
 	sendOnlySeen bool
 }
 
-// NewApp creates a CLI App backed by the given Transport (or CurlTransport if nil).
+// NewApp creates a CLI App backed by the given Transport (or transport.New if nil).
 func NewApp(t transport.Transport) *App {
 	return &App{
 		Client: client.New(t),
@@ -206,6 +206,7 @@ func (a *App) runHelp(args []string) int {
 
 func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 	fs.SetOutput(io.Discard)
+	fs.Var(&refusedFlag{message: oidcRuleFlag + " is not accepted anymore" + removedOIDC}, strings.TrimLeft(oidcRuleFlag, "-"), "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return flag.ErrHelp
@@ -217,6 +218,11 @@ func parseFlags(fs *flag.FlagSet, args []string, subcmd string) error {
 			}
 		})
 		return &Error{Code: ExitUsage, Message: message, Err: err}
+	}
+	if subcmd != "version" { // which uses no credential and no network
+		if err := checkRemovedOIDC(); err != nil {
+			return err
+		}
 	}
 	if fs.NArg() > 0 {
 		// Never echo the arguments: they may be a part of the secret.
@@ -308,10 +314,9 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 	fs.Var(&emailFlags, "email-to", "")
 	emailRecipient := fs.Bool("email", false, "")
 	keyFile := fs.String("key-file", "", "")
-	oidcRule := fs.String("oidc-rule", "", "")
-	var toKeys, toGitHub stringListFlag
+	var toKeys stringListFlag
 	fs.Var(&toKeys, "to-key", "")
-	fs.Var(&toGitHub, "to-github", "")
+	fs.Var(&refusedFlag{message: removedToGitHub}, "to-github", "")
 	var toCodes, toEmails stringListFlag
 	fs.Var(&toCodes, "to-code", "")
 	fs.Var(&toEmails, "to", "")
@@ -349,7 +354,7 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 		}
 	}
 	keys := keySource{file: *keyFile, fileGiven: flagGiven(fs, "key-file"), env: env.key, consequence: nothingCreated}
-	recipients := recipientKeys{keys: toKeys, github: toGitHub}
+	recipients := recipientKeys(toKeys)
 	fromServer := serverKeys{codes: toCodes, emails: toEmails}
 	switch {
 	case *emailRecipient && len(emailFlags) > 0:
@@ -405,23 +410,19 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 
 	var publicKeySet *recipient.PublicKeys
 	if recipients.given() {
-		if publicKeySet, err = recipients.readLocal(a); err != nil {
+		if publicKeySet, err = recipients.read(); err != nil {
 			return err
 		}
 	}
 
 	// Resolve the credentials before reading any input. A broken token file must not fall back to guest.
 	var token sendToken
-	oidc, err := resolveOIDC(origin, *oidcRule, flagGiven(fs, "oidc-rule"), env)
-	if err != nil {
-		return err
-	}
-	if oidc == nil && !env.guest {
+	if !env.guest {
 		if token, err = a.resolveToken(origin, env.token, nothingCreated); err != nil {
 			return err
 		}
 	}
-	if oidc == nil && token.value == "" {
+	if token.value == "" {
 		if emailTo != "" {
 			return needsAccountError(emailFlag+" requires an API token", origin)
 		}
@@ -444,32 +445,16 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 	}
 	var master, envelope []byte
 	defer func() { crypto.Wipe(master) }()
-	encryptForPublicKeys := func() error {
-		var err error
-		if fromServer.given() {
-			if publicKeySet, err = fromServer.fetch(ctx, a, origin, token); err != nil {
-				return err
-			}
-		}
-		if publicKeySet == nil {
-			return nil
-		}
-		kind = publicKeys
-		if err := recipients.addGitHub(ctx, a, publicKeySet); err != nil {
+	// The public keys are complete and known to fit before any content is read.
+	if fromServer.given() {
+		if publicKeySet, err = fromServer.fetch(ctx, a, origin, token); err != nil {
 			return err
 		}
+	}
+	if publicKeySet != nil {
+		kind = publicKeys
 		if master, envelope, err = publicKeySet.NewEnvelope(); err != nil {
 			return &Error{Code: ExitUsage, Message: err.Error() + nothingCreated, Err: err}
-		}
-		return nil
-	}
-	// The public keys are complete and known to fit before any content is read. The exception is --to with OIDC: the
-	// lookup needs the short-lived token, which is exchanged only once and after all content was read, because it expires
-	// soon.
-	lookupAfterSignIn := oidc != nil && fromServer.email != ""
-	if !lookupAfterSignIn {
-		if err := encryptForPublicKeys(); err != nil {
-			return err
 		}
 	}
 
@@ -532,16 +517,6 @@ func (a *App) send(ctx context.Context, args []string, env secretEnv, typedText 
 		defer stop()
 	}
 
-	if oidc != nil {
-		if token, err = a.signInWithOIDC(ctx, *oidc); err != nil {
-			return err
-		}
-	}
-	if lookupAfterSignIn {
-		if err := encryptForPublicKeys(); err != nil {
-			return err
-		}
-	}
 	keyCheck := ""
 	if key != nil {
 		if keyCheck, err = a.presetKeyCheck(ctx, origin, token, key); err != nil {
@@ -723,7 +698,7 @@ func (a *App) printInboxResult(attempted, toEmail, emailed bool) {
 		}
 	case toEmail:
 		fmt.Fprintf(a.stdout(), "Inbox:    Not queued (anonymous send). Share this ID with the recipient.\n")
-		fmt.Fprintf(a.stdout(), "Email:    not sent (no API token or --oidc-rule)\n")
+		fmt.Fprintf(a.stdout(), "Email:    not sent (no API token)\n")
 	}
 }
 
@@ -1285,10 +1260,8 @@ Examples (replace EMAIL, CODE, FILE, FOLDER, and HOST with your values):
 Recipient mode (choose one):
   --to <email>            Public keys of the account with this address
                           (secrex.scaletag.top only; at most 1d)
-  --to-key <key|path>     A public key, or a file with one per line
-  --to-github <user name> Their ssh-ed25519 and ssh-rsa keys on GitHub
-                          --to-key and --to-github can be combined and
-                          repeated
+  --to-key <key|path>     A post-quantum public key (age1pq1...), or a
+                          file with one per line. Can be repeated
   --to-code <code>        The recipient waiting with this code
                           Without any of them: a new random password,
                           or a preset key from --key-file or SECREX_KEY
@@ -1298,8 +1271,8 @@ Notification (optional):
                           no email is sent. The server allows 10 emails
                           in 24 hours
   --email-to <address>    Email the ID to this address (not --to-code)
-                          Both need secrex.scaletag.top and an API token
-                          or --oidc-rule. They cannot be combined
+                          Both need secrex.scaletag.top and an API token.
+                          They cannot be combined
 
 Content:
   --message <text>        Text given as an argument (max 12,000 bytes)
@@ -1319,22 +1292,25 @@ Other flags:
   --password-out <file>   Save the random password to a new 0600 file
   --revoke-out <file>     Save the cancel code to a new 0600 file, for
                           'secrex revoke'
-  --key-file <path|->     Read a preset key of your account
-  --oidc-rule <sxg_...>   GitHub Actions OIDC instead of an API token
+  --key-file <path|->     Read a preset key of your account: 64 characters,
+                          as the website generates them
   --json                  Write a JSON summary to stdout
   -h, --help              Show this help
 
 Credentials:
   An API token comes from SECREX_TOKEN, or from 'secrex init' or
   'secrex token set'. SECREX_TOKEN is for secrex.scaletag.top, or for the
-  host in SECREX_TOKEN_HOST. SECREX_OIDC_RULE is the same as --oidc-rule.
-  Without a token or rule, the secret is sent as a guest. If the server
-  refuses the token, nothing is created.
+  host in SECREX_TOKEN_HOST. Without a token, the secret is sent as a
+  guest. If the server refuses the token, nothing is created.
+
+Connection:
+  Every request needs TLS 1.3 with X25519MLKEM768 key agreement, also in a
+  proxy with https://. HTTPS_PROXY, ALL_PROXY, and NO_PROXY are used.
 
 Not together:
-  --to or --to-code with each other, --to-key, --to-github, --key-file,
-  SECREX_KEY, or --password-out. --to-key or --to-github with --key-file,
-  SECREX_KEY, or --password-out. --to-code with --email or --email-to.
+  --to or --to-code with each other, --to-key, --key-file, SECREX_KEY, or
+  --password-out. --to-key with --key-file, SECREX_KEY, or --password-out.
+  --to-code with --email or --email-to.
   --password-out with a preset key. Each output file must be different.
 
 Exit codes:
@@ -1371,7 +1347,8 @@ Examples (replace SECREX_ID with the 22-character ID you were given):
   secrex receive SECREX_ID --host HOST
 
 How it opens:
-  A secret sent to public keys opens with your private key: --identity,
+  A secret sent to public keys opens with your private key, of the type
+  age1pq1, or the older types age1, Ed25519, or RSA: --identity,
   then SECREX_IDENTITY, then secrex/identity.txt in your configuration
   folder, ~/.ssh/id_ed25519, and ~/.ssh/id_rsa. Otherwise you enter the
   password or preset key: from --key-file, then SECREX_KEY, then a hidden

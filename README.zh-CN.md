@@ -165,19 +165,13 @@ age1pq1EXAMPLE-PUBLIC-KEY-NOT-REAL
 secrex send --to-key partner.pub --attach certificates --host secrex.example.com
 ```
 
-如果收件人在 GitHub 上有 SSH 公钥，知道对方的用户名就够了，收件人也不用运行 `secrex keygen`：
-
-```sh
-secrex send --to-github octocat --attach certificates --host secrex.example.com
-```
-
-这两种情况下，输出里没有密码，而是有一行 `Public keys:`。收件人只需要 ID，运行一条命令，Secrex 会自动找到私钥：
+输出里没有密码，而是有一行 `Public keys:`。收件人只需要 ID，运行一条命令，Secrex 会自动找到私钥：
 
 ```sh
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-`secrex keygen` 生成的是后量子混合密钥（ML-KEM-768 加 X25519）。还支持哪些密钥，以及 Secrex 在哪里找私钥，见[公钥](docs/CLI_GUIDE.zh-CN.md#公钥)。
+`secrex keygen` 生成的是后量子混合密钥（ML-KEM-768 加 X25519）。Secrex 只用这种公钥加密。它在哪里找私钥，见[公钥](docs/CLI_GUIDE.zh-CN.md#公钥)。
 
 ## 撤回密信
 
@@ -234,9 +228,11 @@ flowchart LR
 
 CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后的内容，从来收不到密码。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
 
-使用 `--to-key` 或 `--to-github` 时，用一个随机密钥代替密码。CLI 用收件人的公钥加密这个密钥，Server 转交的是加密后的密钥，只有对应的私钥能解开。
+使用 `--to-key` 时，用一个随机密钥代替密码。CLI 用收件人的公钥加密这个密钥，Server 转交的是加密后的密钥，只有对应的私钥能解开。
 
 使用 `--to-code` 时，公钥由收件人的 `secrex receive --wait` 交给 Server，再由 Server 提供给发件人。CLI 无法核实这个公钥是谁的。见[安全与隐私](docs/SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
+
+CLI 只用 TLS 1.3 和后量子混合密钥交换 X25519MLKEM768 建立连接。它保护哪些部分、不保护哪些部分，见[后量子密码学](docs/SECURITY_MODEL.zh-CN.md#后量子密码学)。
 
 ## 闭源服务 secrex.scaletag.top
 
@@ -249,7 +245,6 @@ CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后
 - **[收件箱](docs/CLI_GUIDE.zh-CN.md#收件箱)**，列出发给账户的未读密信。
 - **[邮件](docs/CLI_GUIDE.zh-CN.md#发邮件给收件人)**，把 ID 发到收件人的邮箱，邮件里没有密码。
 - **[预设 key](docs/CLI_GUIDE.zh-CN.md#使用预设-key)**，约定一个 key，用于多封密信。
-- **GitHub Actions OIDC**，job 里[不用存 token](docs/CI.zh-CN.md#github-actions-里不用存-token) 就能发送。
 - **网站有 9 种语言**，登录时可以选用两步验证。
 
 注册和使用方法见 <https://secrex.scaletag.top/help>。

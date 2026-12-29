@@ -2,7 +2,7 @@
 
 [中文](TROUBLESHOOTING.zh-CN.md) · [Back to the README](../README.md)
 
-Find the message you see, or part of it, and follow the advice next to it. API tokens, preset keys, published public keys, GitHub Actions OIDC, and email exist only on the closed-source server (`secrex.scaletag.top`), not on the open-source server that you run yourself.
+Find the message you see, or part of it, and follow the advice next to it. API tokens, preset keys, published public keys, and email exist only on the closed-source server (`secrex.scaletag.top`), not on the open-source server that you run yourself.
 
 ## Installing
 
@@ -66,13 +66,12 @@ In all of these cases, nothing was sent, or the secret was not opened. Details a
 
 | What you see | What to do |
 | --- | --- |
-| `This server may be an older version that does not support --to-key and --to-github` | The operator of the server must [update it](SELF_HOSTING.md#update). Sending with a password still works. |
-| `no file with this name can be read` | Check the path, or the start of the public key. An SSH key needs quotes. |
-| `this is a private key, not a public key` | Use the public key. For a key from `secrex keygen`, it is in the line that starts with `# public key:`. For an SSH key, it is in the file that ends with `.pub`. |
-| `cannot be used together with other public keys` | Send one secret for the keys that start with `age1pq1`, and another one for the rest. |
+| `This server may be an older version that does not support --to-key` | The operator of the server must [update it](SELF_HOSTING.md#update). Sending with a password still works. |
+| `no file with this name can be read` | Check the path, or the start of the public key, which must be `age1pq1`. |
+| `this is a private key, not a public key` | Use the public key. For a key from `secrex keygen`, it is in the line that starts with `# public key:`. |
+| `only post-quantum public keys (age1pq1...) are accepted` | The recipient creates a key pair with `secrex keygen`. Keys that start with `age1` but not with `age1pq1`, and SSH keys, cannot be used to send anymore. Their private keys still open secrets that were sent to them earlier. |
 | `there are too many public keys` | Send several secrets, each for some of the keys. |
-| `GitHub does not have this user` | Check the user name. |
-| `has no supported public key (ssh-ed25519 or ssh-rsa)` | This GitHub user has no key that Secrex can use. Use another public key of the recipient with `--to-key`. |
+| `--to-github was removed` | The public keys on GitHub are SSH keys. Use `--to-key` with a public key that starts with `age1pq1`. |
 | `already exists and was not changed` after `secrex keygen` | There is a private key at this place already, with its public key in the line that starts with `# public key:`. For another key pair, use `--out`. |
 | `no private key for this secret was found` | Give the file with your private key with `--identity`. The lines above the message say what was tried. |
 | `does not match any public key that this secret was sent to` | Use another private key, or ask the sender which public key was used. |
@@ -90,8 +89,8 @@ Only the closed-source server (`secrex.scaletag.top`) has these. Details are und
 | `secrex send --to` succeeds, but nobody can open the secret | One possible cause: when the secret was sent, there was no account with this email address, or it had published no key, and no key that your account had confirmed for it was used. `secrex send` does not show this. The recipient first publishes a key with `secrex init`, `secrex keygen --publish`, or `secrex key publish`, or [delivers one to your account](CLI_GUIDE.md#deliver-a-public-key-without-an-account), which you confirm. Then send the content again. A confirmed key is used only if you send with a token of your account. |
 | `secrex send --to` succeeds, but the private key of the recipient does not match | One possible cause: your account has confirmed a public key for this address, and the recipient uses a different private key. `secrex send` does not show this. Until the secret expires, the private key that belongs to the confirmed public key can still open it: `secrex receive <ID> --identity <path>`. If the recipient no longer has it, they [deliver a new public key](CLI_GUIDE.md#deliver-a-public-key-without-an-account) from the same address, you confirm it, and then you send the content again. Publishing a key only for their own account does not help, because your account gets only the confirmed key. |
 | `--expires can be at most 1d with --to` | Use `15m`, `1h`, or `1d`, or leave out `--expires`. |
-| `Choose one recipient mode` | Nothing was sent. Use only one of `--to`, `--to-code`, and `--to-key` or `--to-github`. The last two can be used together. |
-| `This server may be an older version that does not support --to with an API token or OIDC` | Nothing was sent. The operator of the server must update it. |
+| `Choose one recipient mode` | Nothing was sent. Use only one of `--to`, `--to-key`, and `--to-code`. |
+| `This server may be an older version that does not support --to with an API token` | Nothing was sent. The operator of the server must update it. |
 | `requires an API token, but none is saved` | Run `secrex init` or `secrex token set`, or set `SECREX_TOKEN`. |
 | `so no secret was created` after `HTTP 401` | The server rejected the token, already when `secrex send --to` got the public keys. The message says how to replace the token. |
 | `this server does not accept this token for getting public keys` | Nothing was sent. The server is an older version. |
@@ -121,10 +120,9 @@ Only the closed-source server (`secrex.scaletag.top`) has these. Details are und
 | `NOT published: account limit 5/5` | The token and the private key are saved. Delete a public key on the public keys page of the website, then run `secrex key publish`. |
 | `identity.txt cannot be used and was not changed` | Nothing was sent. The file does not have exactly one post-quantum private key, which starts with `AGE-SECRET-KEY-PQ-1`. Move the file somewhere else to have a new key created, or use `--send-only`. |
 | `your account already has as many active API tokens as it can have` | Nothing was saved. Revoke a token on the **API tokens** page of the website. |
-| `requires an API token (sxt_); OIDC tokens (sxs_) cannot read inbox` | Nothing was sent. Leave out `--oidc-rule`, unset `SECREX_OIDC_RULE`, and use an API token. |
-| `No waiting items from authenticated senders` | No sender with an account or a rule has sent you a secret with `--to` that is still unread. If you have an ID, `secrex receive` opens the secret. |
+| `No waiting items from authenticated senders` | No sender with an account has sent you a secret with `--to` that is still unread. If you have an ID, `secrex receive` opens the secret. |
 
-## Preset keys and GitHub Actions
+## Preset keys
 
 Only the closed-source server (`secrex.scaletag.top`) has these. In all of these cases, no secret was created.
 
@@ -132,17 +130,12 @@ Only the closed-source server (`secrex.scaletag.top`) has these. In all of these
 | --- | --- |
 | `--key is not accepted` | Use `--key-file` or `SECREX_KEY`, or type the key when asked. If you typed a real key after `--key`, it is now in the history of your terminal, so replace it. |
 | `is a preset key, which requires an API token` | Save a token with `secrex token set`, or unset `SECREX_KEY` to send with a new random password. |
-| `cannot be a preset key` | The message says why. See the [rules](CLI_GUIDE.md#use-a-preset-key). If a key in a file has only allowed characters, save the file as UTF-8 without BOM. |
+| `cannot be a preset key` | The message says why. See the [rules](CLI_GUIDE.md#use-a-preset-key). A key from before the fixed format still opens secrets that were sent with it. To send, generate a new one on the **Preset keys** page of the website. If a key in a file has the right format, save the file as UTF-8 without BOM. |
 | `the key in SECREX_KEY is empty` | In CI, check that the secret with the key exists. To use a random password, do not set the variable at all. |
 | `is not one of the preset keys of your account` | Check the key, or add it on the **Preset keys** page of the website. |
 | `your account has no preset keys` | Add the key on the **Preset keys** page of the website first. |
 | `this server does not support preset keys` | You are using an open-source server. Send without a key of your own. |
 | `too many attempts with a key` | Check the key, wait a while, and send again. |
-| `works only in a GitHub Actions job` | Add `permissions: id-token: write` to the job. Jobs for pull requests from forks usually cannot get it. |
-| `cannot be used together` with `SECREX_TOKEN` | Use either the OIDC rule or the token. |
-| `the server did not accept this job for the OIDC rule` | Compare the rule on the **GitHub Actions** page of the website with the job: rule ID, repository, and branch, tag, or environment. If the rule has an environment, the job needs `environment:` too. |
-| `the server did not accept the identity token of this job` | Check that the job has `permissions: id-token: write`, and run it again to get a new token. The token is made for the address in the message, which must be the address of the server. |
-| `too many failed GitHub Actions sign-ins` | Correct the rule or the job, wait a while, and run it again. |
 
 ## Sending by email
 
@@ -157,7 +150,7 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In the fir
 | `the email was not sent` | Give the link and password to the recipient yourself, in two different ways. |
 | `the email limit has been reached` | The email was not sent. An account can send 10 emails in 24 hours. Give the link and password to the recipient yourself. |
 | `could not be confirmed whether the email was sent` | The email may already be on its way. Ask the recipient before sending again. |
-| The secret was sent, but the recipient got no email, for example with `Email:    not sent (...)` | An email is sent only with `--email` (together with `--to`) or `--email-to`, and with an API token or `--oidc-rule`; `secrex status` shows whether the server accepts them. An account can send 10 emails in 24 hours, and failed and unconfirmed ones count too. The recipient can also open the secret with `secrex receive` and the ID. |
+| The secret was sent, but the recipient got no email, for example with `Email:    not sent (...)` | An email is sent only with `--email` (together with `--to`) or `--email-to`, and with an API token; `secrex status` shows whether the server accepts it. An account can send 10 emails in 24 hours, and failed and unconfirmed ones count too. The recipient can also open the secret with `secrex receive` and the ID. |
 
 ## Reading
 
@@ -192,7 +185,10 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In the fir
 | `This CLI (version ...) needs an update` | Run the install command in the next line, then run the same command again. |
 | `is invalid or has been revoked` in `secrex status` | Create a new token or setup code on the website, then run `secrex token set` or `secrex init`. |
 | `network transport error` | Check your internet connection and try again. If this happened while you were opening a secret, it may already be used up. Try once more; if Secrex then says that it is unavailable, ask the sender for a new one. |
-| `required curl binary was not found in PATH` | Install `curl`. |
+| `TLS handshake failed; this CLI requires TLS 1.3 with X25519MLKEM768` | The server, or a proxy that opens the TLS connection itself, does not support both. The operator of your own server should see [Add HTTPS](SELF_HOSTING.md#4-add-https). |
+| `TLS certificate verification failed` | The certificate is not one that the system trusts, for example behind a proxy with its own certificate. On Linux, `SSL_CERT_FILE` can name a file with the certificate authorities. `CURL_CA_BUNDLE` has no effect. |
+| `the proxy address in`, `the type of the proxy in` | Correct the environment variable that the message names. `http://`, `https://`, `socks5://`, and `socks5h://` work. |
+| `GitHub Actions OIDC was removed` | Leave out `--oidc-rule`, unset `SECREX_OIDC_RULE`, and use an API token in `SECREX_TOKEN`. Nothing was sent. |
 | `Secrex is busy. Try again shortly.` | Wait a moment and run the command again. |
 | `because stdin is not a terminal` | Secrex cannot ask for the password here, for example in a script. Use `--key-file` or `SECREX_KEY`. |
 | `SECREX_ATTACHMENT_PASSWORD is no longer used`, or `was removed, because emails have no attachment anymore` | Emails now contain only the ID. Remove the variable or option. See [Send by email](CLI_GUIDE.md#send-by-email). |
