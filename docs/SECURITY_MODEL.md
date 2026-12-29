@@ -70,7 +70,7 @@ Someone could record data now and try to decrypt it later with a quantum compute
 - **Content for public keys**: `secrex send` encrypts only for keys that start with `age1pq1`, which combine ML-KEM-768 and X25519. The random key of the secret is encrypted with HPKE (RFC 9180) for each public key, and the content with AES-256-GCM. The ID of the secret and the list of encrypted keys are tied to the content, so `secrex receive` notices if either was changed.
 - **The connection of the CLI**: TLS 1.3 with the key exchange X25519MLKEM768. The CLI ends with an error if the other side does not support it.
 - **Passwords**: random passwords, and preset keys that the website or `secrex keygen --preset` generates, have 256 random bits.
-- **Releases of the CLI**: `secrex verify-release` checks the signature of a release, which is made with ML-DSA-65. See [Check a downloaded release](CLI_GUIDE.md#check-a-downloaded-release).
+- **Releases of the CLI**: `secrex verify-release` checks the signature of a release, which is made with ML-DSA-65. The installer checks it too if the computer has an OpenSSL that supports ML-DSA-65; otherwise it says that it did not, and checks only the SHA-256. See [Check a downloaded release](CLI_GUIDE.md#check-a-downloaded-release) and [What the installer does](CLI_GUIDE.md#what-the-installer-does).
 
 It does not cover these parts:
 

@@ -70,7 +70,7 @@ sequenceDiagram
 - **发给公钥的内容**：`secrex send` 只用以 `age1pq1` 开头的公钥加密，这种公钥结合了 ML-KEM-768 和 X25519。密信的随机密钥用 HPKE（RFC 9180）为每个公钥分别加密，内容用 AES-256-GCM 加密。密信的 ID 和这份加密密钥的列表与内容绑定，其中任何一样被改动，`secrex receive` 都会发现。
 - **CLI 的连接**：TLS 1.3 加密钥交换 X25519MLKEM768。对方不支持时，CLI 会报错并结束。
 - **密码**：随机密码，以及网站或 `secrex keygen --preset` 生成的预设 key， 都有 256 个随机二进制位。
-- **CLI 的发布文件**：`secrex verify-release` 核对发布文件的 ML-DSA-65 签名，见[核对下载的发布文件](CLI_GUIDE.zh-CN.md#核对下载的发布文件)。
+- **CLI 的发布文件**：`secrex verify-release` 核对发布文件的 ML-DSA-65 签名。电脑上的 OpenSSL 支持 ML-DSA-65 时，安装程序也会核对它；不支持时，安装程序会提示没有核对，只核对 SHA-256。见[核对下载的发布文件](CLI_GUIDE.zh-CN.md#核对下载的发布文件)和[安装程序做了什么](CLI_GUIDE.zh-CN.md#安装程序做了什么)。
 
 下面这些部分不在保护范围内：
 

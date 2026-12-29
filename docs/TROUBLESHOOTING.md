@@ -17,6 +17,8 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | The install command fails in PowerShell or Command Prompt | Run it in Git Bash or WSL. |
 | `Close every running secrex.exe and try again` | Close other terminals that are running Secrex, then run the install command again. |
 | `SHA-256 mismatch` | The download is damaged or not the expected file. Nothing was installed. Run the install command again. |
+| `the ML-DSA-65 signature of the release was not checked` | The computer has no OpenSSL that supports ML-DSA-65. The installer still checks the SHA-256 and goes on. |
+| `the ML-DSA-65 signature of SHA256SUMS.txt is not valid`, or another message about `SHA256SUMS.txt` | A file of the release could not be downloaded, is damaged, or does not match the installer. Nothing was installed. Run the install command again. |
 
 ## Sending
 
@@ -50,7 +52,7 @@ Details are under [Send with a code](CLI_GUIDE.md#send-with-a-code).
 
 | What you see | What it means and what to do |
 | --- | --- |
-| `incomplete code: copy the whole code` | The code also has a dot and the 64 characters of the fingerprint after its first 12 letters and digits. Copy all of it. No request was sent. If the recipient sees only 12, their CLI is an earlier version. |
+| `incomplete code: the dot and the 64 hexadecimal digits after it are missing` | The code also has a dot and the 64 characters of the fingerprint after its first 12 letters and digits. Copy all of it. No request was sent. If the recipient sees only 12, their CLI is an earlier version. |
 | `does not belong to this code` | The server returned a public key that does not match the fingerprint in the code. Nothing was sent, and the exit code is `5`. |
 | `this code was already used or cancelled, or has expired, or it was never valid on this server` | No secret was created. The recipient runs `secrex receive --wait` again for a new code. If the recipient uses `--host`, use the same one. |
 | `this server does not support waiting for a secret with a code` | The server is an older version, and its operator can [update it](SELF_HOSTING.md#update). Nothing was created. |

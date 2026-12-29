@@ -52,6 +52,40 @@
     return 1
   }
 
+  # download FILE NAME: save FILE of the release as NAME in the work directory.
+  download() {
+    curl --disable --fail --silent --show-error --location --max-redirs 5 \
+      --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --connect-timeout 15 --max-time 300 \
+      "https://github.com/ChrisXHLeung/secrex/releases/download/$release/$1" \
+      > "$work/$2"
+  }
+
+  # Succeeds if there is an OpenSSL that can read the public key of the release. OpenSSL before 3.5
+  # and LibreSSL cannot. OpenSSL runs in the work directory with relative names, like extract_zip.
+  can_verify_signature() {
+    command -v openssl >/dev/null 2>&1 &&
+      (cd "$work" && openssl pkey -pubin -in release.pub.pem -noout) >/dev/null 2>&1
+  }
+
+  # Checks the signature of SHA256SUMS.txt, and that this file and this script agree on the archive.
+  verify_signature() {
+    local sums=SHA256SUMS.txt sig=SHA256SUMS.txt.mldsa65.sig line='' found=0
+    download "$sums" "$sums" || fail "could not download $sums. Nothing was installed."
+    download "$sig" "$sig" || fail "could not download $sig. Nothing was installed."
+    [[ $(($(wc -c < "$work/$sig"))) -eq 3309 ]] ||
+      fail "$sig does not have the 3309 bytes of an ML-DSA-65 signature. Nothing was installed."
+    (cd "$work" && openssl pkeyutl -verify -pubin -inkey release.pub.pem -rawin -in "$sums" \
+      -sigfile "$sig" -pkeyopt context-string:secrex-release-v1) >/dev/null 2>&1 ||
+      fail "the ML-DSA-65 signature of $sums is not valid. Nothing was installed."
+    while IFS= read -r line; do
+      [[ "${line#*  }" == "$asset" ]] || continue
+      [[ "$line" == "$expected  $asset" ]] || fail "$sums has another SHA-256 for $asset than this script. Nothing was installed."
+      found=1
+    done < "$work/$sums"
+    [[ "$found" -eq 1 ]] || fail "$sums does not list $asset. Nothing was installed."
+  }
+
   # Succeeds if directory $1 is an entry of PATH. An existing directory also matches
   # under another spelling, for example through a symlinked home directory.
   on_path() {
@@ -201,6 +235,51 @@
   }
 
   release=secrex-eb0a9d55936e
+  # The ML-DSA-65 key that signs the releases. The same as cli/internal/releaseverify/mldsa65.pub.pem.
+  public_key='-----BEGIN PUBLIC KEY-----
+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
+ZacGQY1F
+-----END PUBLIC KEY-----'
   os=$(uname -s) || fail 'could not detect the operating system.'
   arch=$(uname -m) || fail 'could not detect the machine architecture.'
   # Pinned SHA-256 digests of the release assets.
@@ -256,11 +335,14 @@
   staged="$work/$binary"
 
   printf 'Downloading Secrex CLI (%s)...\n' "$release"
-  curl --disable --fail --silent --show-error --location --max-redirs 5 \
-    --proto '=https' --proto-redir '=https' --tlsv1.2 \
-    --connect-timeout 15 --max-time 300 \
-    "https://github.com/ChrisXHLeung/secrex/releases/download/$release/$asset" \
-    > "$archive" || fail 'could not download the release archive.'
+  download "$asset" "$archive_name" || fail 'could not download the release archive.'
+
+  printf '%s\n' "$public_key" > "$work/release.pub.pem" || fail 'could not write a temporary file.'
+  if can_verify_signature; then
+    verify_signature
+  else
+    printf 'Secrex install: the ML-DSA-65 signature of the release was not checked, because this computer has no OpenSSL that supports it (3.5 or later). Continuing with the SHA-256 in this script.\n' >&2
+  fi
 
   actual=$("${checksum[@]}" < "$archive") || fail 'could not calculate SHA-256.'
   [[ "${actual%% *}" == "$expected" ]] || fail 'SHA-256 mismatch; the archive was not extracted or installed.'

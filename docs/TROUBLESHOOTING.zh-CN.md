@@ -17,6 +17,8 @@
 | 在 PowerShell 或命令提示符里安装失败 | 改在 Git Bash 或 WSL 里运行。 |
 | `Close every running secrex.exe and try again` | 关闭其他正在运行 Secrex 的终端，再重新运行安装命令。 |
 | `SHA-256 mismatch` | 下载的文件损坏，或不是预期的文件。没有安装任何东西。请重新运行安装命令。 |
+| `the ML-DSA-65 signature of the release was not checked` | 这台电脑没有支持 ML-DSA-65 的 OpenSSL。安装程序仍会核对 SHA-256，然后继续安装。 |
+| `the ML-DSA-65 signature of SHA256SUMS.txt is not valid`，或其他提到 `SHA256SUMS.txt` 的提示 | 发布文件没能下载、已损坏，或与安装程序不一致。没有安装任何东西。请重新运行安装命令。 |
 
 ## 发送
 
@@ -50,7 +52,7 @@
 
 | 看到的提示或现象 | 含义和处理方法 |
 | --- | --- |
-| `incomplete code: copy the whole code` | 短码在前 12 个字母和数字之后，还有一个点和 64 个字符的指纹。请复制完整。没有发出任何请求。如果收件人只看到 12 个字符，说明对方的 CLI 是旧版。 |
+| `incomplete code: the dot and the 64 hexadecimal digits after it are missing` | 短码在前 12 个字母和数字之后，还有一个点和 64 个字符的指纹。请复制完整。没有发出任何请求。如果收件人只看到 12 个字符，说明对方的 CLI 是旧版。 |
 | `does not belong to this code` | 服务器给出的公钥和短码里的指纹不一致。没有发送，退出码是 `5`。 |
 | `this code was already used or cancelled, or has expired, or it was never valid on this server` | 没有创建密信。收件人重新运行 `secrex receive --wait`，会得到新的短码。如果收件人用了 `--host`，发件人也要用同样的。 |
 | `this server does not support waiting for a secret with a code` | 服务器版本较旧，管理员可以[更新](SELF_HOSTING.zh-CN.md#更新)。没有创建任何内容。 |

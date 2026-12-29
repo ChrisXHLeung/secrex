@@ -1054,6 +1054,8 @@ rm token.txt
 
 The install command needs no `sudo`. It checks the SHA-256 of the download before installing it.
 
+**Signature of the release.** If the computer has an OpenSSL that supports ML-DSA-65 (3.5 or later), the installer also checks the signature of `SHA256SUMS.txt`, and that this file has the same SHA-256 for the download. If one of these checks fails, nothing is installed. Without such an OpenSSL, for example with the LibreSSL that comes with macOS, it shows that the signature was not checked, and goes on with the SHA-256 that is part of the installer.
+
 **Where Secrex goes.** Only `~/.local/bin` or `~/bin` is used. If you already run Secrex from one of them, that copy is updated. Otherwise the installer uses the one that your terminal already searches for commands (your `PATH`), or `~/.local/bin` if neither is on it. An older copy left in the other folder is removed after the new one is in place.
 
 **What it changes in your settings.** If the folder is not on your `PATH`, the installer adds one line for `~/.local/bin` to the end of these files, unless the line is already there:
