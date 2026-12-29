@@ -5292,11 +5292,13 @@ async function startConnectProxy(targetFor) {
   const sockets = new Set();
   const track = socket => {
     sockets.add(socket);
+    socket.on('error', () => {});
     socket.once('close', () => sockets.delete(socket));
     return socket;
   };
   const server = http.createServer((req, res) => { res.writeHead(405); res.end(); });
   server.on('connection', track);
+  server.on('clientError', (_err, socket) => socket.destroy());
   server.on('connect', (req, clientSocket, head) => {
     connects++;
     track(clientSocket);
@@ -6028,6 +6030,7 @@ async function startReleaseServer() {
   const sockets = new Set();
   const track = socket => {
     sockets.add(socket);
+    socket.on('error', () => {});
     socket.once('close', () => sockets.delete(socket));
     return socket;
   };
@@ -6036,6 +6039,8 @@ async function startReleaseServer() {
   const server = https.createServer({
     key: read(join(root, 'release.key')), cert: read(join(root, 'release.pem')), minVersion: 'TLSv1.3',
   }, (req, res) => {
+    req.on('error', () => {});
+    res.on('error', () => {});
     const entryLog = {
       method: req.method, host: req.headers.host || '', url: req.url,
       hasAuth: req.headers.authorization !== undefined,
@@ -6070,6 +6075,8 @@ async function startReleaseServer() {
   });
   server.on('connection', track);
   server.on('secureConnection', track);
+  server.on('clientError', (_err, socket) => socket.destroy());
+  server.on('tlsClientError', (_err, socket) => socket.destroy());
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
@@ -6267,9 +6274,15 @@ async function updateSelfRefused() {
     // D5.2: connect timeout (15s DefaultConnectTimeout via hanging CONNECT proxy; sockets closed cleanly in finally).
     const holdSockets = new Set();
     const holdProxy = http.createServer((req, res) => { res.writeHead(405); res.end(); });
-    holdProxy.on('connection', s => { holdSockets.add(s); s.once('close', () => holdSockets.delete(s)); });
+    holdProxy.on('connection', s => {
+      holdSockets.add(s);
+      s.on('error', () => {});
+      s.once('close', () => holdSockets.delete(s));
+    });
+    holdProxy.on('clientError', (_err, s) => s.destroy());
     holdProxy.on('connect', (_req, clientSocket) => {
       holdSockets.add(clientSocket);
+      clientSocket.on('error', () => {});
       clientSocket.once('close', () => holdSockets.delete(clientSocket));
       // Intentionally never reply to CONNECT so Go's 15s DefaultConnectTimeout fires.
     });
