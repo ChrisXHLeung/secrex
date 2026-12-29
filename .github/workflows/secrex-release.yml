@@ -286,6 +286,11 @@ jobs:
           fi
 
           old_seq=""
+          old_list="$(mktemp)"
+          if ! gh api --paginate "repos/ChrisXHLeung/secrex/releases?per_page=100" --jq '.[] | .tag_name as $tag | .assets[]? | select(.name | test("^secrex_.*_release\\.txt$")) | "\($tag)\t\(.name)"' > "$old_list"; then
+            echo "::error::Could not list previous releases; refusing to treat that as the first sequenced release."
+            exit 1
+          fi
           while IFS=$'\t' read -r old_tag old_name; do
             [[ -n "$old_tag" && -n "$old_name" ]] || continue
             old_dir="$(mktemp -d)"
@@ -300,7 +305,8 @@ jobs:
             if [[ -z "$old_seq" ]] || greater_seq "$old_value" "$old_seq"; then
               old_seq="$old_value"
             fi
-          done < <(gh api --paginate "repos/ChrisXHLeung/secrex/releases?per_page=100" --jq '.[] | .tag_name as $tag | .assets[]? | select(.name | test("^secrex_.*_release\\.txt$")) | "\($tag)\t\(.name)"')
+          done < "$old_list"
+          rm -f -- "$old_list"
           if [[ -z "$old_seq" ]]; then
             echo "No previous secrex_*_release.txt; first sequenced release uses RELEASE_SEQ=${RELEASE_SEQ}."
           else
@@ -435,11 +441,35 @@ jobs:
             "repos/ChrisXHLeung/secrex/contents/cli/internal/releaseverify/mldsa65.pub.pem?ref=${TARGET_SHA}" \
             > dist/mldsa65.pub.pem
           echo "5d61f847f9bc963d1914b3f91b7b9db1cb89da386f670e7dc1d1ef4302a214f6  dist/mldsa65.pub.pem" | sha256sum -c
-          if gh release view "$TAG" --repo ChrisXHLeung/secrex >/dev/null 2>&1; then
-            if gh release view "$TAG" --repo ChrisXHLeung/secrex --json assets --jq '.assets[].name' | grep -qx 'SHA256SUMS.txt.mldsa65.sig'; then
-              echo "::error::SHA256SUMS.txt.mldsa65.sig already exists on ${TAG}; refusing to overwrite it."
-              exit 1
+          release_state() {
+            local out http code=0
+            out="$(mktemp)"
+            set +e
+            gh api -i "repos/ChrisXHLeung/secrex/releases/tags/${TAG}" >"$out" 2>&1
+            code=$?
+            set -e
+            http="$(awk '/^HTTP/{s=$2} END{print s}' "$out")"
+            if [[ "$http" == 404 ]]; then
+              rm -f -- "$out"
+              printf absent
+              return 0
             fi
+            if [[ "$code" -ne 0 || "$http" != 200 ]]; then
+              echo "::error::Could not read release ${TAG} (HTTP ${http:-none}, exit ${code})." >&2
+              rm -f -- "$out"
+              return 1
+            fi
+            if grep -q 'SHA256SUMS.txt.mldsa65.sig' "$out"; then
+              printf signed
+            else
+              printf unsigned
+            fi
+            rm -f -- "$out"
+          }
+          state="$(release_state)" || exit 1
+          if [[ "$state" == signed ]]; then
+            echo "::error::SHA256SUMS.txt.mldsa65.sig already exists on ${TAG}; refusing to overwrite it."
+            exit 1
           fi
 
       - name: Sign SHA256SUMS.txt
@@ -541,9 +571,35 @@ jobs:
             -in "${DIST_DIR}/SHA256SUMS.txt" -sigfile "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" \
             -pkeyopt context-string:secrex-release-v1
 
+          release_state() {
+            local out http code=0
+            out="$(mktemp)"
+            set +e
+            gh api -i "repos/ChrisXHLeung/secrex/releases/tags/${TAG}" >"$out" 2>&1
+            code=$?
+            set -e
+            http="$(awk '/^HTTP/{s=$2} END{print s}' "$out")"
+            if [[ "$http" == 404 ]]; then
+              rm -f -- "$out"
+              printf absent
+              return 0
+            fi
+            if [[ "$code" -ne 0 || "$http" != 200 ]]; then
+              echo "::error::Could not read release ${TAG} (HTTP ${http:-none}, exit ${code})." >&2
+              rm -f -- "$out"
+              return 1
+            fi
+            if grep -q 'SHA256SUMS.txt.mldsa65.sig' "$out"; then
+              printf signed
+            else
+              printf unsigned
+            fi
+            rm -f -- "$out"
+          }
           refuse_existing_signature() {
-            if gh release view "$TAG" --repo ChrisXHLeung/secrex >/dev/null 2>&1 \
-              && gh release view "$TAG" --repo ChrisXHLeung/secrex --json assets --jq '.assets[].name' | grep -qx 'SHA256SUMS.txt.mldsa65.sig'; then
+            local state
+            state="$(release_state)" || exit 1
+            if [[ "$state" == signed ]]; then
               echo "::error::SHA256SUMS.txt.mldsa65.sig already exists on ${TAG}; refusing to overwrite it."
               exit 1
             fi
@@ -563,7 +619,8 @@ jobs:
           \`\`\`
           EOF
 
-          if gh release view "$TAG" --repo ChrisXHLeung/secrex >/dev/null 2>&1; then
+          state="$(release_state)" || exit 1
+          if [[ "$state" != absent ]]; then
             EXISTING_SHA="$(gh api "repos/ChrisXHLeung/secrex/git/ref/tags/${TAG}" --jq '.object.sha')"
             EXISTING_TYPE="$(gh api "repos/ChrisXHLeung/secrex/git/ref/tags/${TAG}" --jq '.object.type')"
             if [[ "$EXISTING_TYPE" == "tag" ]]; then
