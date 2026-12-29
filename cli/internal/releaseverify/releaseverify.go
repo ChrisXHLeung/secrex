@@ -189,6 +189,20 @@ func VerifyFiles(publicKey []byte, dir, tag string, files []string) ([]string, e
 	return names, nil
 }
 
+// ListedFiles returns the names in SumsFile without reading any of these files. As in VerifyFiles, the signature must be
+// valid and every name must belong to the tag.
+func ListedFiles(publicKey []byte, dir, tag string) ([]string, error) {
+	entries, err := signedEntries(publicKey, dir, tag)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.name
+	}
+	return names, nil
+}
+
 // signedEntries returns the content of SumsFile if its signature is valid and all names belong to the tag.
 func signedEntries(publicKey []byte, dir, tag string) ([]entry, error) {
 	if !tagFormat.MatchString(tag) {

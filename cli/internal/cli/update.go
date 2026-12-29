@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"syscall"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/releaseverify"
@@ -83,13 +84,15 @@ func (a *App) runUpdate(ctx context.Context, args []string) error {
 
 	update := releaseDownload{a: a, folder: folder, tag: latest}
 	remote, err := update.info(ctx)
+	if errors.Is(err, errNoSequence) && ctx.Err() == nil {
+		return newerInstalled(latest + " (it has no sequence number)")
+	}
 	if err != nil {
 		return stoppedUpdate(ctx, err)
 	}
 	switch {
 	case remote.Sequence < installed:
-		// The install command would replace the installed version with the older one.
-		return &Error{Code: ExitCrypto, Message: "installed version " + version + " is newer than the current latest release " + latest + nothingChanged}
+		return newerInstalled(latest)
 	case remote.Sequence == installed:
 		return updateError(ExitCrypto, "the latest release "+latest+" has the same sequence number as the installed version "+version+nothingChanged, nil)
 	}
@@ -125,6 +128,12 @@ func (a *App) updateResult(text, done string) error {
 	return nil
 }
 
+// newerInstalled is the error for a verified release that is older than this program. It does not show the install command,
+// which would replace the installed version with the older one.
+func newerInstalled(latest string) error {
+	return &Error{Code: ExitCrypto, Message: "installed version " + version + " is newer than the current latest release " + latest + nothingChanged}
+}
+
 // stoppedUpdate explains an error before anything was replaced.
 func stoppedUpdate(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
@@ -148,7 +157,12 @@ type releaseDownload struct {
 	tag    string
 }
 
-// info downloads the signed list of the files and what the release says about itself.
+// errNoSequence indicates a verified release from before sequence numbers. It is older than any program that can update
+// itself.
+var errNoSequence = errors.New("the release has no sequence number")
+
+// info downloads the signed list of the files and what the release says about itself. Only a list with a valid signature
+// and names that all belong to the tag can lead to errNoSequence. If the list has InfoFile, a release without it is invalid.
 func (d releaseDownload) info(ctx context.Context) (releaseverify.Info, error) {
 	if err := d.save(ctx, releaseverify.SumsFile, releaseverify.MaxSumsBytes); err != nil {
 		return releaseverify.Info{}, err
@@ -156,8 +170,15 @@ func (d releaseDownload) info(ctx context.Context) (releaseverify.Info, error) {
 	if err := d.save(ctx, releaseverify.SignatureFile, releaseverify.SignatureBytes); err != nil {
 		return releaseverify.Info{}, err
 	}
+	listed, err := releaseverify.ListedFiles(releaseverify.PublicKeyPEM(), d.folder, d.tag)
+	if err != nil {
+		return releaseverify.Info{}, err
+	}
 	name := releaseverify.InfoFile(d.tag)
-	err := d.verified(ctx, name, releaseverify.MaxInfoBytes)
+	if !slices.Contains(listed, name) {
+		return releaseverify.Info{}, errNoSequence
+	}
+	err = d.verified(ctx, name, releaseverify.MaxInfoBytes)
 	var network *transport.Error
 	if errors.As(err, &network) && network.StatusCode == http.StatusNotFound {
 		return releaseverify.Info{}, fmt.Errorf("%w: the release %s has no file %s", releaseverify.ErrInvalid, d.tag, name)
