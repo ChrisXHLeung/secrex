@@ -2758,6 +2758,19 @@ function placeFor(key) {
   return Object.assign(item, { master });
 }
 
+// Puts a secret for an SSH public key on the mock server, using filippo.io/age/agessh via tests/seal-ssh.go.
+let sshSealer;
+function placeForSSH(publicKey) {
+  if (!sshSealer) {
+    sshSealer = join(root, `seal-ssh${exe}`);
+    goBuild(sshSealer, resolve('tests/seal-ssh.go'), 'cli');
+  }
+  const master = randomBytes(32);
+  const item = place({ text: messageText, key: master });
+  item.share.recipientEnvelope = execFileSync(sshSealer, [publicKey], { input: master }).toString('base64url');
+  return item.id;
+}
+
 // Sends a secret to public keys and returns its ID.
 async function sendTo(home, ...keys) {
   const result = await send(home, A, [...toKeys(...keys), '--json']);
@@ -2956,16 +2969,16 @@ async function receiveWithPrivateKey() {
   }, result);
 
   for (const [name, prepare] of [
-    ['identity.txt from keygen', async own => (await postQuantumKey(own)).publicKey],
+    ['identity.txt from keygen', async own => sendTo(home, (await postQuantumKey(own)).publicKey)],
     ...[['id_ed25519', ed25519], ['id_rsa', rsa]].map(([file, key]) => [`~/.ssh/${file}`, own => {
       const folder = join(own.tmp, '..', '.ssh');
       mkdirSync(folder);
       writeFileSync(join(folder, file), key.privateKey, { mode: 0o600 });
-      return key.publicKey;
+      return placeForSSH(key.publicKey);
     }]),
   ]) {
     const own = makeHome(`default-${name.replace(/\W+/g, '-')}`);
-    const id = await sendTo(home, await prepare(own));
+    const id = await prepare(own);
     result = await run(own, ['receive', id, ...at(A)]);
     check(`default place: ${name}`, { ...good, stdout: messageText }, { ...sent(result), stdout: result.stdout }, result);
   }
@@ -3015,7 +3028,7 @@ async function notOpenedWithPrivateKey() {
 async function lockedPrivateKey() {
   const { locked } = testKeys();
   const home = makeHome('identity-locked');
-  const id = await sendTo(home, locked.publicKey);
+  const id = placeForSSH(locked.publicKey);
   const args = ['receive', id, ...at(A), '--identity', locked.file];
   const name = 'the private key from --identity';
   let result = await run(home, args);
@@ -3877,7 +3890,7 @@ async function initFails() {
     ['token_limit', [409, { error: 'token_limit' }], 4,
       server(409, 'your account already has as many active API tokens as it can have; revoke one on the website')],
     ['429 with Retry-After', [429, { error: 'rate_limited' }, { 'retry-after': '90' }], 4, `${server(429, 'too many requests')}; try again in 90 seconds`],
-    ['302 redirect', [302, '', { location: `https://${A}/moved` }], 3, 'network transport error: HTTP redirects are forbidden (HTTP 302)'],
+    ['302 redirect', [302, '', { location: `https://${A}/moved` }], 3, 'network transport error: HTTP redirects are forbidden (HTTP 302)', true],
     ['connection dropped', 'drop', 3, 'network transport error: the connection was closed before the response was complete', true],
     ['503', [503, { error: 'mock failure' }], 4, server(503, 'the server has a problem'), true],
     ['201 with an invalid token', [201, { ...answered, token: 'sxt_short' }], 3, 'invalid response from server to the setup code', true],
@@ -4073,7 +4086,7 @@ async function accountEmail() {
   result = await sendIt(home, '--to', typed);
   check('an older server refuses the address', {
     exit_code: 4, requests: lookedUp(['create', A, 'token A', 400]), stdout: '', stderr: 'error: server error (HTTP 400): Invalid Secrex request. This server '
-      + `may be an older version that does not support --to with an API token or OIDC. If so, it must be updated first. No secret was created.\n${skew.accounts}`,
+      + `may be an older version that does not support --to with an API token. If so, it must be updated first. No secret was created.\n${skew.accounts}`,
   }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 }
 
@@ -4193,7 +4206,6 @@ async function helpText() {
     revoke_usage: pages.get('revoke').startsWith('Usage:\n'),
     send_quota: sendHelp.includes('10 emails') && sendHelp.includes('24 hours'),
     v2_input_wording: rootHelp.includes('Esc goes back one screen. b does the same in a numbered list')
-      && sendHelp.includes('Their ssh-ed25519 and ssh-rsa keys on GitHub')
       && itHelp.includes('How will they open it?')
       && itHelp.includes('Esc                  Go back one screen, also from a field and typed text')
       && itHelp.includes('With TERM=dumb'),
@@ -5003,6 +5015,7 @@ async function interactiveMenu() {
     { text: 'Step 1/3: How will they open it?', times: 2, send: '3\r' },
     { text: 'Their public key, or a file with one public key per line:', send: 'b\r' },
     { text: 'Step 2/3: What do you send?', times: 3, send: '\x1b' },
+    { text: 'Their public key, or a file with one public key per line:', times: 2, send: '\x1b' },
     { text: 'Step 1/3: How will they open it?', times: 3, send: 'b\r' },
     { text: 'q) Quit', times: 2, send: '2\r' },
     { text: '1) Open by ID or link', send: '1\r' },
@@ -5189,7 +5202,7 @@ async function pqcTransportRefused() {
     const port = server.address().port;
     const proxy = await startConnectProxy(() => ['127.0.0.1', port]);
     try {
-      const result = await send(home, A, [], { env: { HTTPS_PROXY: proxy.url } });
+      const result = await send(home, A, [], { env: { HTTPS_PROXY: proxy.url, NO_PROXY: '' } });
       check(name, { exit_code: 3, requests: 0, stdout: '', stderr: expectedError }, {
         exit_code: result.exit_code, requests: serverRequests, stdout: result.stdout, stderr: result.stderr,
       }, result);
@@ -5206,7 +5219,7 @@ async function proxyTransport() {
   try {
     for (const [name, envVar] of [['HTTPS_PROXY CONNECT', 'HTTPS_PROXY'], ['ALL_PROXY CONNECT', 'ALL_PROXY']]) {
       proxy.reset();
-      const result = await send(home, A, [], { env: { [envVar]: proxy.url } });
+      const result = await send(home, A, [], { env: { [envVar]: proxy.url, NO_PROXY: '' } });
       check(name, { ...created(A, 'none'), connects: 1, stderr: '' }, {
         ...sent(result), connects: proxy.connects(), stderr: result.stderr,
       }, result);
@@ -5214,7 +5227,7 @@ async function proxyTransport() {
   } finally {
     await proxy.close();
   }
-  const unsupported = await send(home, A, [], { env: { HTTPS_PROXY: 'ftp://127.0.0.1:8080' } });
+  const unsupported = await send(home, A, [], { env: { HTTPS_PROXY: 'ftp://127.0.0.1:8080', NO_PROXY: '' } });
   check('unsupported proxy scheme does not connect directly', {
     exit_code: 3, requests: [], stdout: '',
     stderr: 'error: network transport error: the type of the proxy in HTTPS_PROXY is not supported; use http://, https://, socks5://, or socks5h://\n',
