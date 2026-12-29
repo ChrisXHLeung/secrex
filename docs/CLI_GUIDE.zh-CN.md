@@ -29,7 +29,7 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 装好后会看到类似下面的内容：
 
 ```text
-Downloading Secrex CLI (secrex-d0294ea6c7b4)...
+Downloading Secrex CLI (secrex-5f0be98ffa8d)...
 Verified the ML-DSA-65 signature of the release
 Installed Secrex CLI at /home/alex/.local/bin/secrex
 Installed secrex-verify at /home/alex/.local/bin/secrex-verify
