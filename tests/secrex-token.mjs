@@ -2808,7 +2808,7 @@ async function keygen() {
   result = await run(home, ['keygen']);
   check('an existing file is not overwritten', {
     exit_code: 6, stdout: '', unchanged: true,
-    stderr: `error: ${path} already exists and was not changed; no key was created; use --out <file> to save a new key somewhere else\n`,
+    stderr: `error: ${path} already exists and was not changed; no key was created; use --out <file> to save a new key somewhere else. This command submits its public key to someone else:\n  secrex key publish --to <their email> --from <your email>\n`,
   }, { exit_code: result.exit_code, stdout: result.stdout, unchanged: read(path, 'utf8') === original, stderr: result.stderr }, result);
 
   const empty = makeHome('keygen-stdout');
@@ -3374,10 +3374,20 @@ async function keygenPublish() {
     exit_code: 6, requests: [], stdout: '', unchanged: true,
   }, { ...sent(result), stdout: result.stdout, unchanged: read(presetFile, 'utf8').trim() === savedPreset }, result);
 
-  result = await run(home, ['keygen', '--preset', '--publish']);
-  check('keygen --preset with --publish refused', {
-    exit_code: 2, requests: [], stdout: '', stderr: 'error: --preset can be used only with --out or --stdout; no key was created\n',
-  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  for (const [name, args, stderr] of [
+    ['keygen --preset with --publish refused', ['keygen', '--preset', '--publish'],
+      'error: --preset can be used only with --out or --stdout; no key was created\n'],
+    ['keygen --preset with --replace refused', ['keygen', '--preset', '--replace'],
+      'error: --preset can be used only with --out or --stdout; no key was created\n'],
+    ['keygen --replace without --publish refused', ['keygen', '--replace'],
+      'error: keygen accepts --replace only together with --publish; no key was created\n'],
+    ['keygen --publish --replace with --out refused', ['keygen', '--publish', '--replace', '--out', presetFile, '--to', 'owner@example.com', '--from', 'me@example.com'],
+      'error: --replace and --out cannot be used together; no key was created\n'],
+  ]) {
+    result = await run(home, args);
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
 }
 
 async function manageKeys() {
@@ -3429,24 +3439,41 @@ async function sentToAccount() {
   const sendIt = (from, args, options) => run(from, ['send', ...at(A), '--message-file', 'message', ...to, ...args], options);
   const lookup = auth => ['lookup', A, auth, 200];
 
-  // Non-TTY without saved pin or --expect-fingerprint is refused with exit 2 and zero create.
-  let result = await sendIt(guestHome, []);
-  check('non-TTY first --to without pin or --expect-fingerprint refused', {
-    exit_code: 2, requests: [lookup('none')], stdout: '',
-    has_hint: true,
+  // D5: non-TTY --to without --expect-fingerprint encrypts and creates without prompting or saving pins.
+  let result = await sendIt(guestHome, ['--json']);
+  check('D5: non-TTY --to without --expect-fingerprint succeeds and saves no pin', {
+    exit_code: 0, requests: [lookup('none'), ['create', A, 'none', 201]],
+    encrypted_for: ['pq256', 'pq256'], stderr: '', pins_saved: false,
   }, {
-    ...sent(result), stdout: result.stdout,
-    has_hint: result.stderr.includes('no fingerprint is saved') && result.stderr.includes('--expect-fingerprint'),
+    ...sent(result), encrypted_for: encryptedFor(createBody()), stderr: result.stderr,
+    pins_saved: existsSync(pinDirOf(guestHome)) && readdirSync(pinDirOf(guestHome)).length > 0,
   }, result);
 
-  // Non-TTY with wrong --expect-fingerprint is hard-refused with exit 5 and zero create.
-  result = await sendIt(guestHome, ['--expect-fingerprint', sha256Hex(thirdKey.publicKey)]);
-  check('non-TTY wrong --expect-fingerprint refused', {
-    exit_code: 5, requests: [lookup('none')], stdout: '', mismatch: true,
+  // S4: wrong --expect-fingerprint is hard-refused with exit 5, zero create and zero email.
+  result = await sendIt(home, [...emailTo, '--expect-fingerprint', sha256Hex(thirdKey.publicKey)]);
+  check('S4: wrong --expect-fingerprint refused with zero create and zero email', {
+    exit_code: 5, requests: [lookup('token A')], stdout: '', mismatch: true,
   }, {
     ...sent(result), stdout: result.stdout,
     mismatch: result.stderr.includes('does not match --expect-fingerprint'),
   }, result);
+
+  // S4: partial --expect-fingerprint (only 1 of 2 keys) is hard-refused with exit 5, zero create and zero email.
+  result = await sendIt(home, [...emailTo, '--expect-fingerprint', sha256Hex(keys[0].publicKey)]);
+  check('S4: partial --expect-fingerprint refused with zero create and zero email', {
+    exit_code: 5, requests: [lookup('token A')], stdout: '', mismatch: true, shows_unknown: true,
+  }, {
+    ...sent(result), stdout: result.stdout,
+    mismatch: result.stderr.includes('does not match --expect-fingerprint'),
+    shows_unknown: result.stderr.includes(showFingerprint(sha256Hex(keys[1].publicKey))),
+  }, result);
+
+  // S4: empty --expect-fingerprint "" exits 2 before any request.
+  result = await sendIt(home, [...emailTo, '--expect-fingerprint', '']);
+  check('S4: empty --expect-fingerprint refused before lookup', {
+    exit_code: 2, requests: [], stdout: '',
+    stderr: `error: --expect-fingerprint: a fingerprint has 64 hexadecimal digits, with or without spaces between them; ${nothingCreated}\n`,
+  }, { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 
   // Non-TTY with matching --expect-fingerprint succeeds and saves NO local pin record.
   const spacedFp = showFingerprint(sha256Hex(keys[0].publicKey)).toUpperCase();
@@ -3476,81 +3503,50 @@ async function sentToAccount() {
     }, result);
   }
 
-  // TTY pin flow: decline -> exit 2 & no pin; confirm -> exit 0 & 0600 pin; second send -> silent;
-  // reduced keys -> ok; added unknown key -> exit 5 zero create; pin list/delete -> resets; corrupt pin -> exit 6.
-  const pinHome = await homeWith('to-account-pin', tokenA);
-  const declineRes = await terminal(pinHome, ['send', ...at(A), '--message-file', 'message', ...to], [
-    { text: 'Does the recipient have all of these fingerprints? [y/N]:', send: 'n\r' },
-  ]);
-  check('TTY first --to declined saves no pin', {
-    exit_code: 2, requests: [lookup('token A')], out_of_band_hint: true, pins_saved: false,
+  // D5: TTY --to without --expect-fingerprint succeeds without [y/N] prompt and creates no pins/.
+  const ttyHome = await homeWith('to-account-tty', tokenA);
+  const ttyRes = await terminal(ttyHome, ['send', ...at(A), '--message-file', 'message', ...to], []);
+  check('D5: TTY --to without --expect-fingerprint succeeds with no [y/N] prompt and no pins/', {
+    exit_code: 0, requests: [lookup('token A'), ['create', A, 'token A', 201]],
+    no_yn_prompt: true, pins_dir_exists: false,
   }, {
-    ...sent(declineRes),
-    out_of_band_hint: declineRes.screen.includes('another channel') && declineRes.screen.includes(showFingerprint(sha256Hex(keys[0].publicKey))),
-    pins_saved: existsSync(pinDirOf(pinHome)) && readdirSync(pinDirOf(pinHome)).length > 0,
-  }, declineRes);
+    ...sent(ttyRes),
+    no_yn_prompt: !ttyRes.screen.includes('[y/N]') && !ttyRes.screen.includes('Does the recipient have all of these fingerprints'),
+    pins_dir_exists: existsSync(pinDirOf(ttyHome)),
+  }, ttyRes);
 
-  const confirmRes = await terminal(pinHome, ['send', ...at(A), '--message-file', 'message', ...to], [
-    { text: 'Does the recipient have all of these fingerprints? [y/N]:', send: 'y\r' },
-  ]);
-  const pinFiles = existsSync(pinDirOf(pinHome)) ? readdirSync(pinDirOf(pinHome)) : [];
-  const pinPath = pinFiles[0] ? join(pinDirOf(pinHome), pinFiles[0]) : '';
-  check('TTY first --to confirmed writes 0600 pin', {
-    exit_code: 0, requests: [lookup('token A'), ['create', A, 'token A', 201]], pin_count: 1,
-    pin_mode: windows ? 'not applicable' : '600', saved_note: true,
+  // S4: secrex pin / help pin / pin --help all exit 2 with removal message.
+  const pinRemovedErr = "error: pin was removed: 'secrex send --to' no longer saves or checks fingerprints; use --expect-fingerprint\n";
+  for (const [name, args] of [
+    ['S4: secrex pin removed', ['pin']],
+    ['S4: secrex pin list removed', ['pin', 'list', ...at(A)]],
+    ['S4: secrex help pin removed', ['help', 'pin']],
+    ['S4: secrex pin --help removed', ['pin', '--help']],
+  ]) {
+    result = await run(ttyHome, args);
+    check(name, { exit_code: 2, requests: [], stdout: '', stderr: pinRemovedErr },
+      { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
+  }
+
+  // S5: pre-existing matching, mismatched, and corrupt legacy pins/ files are neither read nor modified.
+  const legacyHome = await homeWith('to-account-legacy-pins', tokenA);
+  const legacyPinDir = pinDirOf(legacyHome);
+  mkdirSync(legacyPinDir, { recursive: true });
+  const legacyFiles = [
+    ['match.json', JSON.stringify({ email: recipient, host: A, fingerprints: keys.map(k => sha256Hex(k.publicKey)) })],
+    ['mismatch.json', JSON.stringify({ email: recipient, host: A, fingerprints: [sha256Hex(thirdKey.publicKey)] })],
+    ['corrupt.json', '{corrupt'],
+  ];
+  for (const [fname, content] of legacyFiles) writeFileSync(join(legacyPinDir, fname), content);
+  const legacyRes = await sendIt(legacyHome, ['--json']);
+  const legacyAfter = readdirSync(legacyPinDir).sort().map(fname => [fname, read(join(legacyPinDir, fname), 'utf8')]);
+  check('S5: legacy pins/ (matching, mismatched, corrupt) ignored and untouched', {
+    exit_code: 0, requests: [lookup('token A'), ['create', A, 'token A', 201]],
+    files_unchanged: true,
   }, {
-    ...sent(confirmRes), pin_count: pinFiles.length,
-    pin_mode: pinPath ? (windows ? 'not applicable' : (statSync(pinPath).mode & 0o777).toString(8)) : 'missing',
-    saved_note: confirmRes.screen.includes('Fingerprints saved on this computer.'),
-  }, confirmRes);
-
-  // Second send with same keys succeeds silently without prompt (even non-TTY).
-  result = await sendIt(pinHome, ['--json']);
-  check('second --to with saved pin succeeds silently', {
-    exit_code: 0, requests: [lookup('token A'), ['create', A, 'token A', 201]], stderr: '',
-  }, { ...sent(result), stderr: result.stderr }, result);
-
-  // Reduced known key set succeeds.
-  directory = { [recipient]: [keys[0].publicKey] };
-  result = await sendIt(pinHome, ['--json']);
-  check('--to with fewer known keys succeeds', {
-    exit_code: 0, requests: [lookup('token A'), ['create', A, 'token A', 201]], encrypted_for: ['pq256'],
-  }, { ...sent(result), encrypted_for: encryptedFor(createBody()) }, result);
-
-  // Added unknown key hard-rejects with exit 5 and zero create.
-  directory = { [recipient]: [keys[0].publicKey, thirdKey.publicKey] };
-  result = await sendIt(pinHome, []);
-  check('--to with added unknown key hard-rejected', {
-    exit_code: 5, requests: [lookup('token A')], stdout: '', mentions_pin: true,
-  }, { ...sent(result), stdout: result.stdout, mentions_pin: result.stderr.includes('does not match the saved fingerprints') && result.stderr.includes('secrex pin delete') }, result);
-  directory = { [recipient]: keys.map(({ publicKey }) => publicKey) };
-
-  // secrex pin list / --json / delete / reset.
-  const listRes = await run(pinHome, ['pin', 'list', ...at(A)]);
-  const listJson = await run(pinHome, ['pin', 'list', '--json', ...at(A)]);
-  const parsedPins = listJson.exit_code === 0 ? JSON.parse(listJson.stdout) : null;
-  check('secrex pin list and --json', {
-    exit_code: 0, json_exit: 0, requests: [], shows_email: true, pin_count: 1, fp_count: 2,
-  }, {
-    exit_code: listRes.exit_code, json_exit: listJson.exit_code, requests: sent(listJson).requests,
-    shows_email: listRes.stdout.includes(`Email: ${recipient}`) && listRes.stdout.includes(showFingerprint(sha256Hex(keys[0].publicKey))),
-    pin_count: parsedPins?.pins?.length ?? -1, fp_count: parsedPins?.pins?.[0]?.fingerprints?.length ?? -1,
-  }, listRes);
-
-  // Corrupt pin file -> exit 6 on send --to and pin list, zero create.
-  if (pinPath) writeFileSync(pinPath, '{corrupt');
-  const corruptSend = await sendIt(pinHome, []);
-  const corruptList = await run(pinHome, ['pin', 'list', ...at(A)]);
-  check('corrupt pin record exits 6', {
-    send_exit: 6, list_exit: 6, requests: [],
-  }, { send_exit: corruptSend.exit_code, list_exit: corruptList.exit_code, requests: sent(corruptList).requests }, corruptSend);
-
-  // secrex pin delete removes the record, then non-TTY --to requires confirmation again (exit 2).
-  const delRes = await run(pinHome, ['pin', 'delete', recipient, ...at(A)]);
-  const afterDel = await sendIt(pinHome, []);
-  check('secrex pin delete resets confirmation', {
-    delete_exit: 0, after_exit: 2, after_requests: [lookup('token A')],
-  }, { delete_exit: delRes.exit_code, after_exit: afterDel.exit_code, after_requests: sent(afterDel).requests }, delRes);
+    ...sent(legacyRes),
+    files_unchanged: isDeepStrictEqual(legacyAfter, [...legacyFiles].sort(([a], [b]) => a.localeCompare(b))),
+  }, legacyRes);
 
   const invalidKey = `the server returned an invalid public key for ${recipient}; ${nothingCreated}`;
   for (const [name, found, status, message, answers = {}, hint = ''] of [
@@ -3625,11 +3621,319 @@ async function deliverKey() {
       shown: showsPart(result, privateKey) },
   }, result);
 
-  // In a terminal, where the prompt would be visible.
-  result = await terminal(guestHome, [...args, '--message'], []);
+  // With --out pointing to an existing file, --message is not prompted and the file is unchanged (exit 6).
+  result = await terminal(guestHome, [...args, '--message', '--out', path], []);
   const exists = 'already exists and was not changed; no key was created; use --out <file> to save a new key somewhere else';
-  check('keygen --publish --message with an existing file does not ask for the message', { exit_code: 6, requests: [], shown: [exists], unchanged: true },
+  check('keygen --publish --out --message with an existing file does not ask for the message', { exit_code: 6, requests: [], shown: [exists], unchanged: true },
     { ...sent(result), shown: shownOn(result, [exists, messagePrompt]), unchanged: read(path, 'utf8') === original }, result);
+}
+
+async function keygenPublishExisting() {
+  const modeOf = file => (windows ? 'not applicable' : (statSync(file).mode & 0o777).toString(8));
+  const backupsIn = dir => readdirSync(dir).filter(f => /^identity\.txt\.old-\d{8}T\d{6}Z(?:-\d+)?$/.test(f)).sort();
+  const unwrap = s => s.replace(/\r?\n/g, '');
+  const baseArgs = ['keygen', '--publish', ...deliverTo, ...at(A)];
+
+  // D1: TTY with valid existing P -> invalid input re-prompts, Enter reuses P (before --message),
+  // public key is derived from private key (not from comment), P bytes & mtime unchanged, stdout has only public key;
+  // explicit '1' also reuses P.
+  const d1Home = makeHome('kp-d1');
+  const d1Key = await postQuantumKey(d1Home);
+  const d1Path = identityOf(d1Home);
+  const d1Dir = join(d1Path, '..');
+  // Tamper the # public key comment to prove the submitted public key is derived from the private key.
+  writeFileSync(d1Path, read(d1Path, 'utf8').replace(/^# public key: .*$/m, '# public key: tampered-comment'), { mode: 0o600 });
+  const d1Orig = read(d1Path, 'utf8');
+  const d1Mtime = statSync(d1Path).mtimeMs;
+  const d1Out = join(root, 'cases', 'kp-d1-stdout.txt');
+  mkdirSync(join(root, 'cases'), { recursive: true });
+  let res = await terminal(d1Home, [...baseArgs, '--message'], [
+    { text: 'Choose [1]:', send: '9\r' },
+    { text: 'Type one of the choices above.', send: '\r' },
+    { text: messagePrompt, send: 'hello d1\r' },
+  ], {}, { redirect: { stdout: d1Out } });
+  const d1ChoiceIdx = res.screen.indexOf('Choose [1]:');
+  const d1MsgIdx = res.screen.indexOf(messagePrompt);
+  check('D1: TTY invalid choice re-prompts, Enter reuses P before --message, derives pubkey, P unchanged', {
+    exit_code: 0, requests: submitted(202), body: true, stdout_only_pub: true,
+    has_reprompt: true, choice_before_message: true, kept_note: true,
+    unchanged: true, mtime_unchanged: true, backups: [], private_leaked: false,
+  }, {
+    ...sent(res),
+    body: isDeepStrictEqual(submitBody(), { to: owner, from: claimant, publicKey: d1Key.publicKey, message: 'hello d1' }),
+    stdout_only_pub: read(d1Out, 'utf8') === `${d1Key.publicKey}\n`,
+    has_reprompt: res.screen.includes('Type one of the choices above.'),
+    choice_before_message: d1ChoiceIdx >= 0 && d1MsgIdx > d1ChoiceIdx,
+    kept_note: unwrap(res.screen).includes(`Private key: kept in ${d1Path} (not changed)`),
+    unchanged: read(d1Path, 'utf8') === d1Orig,
+    mtime_unchanged: statSync(d1Path).mtimeMs === d1Mtime,
+    backups: backupsIn(d1Dir),
+    private_leaked: showsPart(res, d1Key.privateKey) || requests.some(({ raw }) => contains(raw, d1Key.privateKey)),
+  }, res);
+
+  const d1OutOne = join(root, 'cases', 'kp-d1-one-stdout.txt');
+  res = await terminal(d1Home, baseArgs, [{ text: 'Choose [1]:', send: '1\r' }], {}, { redirect: { stdout: d1OutOne } });
+  check('D1: TTY choice 1 reuses P without changing bytes or mtime', {
+    exit_code: 0, requests: submitted(202), stdout_only_pub: true, unchanged: true, mtime_unchanged: true, backups: [],
+  }, {
+    ...sent(res), stdout_only_pub: read(d1OutOne, 'utf8') === `${d1Key.publicKey}\n`,
+    unchanged: read(d1Path, 'utf8') === d1Orig, mtime_unchanged: statSync(d1Path).mtimeMs === d1Mtime,
+    backups: backupsIn(d1Dir),
+  }, res);
+
+  // D2 + Q1: Encrypt a secret for oldKey before replacing; TTY choice 2 backs up old key (0600), writes new key (0600),
+  // submits new public key; then default receive fails (exit 5, secret preserved) and receive --identity <backup> succeeds (exit 0).
+  const d2Home = makeHome('kp-d2');
+  const d2Old = await postQuantumKey(d2Home);
+  const d2Path = identityOf(d2Home);
+  const d2Dir = join(d2Path, '..');
+  const d2OldBytes = read(d2Path, 'utf8');
+  const q1SecretId = await sendTo(d1Home, d2Old.publicKey);
+  const d2Out = join(root, 'cases', 'kp-d2-stdout.txt');
+  res = await terminal(d2Home, baseArgs, [{ text: 'Choose [1]:', send: '2\r' }], {}, { redirect: { stdout: d2Out } });
+  const d2Backups = backupsIn(d2Dir);
+  const d2BackupPath = d2Backups[0] ? join(d2Dir, d2Backups[0]) : '';
+  const d2NewPub = existsSync(d2Out) ? read(d2Out, 'utf8').trim() : '';
+  const d2NewBytes = choosePrivate(read(d2Path, 'utf8'));
+  const d2NewPriv = d2NewBytes.trim().split('\n').at(-1);
+  check('D2: TTY choice 2 backs up old key (0600), replaces P (0600), submits new public key', {
+    exit_code: 0, requests: submitted(202), backup_count: 1, backup_matches_old: true,
+    new_pub_valid: true, new_pub_different: true, submitted_new_pub: true,
+    has_old_saved: true, has_new_saved: true, has_about_old: true,
+    new_mode: windows ? 'not applicable' : '600', backup_mode: windows ? 'not applicable' : '600',
+    private_leaked: false,
+  }, {
+    ...sent(res),
+    backup_count: d2Backups.length,
+    backup_matches_old: d2BackupPath !== '' && read(d2BackupPath, 'utf8') === d2OldBytes,
+    new_pub_valid: postQuantum.test(d2NewPub),
+    new_pub_different: d2NewPub !== d2Old.publicKey,
+    submitted_new_pub: isDeepStrictEqual(submitBody(), { to: owner, from: claimant, publicKey: d2NewPub }),
+    has_old_saved: unwrap(res.screen).includes(`Old private key: saved to ${d2BackupPath}`),
+    has_new_saved: unwrap(res.screen).includes(`Private key: saved to ${d2Path}`),
+    has_about_old: res.screen.includes('About the old key pair:'),
+    new_mode: modeOf(d2Path),
+    backup_mode: d2BackupPath ? modeOf(d2BackupPath) : 'missing',
+    private_leaked: showsPart(res, d2Old.privateKey) || showsPart(res, d2NewPriv)
+      || requests.some(({ raw }) => containsAny(raw, [d2Old.privateKey, d2NewPriv])),
+  }, res);
+
+  const q1Fail = await run(d2Home, ['receive', q1SecretId, ...at(A)]);
+  const q1FailReqs = sent(q1Fail).requests;
+  const q1Ok = await run(d2Home, ['receive', q1SecretId, '--identity', d2BackupPath, ...at(A)]);
+  check('Q1: secret for old key fails with new default key (exit 5, preserved) and opens with backup (exit 0)', {
+    default_exit: 5, default_not_claimed: true, default_no_plaintext: true,
+    backup_exit: 0, backup_stdout: messageText,
+  }, {
+    default_exit: q1Fail.exit_code,
+    default_not_claimed: !q1FailReqs.some(([action]) => action === 'claim'),
+    default_no_plaintext: !q1Fail.stdout.includes(messageText.trim()),
+    backup_exit: q1Ok.exit_code,
+    backup_stdout: q1Ok.stdout,
+  }, q1Ok);
+
+  // D3: TTY choice 3, b, Ctrl+C, and EOF all exit 2 with zero requests, P unchanged, no backup.
+  const d3Home = makeHome('kp-d3');
+  await postQuantumKey(d3Home);
+  const d3Path = identityOf(d3Home);
+  const d3Dir = join(d3Path, '..');
+  const d3Orig = read(d3Path, 'utf8');
+  for (const [label, sendKey, expectedMsg] of [
+    ['choice 3', '3\r', 'error: canceled; no key was created or submitted'],
+    ['choice b', 'b\r', 'error: canceled; no key was created or submitted'],
+    ['Ctrl+C', '\x03', 'error: input canceled; no key was created or submitted'],
+    ['EOF', windows ? '\x1a\r' : '\x04', 'error: input ended before the text was finished; no key was created or submitted'],
+  ]) {
+    res = await terminal(d3Home, baseArgs, [{ text: 'Choose [1]:', send: sendKey }]);
+    check(`D3: TTY ${label} cancels with exit 2, zero requests, P unchanged`, {
+      exit_code: 2, requests: [], has_msg: true, unchanged: true, backups: [],
+    }, {
+      ...sent(res), has_msg: unwrap(res.screen).includes(expectedMsg),
+      unchanged: read(d3Path, 'utf8') === d3Orig, backups: backupsIn(d3Dir),
+    }, res);
+  }
+
+  // D4: Non-TTY default reuse (0), --replace with existing P (0), --replace when P is missing (0).
+  const d4Home = makeHome('kp-d4');
+  const d4Key = await postQuantumKey(d4Home);
+  const d4Path = identityOf(d4Home);
+  const d4Dir = join(d4Path, '..');
+  const d4Orig = read(d4Path, 'utf8');
+  res = await run(d4Home, baseArgs);
+  check('D4: non-TTY reuses existing P by default', {
+    exit_code: 0, requests: submitted(202), stdout: `${d4Key.publicKey}\n`,
+    kept_note: true, unchanged: true, backups: [],
+  }, {
+    ...sent(res), stdout: res.stdout,
+    kept_note: res.stderr.includes(`Private key: kept in ${d4Path} (not changed)`),
+    unchanged: read(d4Path, 'utf8') === d4Orig, backups: backupsIn(d4Dir),
+  }, res);
+
+  res = await run(d4Home, ['keygen', '--publish', '--replace', ...deliverTo, ...at(A)]);
+  const d4Backups = backupsIn(d4Dir);
+  const d4NewPub = res.stdout.trim();
+  choosePrivate(read(d4Path, 'utf8'));
+  check('D4: non-TTY --replace backs up and replaces existing P', {
+    exit_code: 0, requests: submitted(202), backup_count: 1,
+    backup_matches_old: true, new_different: true, submitted_new: true,
+  }, {
+    ...sent(res), backup_count: d4Backups.length,
+    backup_matches_old: d4Backups[0] ? read(join(d4Dir, d4Backups[0]), 'utf8') === d4Orig : false,
+    new_different: postQuantum.test(d4NewPub) && d4NewPub !== d4Key.publicKey,
+    submitted_new: submitBody().publicKey === d4NewPub,
+  }, res);
+
+  const d4Empty = makeHome('kp-d4-empty');
+  const d4EmptyPath = identityOf(d4Empty);
+  res = await run(d4Empty, ['keygen', '--publish', '--replace', ...deliverTo, ...at(A)]);
+  const d4EmptyPub = res.stdout.trim();
+  if (existsSync(d4EmptyPath)) choosePrivate(read(d4EmptyPath, 'utf8'));
+  check('D4: --replace when P does not exist creates new key without backup', {
+    exit_code: 0, requests: submitted(202), file_exists: true,
+    valid_pub: true, backups: [], saved_note: true,
+  }, {
+    ...sent(res), file_exists: existsSync(d4EmptyPath),
+    valid_pub: postQuantum.test(d4EmptyPub) && submitBody().publicKey === d4EmptyPub,
+    backups: existsSync(join(d4EmptyPath, '..')) ? backupsIn(join(d4EmptyPath, '..')) : [],
+    saved_note: res.stderr.includes(`Private key: saved to ${d4EmptyPath} (0600)`),
+  }, res);
+
+  // S1: Unusable P (corrupt, non-PQ, multiple different PQ keys, symlink, directory) -> exit 6, zero requests, no prompt, unchanged.
+  const extraPq1 = pqKeyPair();
+  const extraPq2 = pqKeyPair();
+  for (const [label, setupCase, expectedErr, verifyUnchanged] of [
+    ['corrupt file', p => { writeFileSync(p, 'not a private key\n'); }, 'cannot be used and was not changed',
+      p => read(p, 'utf8') === 'not a private key\n'],
+    ['non-PQ age key', p => { writeFileSync(p, `${ageKeyPair().privateKey}\n`); }, 'cannot be used and was not changed',
+      p => read(p, 'utf8').startsWith('AGE-SECRET-KEY-1')],
+    ['multiple different PQ keys', p => { writeFileSync(p, `${extraPq1.privateKey}\n${extraPq2.privateKey}\n`); },
+      'cannot be used and was not changed',
+      p => read(p, 'utf8') === `${extraPq1.privateKey}\n${extraPq2.privateKey}\n`],
+    ['directory', p => { mkdirSync(p); }, 'is not a regular file and was not changed',
+      p => lstatSync(p).isDirectory()],
+    ['symlink', p => {
+      const target = join(p, '..', 'real-key.txt');
+      writeFileSync(target, `${extraPq1.privateKey}\n`);
+      symlinkSync(target, p, 'file');
+    }, 'is not a regular file and was not changed', p => lstatSync(p).isSymbolicLink()],
+  ]) {
+    const s1Home = makeHome(`kp-s1-${label.replaceAll(' ', '-')}`);
+    const s1Path = identityOf(s1Home);
+    mkdirSync(join(s1Path, '..'), { recursive: true });
+    setupCase(s1Path);
+    res = await terminal(s1Home, baseArgs, []);
+    check(`S1: unusable P (${label}) exits 6 without prompt or request`, {
+      exit_code: 6, requests: [], has_err: true, no_prompt: true, unchanged: true,
+    }, {
+      ...sent(res), has_err: unwrap(res.screen).includes(expectedErr),
+      no_prompt: !res.screen.includes('Choose [1]:'),
+      unchanged: verifyUnchanged(s1Path),
+    }, res);
+  }
+
+  // S2: Backup or replace failure -> exit 6, zero submit, old key still usable.
+  const s2Home = makeHome('kp-s2');
+  const s2Key = await postQuantumKey(s2Home);
+  const s2Path = identityOf(s2Home);
+  const s2Dir = join(s2Path, '..');
+  const s2Orig = read(s2Path, 'utf8');
+  let s2Fail;
+  if (windows) {
+    const psScript = [
+      '$ErrorActionPreference = "Stop";',
+      '$fs = [System.IO.File]::Open($env:SECREX_LOCK_PATH, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read);',
+      '[Console]::Out.WriteLine("READY");',
+      '[Console]::Out.Flush();',
+      '[void][Console]::In.ReadLine();',
+      '$fs.Close();',
+    ].join(' ');
+    const locker = spawn('powershell', ['-NoProfile', '-Command', psScript], {
+      cwd: work, env: { ...process.env, SECREX_LOCK_PATH: s2Path }, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let lockerOut = '';
+    let lockerErr = '';
+    locker.stderr.on('data', d => { lockerErr += d.toString(); });
+    try {
+      await new Promise((resolveReady, rejectReady) => {
+        const onData = d => { lockerOut += d.toString(); if (lockerOut.includes('READY')) { cleanup(); resolveReady(); } };
+        const onClose = code => { cleanup(); rejectReady(Error(`S2 Windows locker exited early (code=${code}): ${lockerErr.trim()}`)); };
+        const onErr = err => { cleanup(); rejectReady(err); };
+        const cleanup = () => { locker.stdout.off('data', onData); locker.off('close', onClose); locker.off('error', onErr); };
+        locker.stdout.on('data', onData);
+        locker.once('close', onClose);
+        locker.once('error', onErr);
+      });
+      s2Fail = await run(s2Home, ['keygen', '--publish', '--replace', ...deliverTo, ...at(A)]);
+    } finally {
+      const closed = locker.exitCode !== null || locker.signalCode !== null ? Promise.resolve() : once(locker, 'close');
+      try { locker.stdin.end(); } catch {}
+      const timer = setTimeout(() => { try { locker.kill(); } catch {} }, 5000);
+      await closed;
+      clearTimeout(timer);
+    }
+  } else {
+    chmodSync(s2Dir, 0o555);
+    try {
+      s2Fail = await run(s2Home, ['keygen', '--publish', '--replace', ...deliverTo, ...at(A)]);
+    } finally {
+      chmodSync(s2Dir, 0o700);
+    }
+  }
+  const s2FailReqs = sent(s2Fail).requests;
+  const s2StillUsable = await run(s2Home, ['key', 'publish', ...deliverTo, ...at(A)]);
+  check('S2: backup/replace failure exits 6 with zero submit and old key still usable', {
+    fail_exit: 6, fail_requests: [], has_err: true, unchanged: true,
+    usable_exit: 0, usable_pub: true,
+  }, {
+    fail_exit: s2Fail.exit_code, fail_requests: s2FailReqs,
+    has_err: windows ? s2Fail.stderr.includes('cannot save the new private key in') : s2Fail.stderr.includes('cannot back up'),
+    unchanged: read(s2Path, 'utf8') === s2Orig,
+    usable_exit: s2StillUsable.exit_code,
+    usable_pub: submitBody().publicKey === s2Key.publicKey,
+  }, s2Fail);
+
+  // S3: Replace + submit 503 -> exit 4, new key at P, old key in backup, retry key publish submits same new key (0);
+  // Reuse + submit 503 -> exit 4, does not say "The key pair was created".
+  const s3Home = makeHome('kp-s3-replace');
+  const s3Old = await postQuantumKey(s3Home);
+  const s3Path = identityOf(s3Home);
+  const s3Dir = join(s3Path, '..');
+  const s3OldBytes = read(s3Path, 'utf8');
+  replies = { submit: [503, { error: 'service_unavailable' }] };
+  const s3Fail = await run(s3Home, ['keygen', '--publish', '--replace', ...deliverTo, ...at(A)]);
+  const s3NewPub = s3Fail.stdout.trim();
+  const s3Backups = backupsIn(s3Dir);
+  const s3BackupPath = s3Backups[0] ? join(s3Dir, s3Backups[0]) : '';
+  choosePrivate(read(s3Path, 'utf8'));
+  const s3FailReqs = sent(s3Fail).requests;
+  replies = {};
+  const s3Retry = await run(s3Home, ['key', 'publish', ...deliverTo, ...at(A)]);
+  check('S3: replace submit 503 exits 4, preserves new key and backup, retry key publish submits same new key', {
+    fail_exit: 4, fail_requests: submitted(503), has_saved_msg: true, has_retry_cmd: true,
+    backup_matches_old: true, new_different: true, retry_exit: 0, retry_same_pub: true,
+  }, {
+    fail_exit: s3Fail.exit_code, fail_requests: s3FailReqs,
+    has_saved_msg: s3Fail.stderr.includes(`The new private key is saved in ${s3Path}, and the old one in ${s3BackupPath}`),
+    has_retry_cmd: s3Fail.stderr.includes('secrex key publish'),
+    backup_matches_old: s3BackupPath !== '' && read(s3BackupPath, 'utf8') === s3OldBytes,
+    new_different: postQuantum.test(s3NewPub) && s3NewPub !== s3Old.publicKey,
+    retry_exit: s3Retry.exit_code,
+    retry_same_pub: submitBody().publicKey === s3NewPub,
+  }, s3Fail);
+
+  const s3ReuseHome = makeHome('kp-s3-reuse');
+  await postQuantumKey(s3ReuseHome);
+  const s3ReusePath = identityOf(s3ReuseHome);
+  replies = { submit: [503, { error: 'service_unavailable' }] };
+  const s3ReuseFail = await run(s3ReuseHome, baseArgs);
+  replies = {};
+  check('S3: reuse submit 503 exits 4 without "The key pair was created"', {
+    exit_code: 4, requests: submitted(503), not_changed_msg: true, no_created_msg: true,
+  }, {
+    ...sent(s3ReuseFail),
+    not_changed_msg: s3ReuseFail.stderr.includes(`The private key in ${s3ReusePath} was not changed`),
+    no_created_msg: !s3ReuseFail.stderr.includes('The key pair was created'),
+  }, s3ReuseFail);
 }
 
 async function deliverMessage() {
@@ -4226,7 +4530,7 @@ async function helpText() {
     sections: [
       ['1 Send:', ['send']],
       ['2 Receive:', ['receive', 'inbox']],
-      ['3 Account:', ['status', 'token', 'init', 'key', 'pin', 'keygen']],
+      ['3 Account:', ['status', 'token', 'init', 'key', 'keygen']],
       ['4 More:', ['revoke', 'end', 'version', 'update', 'verify-release']],
     ],
   }, {
@@ -4266,7 +4570,7 @@ async function helpText() {
     }, result);
   }
 
-  const topics = ['init', 'send', 'inbox', 'receive', 'status', 'token', 'key', 'pin', 'keygen', 'end', 'revoke', 'verify-release', 'update', 'version', '-it'];
+  const topics = ['init', 'send', 'inbox', 'receive', 'status', 'token', 'key', 'keygen', 'end', 'revoke', 'verify-release', 'update', 'version', '-it'];
   const pages = new Map([['root', rootHelp]]);
   const pageIssues = [];
   const shortHelp = await run(corrupt, ['-h']);
@@ -4302,14 +4606,14 @@ async function helpText() {
   const updateCodes = exitCodesOf(pages.get('update'));
   const sendHelp = pages.get('send');
   const itHelp = pages.get('-it');
-  check('all 16 help pages fit 80 columns and list exit codes', {
-    issues: [], over80: [], missing_exit_codes: [],
+  check('Q2: all 15 help pages fit 80 columns and list exit codes', {
+    page_count: 15, issues: [], over80: [], missing_exit_codes: [],
     token_no_3_or_4: true, inbox_has_2_3_4_6: true, update_codes: ['0', '2', '3', '5', '6', '130'],
     end_usage: true, revoke_usage: true, send_quota: true,
     version_update_hint: true, verify_file_flag: true,
     v2_input_wording: true,
   }, {
-    issues: pageIssues, over80, missing_exit_codes: missingExitCodes,
+    page_count: pages.size, issues: pageIssues, over80, missing_exit_codes: missingExitCodes,
     token_no_3_or_4: !tokenCodes.includes('3') && !tokenCodes.includes('4'),
     inbox_has_2_3_4_6: ['2', '3', '4', '6'].every(code => inboxCodes.includes(code)),
     update_codes: updateCodes,
@@ -4326,7 +4630,7 @@ async function helpText() {
 
   for (const [name, args, stderr] of [
     ['help unknown topic', ['help', 'not-a-command'],
-      'error: unknown help topic (use init, send, inbox, receive, status, token, key, pin, keygen, end, revoke, verify-release, update, version, or -it)\n'],
+      'error: unknown help topic (use init, send, inbox, receive, status, token, key, keygen, end, revoke, verify-release, update, version, or -it)\n'],
     ['help with two topics', ['help', 'send', 'receive'], 'error: help accepts at most one subcommand\n'],
     ['--update extra positional argument', ['--update', 'extra-arg'],
       'error: update does not accept positional arguments\n'],
@@ -4891,7 +5195,6 @@ async function interactiveMenu() {
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'y\r' },
-    { text: 'Does the recipient have all of these fingerprints? [y/N]:', send: 'y\r' },
   ], {}, { cwd: menuDir });
   const afterExit7 = result.screen.slice(result.screen.lastIndexOf('Choose [n]:'));
   const separateIdx = afterExit7.indexOf('Template for a new, separate send (replace the words in capitals):');
@@ -4899,9 +5202,12 @@ async function interactiveMenu() {
   check('exit 7: secret created, email failed', {
     exit_code: 7,
     requests: [['lookup', defaultHost, 'token A', 200], ['create', defaultHost, 'token A', 201], ['email', defaultHost, 'token A', 503]],
+    no_fp_prompt: true, pins_dir_exists: false,
     handover_note: true, separate_template: true, placeholders_only: true, token_shown: false, body_shown: false, ...terminalClean,
   }, {
     ...sent(result),
+    no_fp_prompt: !result.screen.includes('Does the recipient have all of these fingerprints'),
+    pins_dir_exists: existsSync(pinDirOf(tokenHome)),
     handover_note: afterExit7.includes('The secret was created. Give the recipient the ID above.')
       && !afterExit7.includes('Do not send it again'),
     separate_template: separateIdx >= 0 && templatePart.includes('secrex send --to EMAIL --email --expires 1d --message-file FILE'),
@@ -6605,23 +6911,28 @@ async function updateSelfFiles() {
 }
 
 function docs() {
+  const pinUsageRe = /secrex pin (?:list|delete|--help)/;
   for (const [readme, guide, patterns] of [
     ['README.md', 'docs/CLI_GUIDE.md',
       { guest: /sent as a guest/, host: /sent only to the host it was saved for/, password: /never needs your account password/,
-        pin: /secrex pin/, verify: /secrex verify-release/, preset: /keygen --preset/ }],
+        expect_fingerprint: /--expect-fingerprint/, verify: /secrex verify-release/, preset: /keygen --preset/ }],
     ['README.zh-CN.md', 'docs/CLI_GUIDE.zh-CN.md',
       { guest: /访客（guest）/, host: /只会发往保存时对应的服务器/, password: /不需要你的账户密码/,
-        pin: /secrex pin/, verify: /secrex verify-release/, preset: /keygen --preset/ }],
+        expect_fingerprint: /--expect-fingerprint/, verify: /secrex verify-release/, preset: /keygen --preset/ }],
   ]) {
     for (const [file, all] of [
       [readme, { set: /secrex token set/, id: /Secret ID:/ }],
       [guide, { status: /secrex token status/, delete: /secrex token delete/, ...patterns }],
     ]) {
       const content = read(file, 'utf8');
-      check(file, Object.fromEntries(Object.keys(all).map(key => [key, true])),
-        Object.fromEntries(Object.entries(all).map(([key, pattern]) => [key, pattern.test(content)])));
+      check(file, { ...Object.fromEntries(Object.keys(all).map(key => [key, true])), no_pin_usage: true },
+        { ...Object.fromEntries(Object.entries(all).map(([key, pattern]) => [key, pattern.test(content)])), no_pin_usage: !pinUsageRe.test(content) });
     }
   }
+  const cliReadme = read('cli/README.md', 'utf8');
+  check('Q2: cli/README.md has --expect-fingerprint and no secrex pin usage',
+    { expect_fingerprint: true, no_pin_usage: true },
+    { expect_fingerprint: cliReadme.includes('--expect-fingerprint'), no_pin_usage: !pinUsageRe.test(cliReadme) });
 }
 
 // [shard, name, checks] in the order in which they run. Each group is in one shard, chosen so that all shards take about
@@ -6672,6 +6983,7 @@ const groups = [
   [3, 'D2 public keys of an account', manageKeys],
   [3, 'D3 send --to', sentToAccount],
   [3, 'D4 deliver a public key without an account', deliverKey],
+  [3, 'D4b keygen --publish existing key (D1-D4, S1-S3, Q1)', keygenPublishExisting],
   [3, 'D5 message with a delivered public key', deliverMessage],
   [1, 'D6 delivery is refused before any request', deliverRefused],
   [1, 'D7 delivery fails', deliverFails],
