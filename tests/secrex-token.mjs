@@ -2950,7 +2950,7 @@ async function privateKeyRefused() {
     ['--identity and a link with the password', item => [...withPassword(item), ...byFile], {}, inLink(fromFile)],
     ['SECREX_IDENTITY and a link with the password', withPassword, byEnv, inLink(fromEnv)],
     ['an empty SECREX_IDENTITY', item => [item.id], identityEnv(''), `error: ${fromEnv} cannot be used: it is empty; ${notOpened}\n`],
-    ['AGE-SECRET-KEY-1 refused', item => [item.id, '--identity', age.file], {}, `error: ${fromFile} cannot be used: line 2: ${oldKey}; ${notOpened}\n`, age.privateKey],
+    ['AGE-SECRET-KEY-1 refused', item => [item.id, '--identity', age.file], {}, `error: ${fromFile} cannot be used: line 2: ${oldKey}; ${notOpened}\n`, age.privateKey.slice('AGE-SECRET-KEY-1'.length)],
     ['SSH private key refused', item => [item.id, '--identity', ed25519.file], {}, `error: ${fromFile} cannot be used: ${oldKey}; ${notOpened}\n`, ed25519.privateKey],
   ]) {
     const item = place({ text: bodyText });
@@ -3066,7 +3066,7 @@ async function unlockFails() {
   }
 
   replies = { unlock: [404, { error: 'Secret not found.' }] };
-  let result = await receiveIt('--identity', age.file);
+  let result = await receiveIt('--identity', pq.file);
   check('404 with --identity', { exit_code: 4, requests: noEnvelope, stdout: '',
     stderr: 'error: the private key from --identity cannot be used, because there is no unread secret for a public key with this ID; it may need a '
       + `password instead, was opened or cancelled, or has expired, or the server does not support public keys\n${skew.server}` },
@@ -3074,13 +3074,13 @@ async function unlockFails() {
 
   replies = {};
   item.share.reply = [404, { error: unavailable }];
-  result = await receiveIt('--identity', age.file);
+  result = await receiveIt('--identity', pq.file);
   check('opened by someone else in the meantime', { exit_code: 4, requests: [...envelopeSent, ...refusedClaims(1)], stdout: '',
     stderr: `error: server error (HTTP 404): ${unavailable} Your private key matches, so the secret was opened or cancelled, or has expired.\n` },
   { ...sent(result), stdout: result.stdout, stderr: result.stderr }, result);
 
   item.share.reply = undefined;
-  result = await receiveIt('--identity', age.file);
+  result = await receiveIt('--identity', pq.file);
   check('the secret is still unread after all of these', { exit_code: 0, requests: [...envelopeSent, ...claimed], stdout: bodyText },
     { ...sent(result), stdout: result.stdout }, result);
 }
@@ -3338,7 +3338,7 @@ async function keygenPublish() {
   }, { ...sent(result), stdout: result.stdout, stderr: result.stderr, file: existsSync(path) }, result);
 
   // Offline secrex keygen --preset (256-bit Crockford Base32, 13x4 groups, zero requests).
-  const presetPattern = /^[2-9A-HJ-NP-Z]{4}(-[2-9A-HJ-NP-Z]{4}){12}$/;
+  const presetPattern = /^(?:[0-9A-HJKMNP-TV-Z]{4}-){12}[0-9A-HJKMNP-TV-Z]{3}[0G]$/;
   result = await run(home, ['keygen', '--preset']);
   const presetOut = result.stdout.trim();
   choose(presetOut);
@@ -4854,6 +4854,7 @@ async function interactiveMenu() {
     { text: 'Step 2/3: What do you send?', send: '3\r' },
     { text: 'Path of the text file:', send: `${msgFile}\r` },
     { text: 'Choose [n]:', send: 'y\r' },
+    { text: 'Does the recipient have all of these fingerprints? [y/N]:', send: 'y\r' },
   ], {}, { cwd: menuDir });
   const afterExit7 = result.screen.slice(result.screen.lastIndexOf('Choose [n]:'));
   const separateIdx = afterExit7.indexOf('Template for a new, separate send (replace the words in capitals):');
@@ -5475,7 +5476,7 @@ async function tokenFromEnvironment() {
   check('rejected when emailing', {
     exit_code: 7, requests: createdAndEmailed(401),
     stderr: 'error: the secret was created, but the email was not sent: server error (HTTP 401): the API token in SECREX_TOKEN is '
-      + `invalid or has been revoked; ${yourself}\n`,
+      + `invalid, has expired, or has been revoked; ${yourself}\n`,
   }, { ...sent(result), stderr: result.stderr }, result);
 
   result = await run(none, ['token', 'status', ...at(A)], { env: envToken(tokenA, A) });

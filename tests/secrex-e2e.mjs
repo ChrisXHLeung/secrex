@@ -223,8 +223,11 @@ function execute(args, trust, env, input = '', closeStdout = false, command = bi
       cwd: tmp, timeout: 140_000, encoding: 'buffer',
       env: { PATH: process.env.PATH, ...(command === oldBin ? { CURL_CA_BUNDLE: trust } : { SSL_CERT_FILE: trust }), NO_PROXY: '*', ...env },
     }, (error, stdout, stderr) => {
-      // send prints the secret ID on purpose; it must not appear anywhere else.
-      logs.push(secretStdout ? '' : stdout.toString().replace(/^Secret ID: {3}[\w-]+$/m, ''), stderr);
+      // send prints the secret ID on purpose, and receive --wait prints the public 64-hex wait fingerprint on stderr.
+      const publicStderr = stderr.toString()
+        .replace(/(^Code: [A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\.)[0-9a-f]{64}$/gm, '$1<fingerprint>')
+        .replace(/(--to-code [A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\.)[0-9a-f]{64}\b/g, '$1<fingerprint>');
+      logs.push(secretStdout ? '' : stdout.toString().replace(/^Secret ID: {3}[\w-]+$/m, ''), publicStderr);
       resolve({ exit_code: error ? (Number.isInteger(error.code) ? error.code : -1) : 0, stdout, stderr });
     });
     if (closeStdout) child.stdout.destroy();
@@ -735,7 +738,10 @@ async function recipientLimits() {
     const secret = withRecipient(value);
     const result = await create(secret, headers);
     const saved = await unlock(secret.id);
-    check(`envelope.${name}`, { http_status, error: http_status === 400 ? 'Invalid Secrex request.' : null, unlocked: http_status === 201 }, {
+    const expectedError = http_status === 400
+      ? (name === 'with-key-check' ? 'Invalid Secrex request.' : 'The recipient envelope is invalid or has an old format. Update the Secrex CLI and try again.')
+      : null;
+    check(`envelope.${name}`, { http_status, error: expectedError, unlocked: http_status === 201 }, {
       http_status: result.http_status, error: errorOf(result),
       unlocked: saved.http_status === 200 && JSON.parse(saved.body).recipientEnvelope === value,
     });
