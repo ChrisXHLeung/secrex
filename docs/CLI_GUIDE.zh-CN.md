@@ -30,7 +30,9 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 
 ```text
 Downloading Secrex CLI (secrex-d0294ea6c7b4)...
+Verified the ML-DSA-65 signature of the release
 Installed Secrex CLI at /home/alex/.local/bin/secrex
+Installed secrex-verify at /home/alex/.local/bin/secrex-verify
 
 Secrex is ready. Run: secrex --help
 ```
@@ -1052,11 +1054,18 @@ rm token.txt
 
 ## 安装程序做了什么
 
-安装命令不需要 `sudo`。安装前会先核对下载文件的 SHA-256。
+安装命令不需要 `sudo`。它安装两个程序：`secrex`，以及用来[核对发布文件](#用-secrex-verify-核对)的 `secrex-verify`。安装前会先核对下载的文件。
 
-**发布文件的签名。** 如果电脑上的 OpenSSL 支持 ML-DSA-65（3.5 或更高版本），安装程序还会核对 `SHA256SUMS.txt` 的签名，以及其中的 SHA-256 与下载的文件是否一致。任何一项不符，都不会安装。没有这样的 OpenSSL 时，例如 macOS 自带的是 LibreSSL，安装程序会提示没有核对签名，然后用安装程序里自带的 SHA-256 继续核对。
+**发布文件的签名。** 在 Windows、macOS 和 Linux 上，核对方法相同，不需要别的签名工具：
 
-**装在哪里。** 只会装到 `~/.local/bin` 或 `~/bin`。如果你正在使用其中一个文件夹里的 Secrex，就更新那一份。否则，优先选终端已经会去查找命令的那个文件夹（也就是在 `PATH` 里的）；两个都不在时，用 `~/.local/bin`。如果另一个文件夹里留有旧版，会在新版装好之后删除。
+1. 压缩包的 SHA-256 必须与安装程序里自带的一致。
+2. 安装程序把压缩包解压到临时文件夹，运行其中的 `secrex-verify`，不使用电脑上已有的。它用安装程序里自带的公钥（ML-DSA-65）核对 `SHA256SUMS.txt` 的签名，再核对清单里是否有这个压缩包，以及 SHA-256 是否一致。
+
+任何一项不符，或 `secrex-verify` 无法运行，都不会安装，已装的版本保持不变。例如，`SHA256SUMS.txt` 在签名之后被改动过，提示是 `verification failed: SHA256SUMS.txt.mldsa65.sig is not a valid signature of SHA256SUMS.txt. Nothing was installed.`
+
+SHA-256、公钥以及是否核对，都来自服务器发来的同一个脚本。`secrex --update` 用的则是已安装的程序里自带的公钥。见[由哪个公钥决定](#更新时做了什么)。
+
+**装在哪里。** 只会装到 `~/.local/bin` 或 `~/bin`。如果你正在使用其中一个文件夹里的 Secrex，就更新那一份。否则，优先选终端已经会去查找命令的那个文件夹（也就是在 `PATH` 里的）；两个都不在时，用 `~/.local/bin`。两个程序装在同一个文件夹里。如果另一个文件夹里留有它们的旧版，会在新版装好之后删除。
 
 **改了哪些设置。** 如果所用的文件夹不在 `PATH` 里，安装程序会在下面的文件末尾为 `~/.local/bin` 加一行设置。已经有这一行时不会重复添加：
 
@@ -1168,13 +1177,13 @@ secrex-verify --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_
    command -v secrex
    ```
 
-3. 删除这个文件。例如，上一条命令显示 `/home/alex/.local/bin/secrex` 时：
+3. 删除这个文件，以及同一个文件夹里的 `secrex-verify`。例如，上一条命令显示 `/home/alex/.local/bin/secrex` 时：
 
    ```sh
-   rm ~/.local/bin/secrex
+   rm ~/.local/bin/secrex ~/.local/bin/secrex-verify
    ```
 
-   在 Git Bash 里，文件名后面要加 `.exe`，例如 `rm ~/bin/secrex.exe`。同一个文件夹里有 `secrex-verify` 时，可以用同样的方法删除。
+   在 Git Bash 里，两个文件名后面都要加 `.exe`，例如 `rm ~/bin/secrex.exe ~/bin/secrex-verify.exe`。还没有 `secrex --update` 的旧版本不带 `secrex-verify`。
 
 如果安装程序改过上面的某个文件，还可以删除 `# Added by the Secrex installer` 这一行和它的下一行。如果 `~/.local/bin` 里还有别的程序要用，请保留。
 

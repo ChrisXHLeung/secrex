@@ -30,7 +30,9 @@ When it is done, you see something like this:
 
 ```text
 Downloading Secrex CLI (secrex-d0294ea6c7b4)...
+Verified the ML-DSA-65 signature of the release
 Installed Secrex CLI at /home/alex/.local/bin/secrex
+Installed secrex-verify at /home/alex/.local/bin/secrex-verify
 
 Secrex is ready. Run: secrex --help
 ```
@@ -1052,11 +1054,18 @@ rm token.txt
 
 ## What the installer does
 
-The install command needs no `sudo`. It checks the SHA-256 of the download before installing it.
+The install command needs no `sudo`. It installs two programs: `secrex`, and `secrex-verify`, which [checks releases](#check-with-secrex-verify). Before that, it checks the download.
 
-**Signature of the release.** If the computer has an OpenSSL that supports ML-DSA-65 (3.5 or later), the installer also checks the signature of `SHA256SUMS.txt`, and that this file has the same SHA-256 for the download. If one of these checks fails, nothing is installed. Without such an OpenSSL, for example with the LibreSSL that comes with macOS, it shows that the signature was not checked, and goes on with the SHA-256 that is part of the installer.
+**Signature of the release.** The check is the same on Windows, macOS, and Linux, and needs no other program for signatures:
 
-**Where Secrex goes.** Only `~/.local/bin` or `~/bin` is used. If you already run Secrex from one of them, that copy is updated. Otherwise the installer uses the one that your terminal already searches for commands (your `PATH`), or `~/.local/bin` if neither is on it. An older copy left in the other folder is removed after the new one is in place.
+1. The archive must have the SHA-256 that is part of the installer.
+2. The installer unpacks the archive to a temporary folder and runs the `secrex-verify` from it, not one that is already on the computer. With the public key (ML-DSA-65) that is part of the installer, this program checks the signature of `SHA256SUMS.txt`, and that this list has the archive with its SHA-256.
+
+If one of these checks fails, or `secrex-verify` cannot run, nothing is installed, and the installed version stays as it is. For example, if `SHA256SUMS.txt` was changed after it was signed, the message is `verification failed: SHA256SUMS.txt.mldsa65.sig is not a valid signature of SHA256SUMS.txt. Nothing was installed.`
+
+The SHA-256, the public key, and the decision to check come from the same script, which the server sends. `secrex --update` uses the public key in the program that is already installed instead. See [Which key decides](#what-the-update-does).
+
+**Where Secrex goes.** Only `~/.local/bin` or `~/bin` is used. If you already run Secrex from one of them, that copy is updated. Otherwise the installer uses the one that your terminal already searches for commands (your `PATH`), or `~/.local/bin` if neither is on it. Both programs go to the same folder, and older copies of them in the other folder are removed after the new ones are in place.
 
 **What it changes in your settings.** If the folder is not on your `PATH`, the installer adds one line for `~/.local/bin` to the end of these files, unless the line is already there:
 
@@ -1168,13 +1177,13 @@ To uninstall:
    command -v secrex
    ```
 
-3. Delete that file. For example, if the last command printed `/home/alex/.local/bin/secrex`:
+3. Delete that file, and `secrex-verify` in the same folder. For example, if the last command printed `/home/alex/.local/bin/secrex`:
 
    ```sh
-   rm ~/.local/bin/secrex
+   rm ~/.local/bin/secrex ~/.local/bin/secrex-verify
    ```
 
-   In Git Bash, add `.exe` to the name, for example `rm ~/bin/secrex.exe`. If the same folder has `secrex-verify`, it can be deleted in the same way.
+   In Git Bash, add `.exe` to both names, for example `rm ~/bin/secrex.exe ~/bin/secrex-verify.exe`. Versions from before `secrex --update` have no `secrex-verify`.
 
 If the installer changed one of the files above, you can also delete the line `# Added by the Secrex installer` and the line after it. Keep them if other programs in `~/.local/bin` need them.
 

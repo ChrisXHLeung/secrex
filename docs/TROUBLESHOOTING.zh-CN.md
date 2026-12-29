@@ -15,10 +15,12 @@
 | `refusing to replace a symlink or non-regular file` | 提示中的位置已经有别的东西，安装程序没有做任何改动。如果不需要它，把它删除或改名，再运行一次安装命令。 |
 | `unsupported platform` | Secrex 支持 Windows x64（在 Git Bash 或 WSL 里）、Linux x64 和 Apple 芯片的 Mac。 |
 | 在 PowerShell 或命令提示符里安装失败 | 改在 Git Bash 或 WSL 里运行。 |
-| `Close every running secrex.exe and try again` | 关闭其他正在运行 Secrex 的终端，再重新运行安装命令。 |
+| `Close every running secrex.exe and try again`，或提到 `secrex-verify.exe` 的同样提示 | 关闭其他正在运行 Secrex 的终端，再重新运行安装命令。 |
 | `SHA-256 mismatch` | 下载的文件损坏，或不是预期的文件。没有安装任何东西。请重新运行安装命令。 |
-| `the ML-DSA-65 signature of the release was not checked` | 这台电脑没有支持 ML-DSA-65 的 OpenSSL。安装程序仍会核对 SHA-256，然后继续安装。 |
-| `the ML-DSA-65 signature of SHA256SUMS.txt is not valid`，或其他提到 `SHA256SUMS.txt` 的提示 | 发布文件没能下载、已损坏，或与安装程序不一致。没有安装任何东西。请重新运行安装命令。 |
+| `verification failed: ... Nothing was installed.` | 发布文件的签名无效，或清单与下载的文件不一致。提示的后半部分写明是哪个文件。已装的版本没有改动。请重新运行安装命令。 |
+| `could not download SHA256SUMS.txt`，或提到 `SHA256SUMS.txt.mldsa65.sig` 的同样提示 | 核对签名所需的文件没能下载。没有安装任何东西。请重新运行安装命令。 |
+| `secrex-verify could not check the release` | 核对签名的程序没能启动，或中途结束，例如被电脑上的其他程序拦截。没有安装任何东西。 |
+| `secrex-verify is now ..., but secrex was not changed` | 两个程序只换好了一个，旧的 `secrex` 仍然可用。请重新运行安装命令。 |
 
 ## 更新
 

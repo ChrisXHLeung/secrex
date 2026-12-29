@@ -24,6 +24,11 @@
   trap cleanup EXIT
   trap 'fail "interrupted."' HUP INT TERM
 
+  # Succeeds if both programs are in the current directory and not empty.
+  both_extracted() {
+    [[ -s "$binary" && -s "$verify_binary" ]]
+  }
+
   # Try each available ZIP extractor in turn. Everything runs inside the private
   # work directory with relative names, so no POSIX path ever has to be converted
   # for a Windows program. Git Bash's own GNU tar cannot read ZIP files.
@@ -32,58 +37,47 @@
     cd "$work" || return 1
 
     if command -v unzip >/dev/null 2>&1; then
-      unzip -qo archive.zip secrex.exe >/dev/null 2>&1 && [[ -s secrex.exe ]] && return 0
-      rm -f secrex.exe
+      unzip -qo "$asset" "$binary" "$verify_binary" >/dev/null 2>&1 && both_extracted && return 0
+      rm -f "$binary" "$verify_binary"
     fi
 
     system=$(cygpath -S 2>/dev/null) || return 1
     if [[ -f "$system/tar.exe" ]]; then
-      "$system/tar.exe" -xf archive.zip secrex.exe >/dev/null 2>&1 && [[ -s secrex.exe ]] && return 0
-      rm -f secrex.exe
+      "$system/tar.exe" -xf "$asset" "$binary" "$verify_binary" >/dev/null 2>&1 && both_extracted && return 0
+      rm -f "$binary" "$verify_binary"
     fi
 
     # .NET is called directly because Expand-Archive is a script module that the
     # default execution policy can block.
     if [[ -f "$system/WindowsPowerShell/v1.0/powershell.exe" ]]; then
-      "$system/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -Command \
-        'Add-Type -AssemblyName System.IO.Compression.FileSystem; $d = (Get-Location).ProviderPath; [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $d archive.zip), (Join-Path $d unpacked))' \
-        >/dev/null 2>&1 && [[ -s unpacked/secrex.exe ]] && mv -f unpacked/secrex.exe secrex.exe && return 0
+      SECREX_ZIP="$asset" "$system/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -Command \
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem; $d = (Get-Location).ProviderPath; [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $d $env:SECREX_ZIP), (Join-Path $d unpacked))' \
+        >/dev/null 2>&1 && mv -f "unpacked/$binary" "unpacked/$verify_binary" . && both_extracted && return 0
     fi
     return 1
   }
 
-  # download FILE NAME: save FILE of the release as NAME in the work directory.
+  # Saves file $1 of the release under the same name in the work directory.
   download() {
     curl --disable --fail --silent --show-error --location --max-redirs 5 \
       --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --connect-timeout 15 --max-time 300 \
       "https://github.com/ChrisXHLeung/secrex/releases/download/$release/$1" \
-      > "$work/$2"
+      > "$work/$1"
   }
 
-  # Succeeds if there is an OpenSSL that can read the public key of the release. OpenSSL before 3.5
-  # and LibreSSL cannot. OpenSSL runs in the work directory with relative names, like extract_zip.
-  can_verify_signature() {
-    command -v openssl >/dev/null 2>&1 &&
-      (cd "$work" && openssl pkey -pubin -in release.pub.pem -noout) >/dev/null 2>&1
-  }
-
-  # Checks the signature of SHA256SUMS.txt, and that this file and this script agree on the archive.
-  verify_signature() {
-    local sums=SHA256SUMS.txt sig=SHA256SUMS.txt.mldsa65.sig line='' found=0
-    download "$sums" "$sums" || fail "could not download $sums. Nothing was installed."
-    download "$sig" "$sig" || fail "could not download $sig. Nothing was installed."
-    [[ $(($(wc -c < "$work/$sig"))) -eq 3309 ]] ||
-      fail "$sig does not have the 3309 bytes of an ML-DSA-65 signature. Nothing was installed."
-    (cd "$work" && openssl pkeyutl -verify -pubin -inkey release.pub.pem -rawin -in "$sums" \
-      -sigfile "$sig" -pkeyopt context-string:secrex-release-v1) >/dev/null 2>&1 ||
-      fail "the ML-DSA-65 signature of $sums is not valid. Nothing was installed."
-    while IFS= read -r line; do
-      [[ "${line#*  }" == "$asset" ]] || continue
-      [[ "$line" == "$expected  $asset" ]] || fail "$sums has another SHA-256 for $asset than this script. Nothing was installed."
-      found=1
-    done < "$work/$sums"
-    [[ "$found" -eq 1 ]] || fail "$sums does not list $asset. Nothing was installed."
+  # Checks the signature of SHA256SUMS.txt, and that this file lists the archive with its SHA-256.
+  # Only the secrex-verify from the archive is used, which already has the SHA-256 in this script.
+  # It runs in the work directory with relative names, like extract_zip.
+  verify_release() {
+    local output status
+    output=$(cd "$work" && "./$verify_binary" --public-key release.pub.pem --tag "$release" --file "$asset" . 2>&1)
+    status=$?
+    case "$status" in
+      0) ;;
+      5|6) fail "${output#error: }. Nothing was installed." ;;
+      *) fail "secrex-verify could not check the release (exit status $status). Nothing was installed." ;;
+    esac
   }
 
   # Succeeds if directory $1 is an entry of PATH. An existing directory also matches
@@ -112,6 +106,11 @@
     [[ -f "$1" && ! -L "$1" ]]
   }
 
+  # A regular file or nothing, but not a symlink.
+  can_replace() {
+    [[ ! -L "$1" && ( ! -e "$1" || -f "$1" ) ]]
+  }
+
   # Sets install_dir to one of the two personal program directories.
   choose_install_dir() {
     local found dir rest entry
@@ -134,8 +133,8 @@
       for dir in "$local_bin" "$home_bin"; do
         [[ "${entry%/}" == "$dir" || "$entry" -ef "$dir" ]] || continue
         can_use "$dir" || continue
-        # Never replace a symlink or a directory called secrex.
-        [[ -e "$dir/$binary" || -L "$dir/$binary" ]] && ! is_plain_file "$dir/$binary" && continue
+        # Never replace a symlink or a directory with the name of a program.
+        can_replace "$dir/$binary" && can_replace "$dir/$verify_binary" || continue
         install_dir=$dir
         return
       done
@@ -305,13 +304,13 @@ ZacGQY1F
   esac
 
   binary=secrex
-  archive_name=archive.tar.gz
+  verify_binary=secrex-verify
   checksum=(sha256sum)
   case "$platform" in
     macos) checksum=(shasum -a 256) ;;
     windows)
       binary=secrex.exe
-      archive_name=archive.zip
+      verify_binary=secrex-verify.exe
       ;;
   esac
 
@@ -321,69 +320,79 @@ ZacGQY1F
   home_bin="$user_home/bin"
   choose_install_dir
   target="$install_dir/$binary"
+  verify_target="$install_dir/$verify_binary"
   command -v curl >/dev/null || fail 'curl must be installed and on PATH.'
   command -v "${checksum[0]}" >/dev/null || fail "${checksum[0]} is required to verify the download."
   if [[ "$platform" != windows ]]; then
     command -v tar >/dev/null || fail 'tar is required to extract the download.'
   fi
 
-  # Work next to the target so that the final rename stays on one filesystem.
+  # Work next to the targets so that the final renames stay on one filesystem.
   mkdir -p -- "$install_dir" || fail "could not create $install_dir."
   [[ -w "$install_dir" ]] || fail "cannot write to $install_dir. The installed version was not changed."
   work=$(mktemp -d "$install_dir/.secrex-install.XXXXXXXX") || fail 'could not create a temporary directory.'
-  archive="$work/$archive_name"
-  staged="$work/$binary"
 
   printf 'Downloading Secrex CLI (%s)...\n' "$release"
-  download "$asset" "$archive_name" || fail 'could not download the release archive.'
+  download "$asset" || fail 'could not download the release archive.'
+  for name in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig; do
+    download "$name" || fail "could not download $name. Nothing was installed."
+  done
 
-  printf '%s\n' "$public_key" > "$work/release.pub.pem" || fail 'could not write a temporary file.'
-  if can_verify_signature; then
-    verify_signature
-  else
-    printf 'Secrex install: the ML-DSA-65 signature of the release was not checked, because this computer has no OpenSSL that supports it (3.5 or later). Continuing with the SHA-256 in this script.\n' >&2
-  fi
-
-  actual=$("${checksum[@]}" < "$archive") || fail 'could not calculate SHA-256.'
+  actual=$("${checksum[@]}" < "$work/$asset") || fail 'could not calculate SHA-256.'
   [[ "${actual%% *}" == "$expected" ]] || fail 'SHA-256 mismatch; the archive was not extracted or installed.'
 
-  # Extract only the known binary; its name and location never come from the archive.
+  # Extract only the two known programs; their names and location never come from the archive.
   if [[ "$platform" == windows ]]; then
     (extract_zip) || fail 'could not extract the ZIP. Install unzip, or make sure Windows tar.exe or PowerShell is available, then try again.'
   else
-    tar -xOzf "$archive" "$binary" > "$staged" || fail 'could not extract the executable.'
+    for name in "$verify_binary" "$binary"; do
+      tar -xOzf "$work/$asset" "$name" > "$work/$name" || fail "could not extract $name."
+    done
   fi
-  [[ -f "$staged" && ! -L "$staged" && -s "$staged" ]] || fail 'the release executable is missing or empty.'
-  chmod 0755 "$staged" || fail 'could not set executable permissions.'
+  for name in "$verify_binary" "$binary"; do
+    is_plain_file "$work/$name" && [[ -s "$work/$name" ]] || fail "$name is missing or empty in the release archive."
+    chmod 0755 "$work/$name" || fail 'could not set executable permissions.'
+  done
 
-  if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]]; then
-    fail "refusing to replace a symlink or non-regular file at $target."
-  fi
-  if [[ "$platform" == windows ]]; then
-    in_use="could not replace $target. Close every running secrex.exe and try again; the installed version was not changed."
+  printf '%s\n' "$public_key" > "$work/release.pub.pem" || fail 'could not write a temporary file.'
+  verify_release
+  printf 'Verified the ML-DSA-65 signature of the release\n'
+
+  # Check both targets before replacing one of them.
+  for name in "$verify_binary" "$binary"; do
+    path="$install_dir/$name"
+    can_replace "$path" || fail "refusing to replace a symlink or non-regular file at $path."
     # Windows refuses write access to a running executable. Opening for append
     # detects that without changing the file.
-    if [[ -e "$target" ]] && ! ( : >> "$target" ) 2>/dev/null; then
-      fail "$in_use"
+    if [[ "$platform" == windows && -e "$path" ]] && ! ( : >> "$path" ) 2>/dev/null; then
+      fail "could not replace $path. Close every running $name and try again; the installed version was not changed."
     fi
-    mv -f -- "$staged" "$target" || fail "$in_use"
-  else
-    mv -f -- "$staged" "$target" || fail "could not replace $target."
-  fi
+  done
+  # secrex is the last one, so that a new secrex never comes without its secrex-verify.
+  mv -f -- "$work/$verify_binary" "$verify_target" ||
+    fail "could not replace $verify_target. The installed version was not changed."
+  mv -f -- "$work/$binary" "$target" ||
+    fail "could not replace $target. secrex-verify is now $release, but secrex was not changed."
 
-  is_plain_file "$target" && [[ -s "$target" && -x "$target" ]] || fail "the installed file $target is not usable."
+  for path in "$target" "$verify_target"; do
+    is_plain_file "$path" && [[ -s "$path" && -x "$path" ]] || fail "the installed file $path is not usable."
+  done
   printf 'Installed Secrex CLI at %s\n' "$target"
+  printf 'Installed secrex-verify at %s\n' "$verify_target"
 
-  # The new version is in place, so remove the copy that an earlier install left in the other directory.
-  other="$home_bin/$binary"
-  [[ "$install_dir" == "$home_bin" ]] && other="$local_bin/$binary"
-  if is_plain_file "$other" && ! [[ "$other" -ef "$target" ]]; then
-    if rm -f -- "$other" 2>/dev/null && [[ ! -e "$other" ]]; then
-      printf 'Removed the old copy at %s\n' "$other"
-    else
-      printf 'Secrex install: could not remove the old copy at %s. Delete it yourself.\n' "$other" >&2
+  # The new version is in place, so remove the copies that an earlier install left in the other directory.
+  other_dir=$home_bin
+  [[ "$install_dir" == "$home_bin" ]] && other_dir=$local_bin
+  for name in "$binary" "$verify_binary"; do
+    other="$other_dir/$name"
+    if is_plain_file "$other" && ! [[ "$other" -ef "$install_dir/$name" ]]; then
+      if rm -f -- "$other" 2>/dev/null && [[ ! -e "$other" ]]; then
+        printf 'Removed the old copy at %s\n' "$other"
+      else
+        printf 'Secrex install: could not remove the old copy at %s. Delete it yourself.\n' "$other" >&2
+      fi
     fi
-  fi
+  done
 
   # What the current terminal runs when the user types secrex.
   hash -r
