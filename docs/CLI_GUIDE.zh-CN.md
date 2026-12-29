@@ -29,7 +29,7 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 装好后会看到类似下面的内容：
 
 ```text
-Downloading Secrex CLI (secrex-9a336f17d2c0)...
+Downloading Secrex CLI (secrex-963ec063c1b8)...
 Installed Secrex CLI at /home/alex/.local/bin/secrex
 
 Secrex is ready. Run: secrex --help
