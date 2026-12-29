@@ -17,6 +17,7 @@ server/data/
 !server/.env.example
 *.key
 *.pem
+!cli/internal/releaseverify/mldsa65.pub.pem
 
 # Build artifacts & binaries
 cli/secrex
