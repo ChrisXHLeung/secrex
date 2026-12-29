@@ -19,15 +19,22 @@ trap 'rm -rf -- "$root"' EXIT
 failed=0
 unset ZDOTDIR XDG_CONFIG_HOME
 
-# Downloads the release once with the installer's own curl arguments, and then serves that copy.
+# Downloads each release file once with the installer's own curl arguments, and then serves that copy.
 mkdir "$root/curl"
 cat >"$root/curl/curl" <<CURL
 #!/usr/bin/env bash
-if [[ ! -s "$root/archive" ]]; then
-  "$(type -P curl)" "\$@" >"$root/download" || exit
-  mv "$root/download" "$root/archive"
+url=''
+for arg do url=\$arg; done
+case "\$url" in
+  */SHA256SUMS.txt) cache="$root/SHA256SUMS.txt" ;;
+  */SHA256SUMS.txt.mldsa65.sig) cache="$root/SHA256SUMS.txt.mldsa65.sig" ;;
+  *) cache="$root/archive" ;;
+esac
+if [[ ! -s "\$cache" ]]; then
+  "$(type -P curl)" "\$@" >"\$cache.tmp" || exit
+  mv "\$cache.tmp" "\$cache"
 fi
-cat "$root/archive"
+cat "\$cache"
 CURL
 chmod +x "$root/curl/curl"
 
@@ -129,6 +136,14 @@ file() {
 }
 
 release=$(sed -n 's/^  release=//p' "$script")
+no_sig_note='Secrex install: the ML-DSA-65 signature of the release was not checked, because this computer has no OpenSSL that supports it (3.5 or later). Continuing with the SHA-256 in this script.[LF]'
+sed -n "/^  public_key='/,/^-----END PUBLIC KEY-----'/p" "$script" |
+  sed "1s/^  public_key='//; \$s/'\$//" >"$root/release.pub.pem"
+sig_note=
+if ! (command -v openssl >/dev/null 2>&1 &&
+  (cd "$root" && openssl pkey -pubin -in release.pub.pem -noout) >/dev/null 2>&1); then
+  sig_note=$no_sig_note
+fi
 path_line='export PATH="$HOME/.local/bin:$PATH"'
 added="# Added by the Secrex installer[LF]$path_line[LF]"
 downloading="Downloading Secrex CLI ($release)...[LF]"
@@ -204,13 +219,20 @@ test_install() {
   if [[ "$(uname -s)" == Darwin ]]; then
     report 'macOS environment' 'arch=arm64 bash=/bin/bash 3.2' \
       "arch=$(uname -m) bash=$BASH ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"
+  else
+    report 'OpenSSL supports ML-DSA-65 signature check' 'active=yes' \
+      "active=$([[ -z "$sig_note" ]] && echo yes || echo no)"
   fi
   new_home install
   install_from "$script"
-  check 'first install, no folder on PATH' 0 "$in_local" "$bash_files" "$bash_output" ''
+  check 'first install, no folder on PATH' 0 "$in_local" "$bash_files" "$bash_output" "$sig_note"
+  if [[ -z "$sig_note" ]]; then
+    report 'real release signature downloaded and verified' 'sums=yes sig-bytes=3309' \
+      "sums=$([[ -s "$root/SHA256SUMS.txt" ]] && echo yes || echo no) sig-bytes=$(($(wc -c <"$root/SHA256SUMS.txt.mldsa65.sig" 2>/dev/null || echo 0)))"
+  fi
   old .local/bin
   install_from "$script"
-  check 'second install (update)' 0 "$in_local" "$bash_files" "$(installed .local/bin)$new_terminal" ''
+  check 'second install (update)' 0 "$in_local" "$bash_files" "$(installed .local/bin)$new_terminal" "$sig_note"
   check_email_option
   terminal 'after both installs' bash
   terminal 'after both installs' bash-login
@@ -229,33 +251,33 @@ test_git_bash() {
   report 'Git Bash: use secrex in the terminal that installed it' \
     'install=0 found=<home>/bin/secrex help=ok ' "$(terminal_result)"
   code=$(sed -n 's/^install=//p' "$root/terminal")
-  check 'Git Bash: installed files' 0 "$in_bin" '' "$(installed bin)$ready" ''
+  check 'Git Bash: installed files' 0 "$in_bin" '' "$(installed bin)$ready" "$sig_note"
 }
 
 test_folders() {
   new_home local-on-path
   user_path="$home/.local/bin:"
   install_from "$script"
-  check 'only ~/.local/bin on PATH' 0 "$in_local" '' "$(installed .local/bin)$ready" ''
+  check 'only ~/.local/bin on PATH' 0 "$in_local" '' "$(installed .local/bin)$ready" "$sig_note"
 
   new_home bin-on-path
   old .local/bin
   user_path="$home/bin:"
   install_from "$script"
-  check 'only ~/bin on PATH, old copy in ~/.local/bin' 0 "$in_bin" '' "$(installed bin)$(removed .local/bin)$ready" ''
+  check 'only ~/bin on PATH, old copy in ~/.local/bin' 0 "$in_bin" '' "$(installed bin)$(removed .local/bin)$ready" "$sig_note"
 
   new_home two-copies
   old .local/bin
   old bin
   user_path="$home/.local/bin:$home/bin:"
   install_from "$script"
-  check 'both on PATH, a copy in each' 0 "$in_local" '' "$(installed .local/bin)$(removed bin)$ready" ''
+  check 'both on PATH, a copy in each' 0 "$in_local" '' "$(installed .local/bin)$(removed bin)$ready" "$sig_note"
 
   new_home copy-in-use
   old bin
   user_path="$home/.local/bin:$home/bin:"
   install_from "$script"
-  check 'both on PATH, a copy only in the second' 0 "$in_bin" '' "$(installed bin)$ready" ''
+  check 'both on PATH, a copy only in the second' 0 "$in_bin" '' "$(installed bin)$ready" "$sig_note"
 
   new_home other-first
   mkdir "$home/tools"
@@ -263,7 +285,7 @@ test_folders() {
   user_path="$home/tools:$home/.local/bin:"
   install_from "$script"
   check 'another secrex comes first on PATH' 0 "$in_local" "$(file tools/secrex '#!/bin/sh[LF]' 755)" "$(installed .local/bin)" \
-    '[LF]Secrex install: another secrex comes first on your PATH: <home>/tools/secrex[LF]Typing secrex runs that one, not the version just installed. This installer does not change it.[LF]After you remove or rename it, open a new terminal and run: secrex --help[LF]'
+    "${sig_note}[LF]Secrex install: another secrex comes first on your PATH: <home>/tools/secrex[LF]Typing secrex runs that one, not the version just installed. This installer does not change it.[LF]After you remove or rename it, open a new terminal and run: secrex --help[LF]"
 
   new_home other-only
   mkdir "$home/tools"
@@ -271,7 +293,7 @@ test_folders() {
   user_path="$home/tools:"
   install_from "$script"
   check 'another secrex, no folder on PATH' 0 "$in_local" "$bash_files$(file tools/secrex '#!/bin/sh[LF]' 755)" \
-    "$(installed .local/bin)$(added_to .bashrc)$(added_to .bash_profile)This terminal still finds another secrex: <home>/tools/secrex[LF]$new_terminal" ''
+    "$(installed .local/bin)$(added_to .bashrc)$(added_to .bash_profile)This terminal still finds another secrex: <home>/tools/secrex[LF]$new_terminal" "$sig_note"
 }
 
 test_linked_folders() {
@@ -280,7 +302,7 @@ test_linked_folders() {
   ln -s .local/bin "$home/bin"
   user_path="$home/bin:"
   install_from "$script"
-  check '~/bin is a symlink to ~/.local/bin' 0 "$in_local bin->.local/bin" '' "$(installed .local/bin)$ready" ''
+  check '~/bin is a symlink to ~/.local/bin' 0 "$in_local bin->.local/bin" '' "$(installed .local/bin)$ready" "$sig_note"
 
   new_home linked-copy
   old .local/bin
@@ -288,7 +310,7 @@ test_linked_folders() {
   ln -s "../.local/bin/$binary" "$home/bin/$binary"
   user_path="$home/bin:"
   install_from "$script"
-  check 'the copy in ~/bin is a symlink' 0 "$in_local bin/$binary->../.local/bin/$binary" '' "$(installed .local/bin)$ready" ''
+  check 'the copy in ~/bin is a symlink' 0 "$in_local bin/$binary->../.local/bin/$binary" '' "$(installed .local/bin)$ready" "$sig_note"
 }
 
 test_shells() {
@@ -301,7 +323,7 @@ test_shells() {
     # In sorted order, .bash_login and .bash_profile come before .bashrc.
     check "bash with $login and .profile" 0 "$in_local" \
       "$(file "$login" "umask 022[LF]$added" 644)$(file .bashrc "$added")$(file .profile 'umask 022[LF]' 644)" \
-      "$(installed .local/bin)$(added_to .bashrc)$(added_to "$login")$new_terminal" ''
+      "$(installed .local/bin)$(added_to .bashrc)$(added_to "$login")$new_terminal" "$sig_note"
     terminal "bash with $login and .profile" bash-login
   done
 
@@ -314,7 +336,7 @@ test_shells() {
   install_from "$script"
   check "$name" 0 "$in_local" \
     " .bashrc->dotfiles/bashrc$(file .profile "umask 022[LF]$added" 604)$(file dotfiles/bashrc "alias a=b[CR][LF]$added" 640)" \
-    "$(installed .local/bin)$(added_to .bashrc)$(added_to .profile)$new_terminal" ''
+    "$(installed .local/bin)$(added_to .bashrc)$(added_to .profile)$new_terminal" "$sig_note"
   terminal "$name" bash
   terminal "$name" bash-login
 
@@ -324,7 +346,7 @@ test_shells() {
   write .profile 644 "$path_line"$'\r\n'
   install_from "$script"
   check "$name" 0 "$in_local" "$(file .bashrc "$path_line" 644)$(file .profile "$path_line[CR][LF]" 644)" \
-    "$(installed .local/bin)$new_terminal" ''
+    "$(installed .local/bin)$new_terminal" "$sig_note"
   terminal "$name" bash-login
 
   test_zsh
@@ -335,7 +357,7 @@ test_shells() {
   shell=/usr/bin/fish
   install_from "$script"
   check fish 0 "$in_local" "$(file .config/fish/conf.d/secrex.fish "$fish_added")" \
-    "$(installed .local/bin)$(added_to .config/fish/conf.d/secrex.fish)$new_terminal" ''
+    "$(installed .local/bin)$(added_to .config/fish/conf.d/secrex.fish)$new_terminal" "$sig_note"
   terminal fish fish
 
   new_home xdg
@@ -343,33 +365,33 @@ test_shells() {
   xdg="$home/xdg files"
   install_from "$script"
   check 'fish with XDG_CONFIG_HOME' 0 "$in_local" "$(file 'xdg files/fish/conf.d/secrex.fish' "$fish_added")" \
-    "$(installed .local/bin)$(added_to 'xdg files/fish/conf.d/secrex.fish')$new_terminal" ''
+    "$(installed .local/bin)$(added_to 'xdg files/fish/conf.d/secrex.fish')$new_terminal" "$sig_note"
   terminal 'fish with XDG_CONFIG_HOME' fish
 
   new_home shell-empty
   shell=
   install_from "$script"
-  check 'SHELL is empty' 0 "$in_local" "$bash_files" "$bash_output" ''
+  check 'SHELL is empty' 0 "$in_local" "$bash_files" "$bash_output" "$sig_note"
 
   new_home shell-unknown
   shell=/usr/bin/nu
   install_from "$script"
   check 'SHELL is not supported' 0 "$in_local" "$bash_files" \
-    "$(installed .local/bin)Your shell (nu) is not bash, zsh or fish, so PATH is set for the usual shell of this system.[LF]$(added_to .bashrc)$(added_to .bash_profile)$new_terminal" ''
+    "$(installed .local/bin)Your shell (nu) is not bash, zsh or fish, so PATH is set for the usual shell of this system.[LF]$(added_to .bashrc)$(added_to .bash_profile)$new_terminal" "$sig_note"
 
   new_home read-only
   write .bashrc 444 $'alias a=b\n'
   install_from "$script"
   check 'a settings file is read-only' 1 "$in_local" "$(file .bash_profile "$added")$(file .bashrc 'alias a=b[LF]' 444)" \
     "$(installed .local/bin)$(added_to .bash_profile)" \
-    '[LF]Secrex install: Secrex is installed, but these files could not be updated:[LF]  <home>/.bashrc[LF]New terminals may not find the secrex command. Make the files writable and run the install command again.[LF]Until then, start Secrex by its full path: <home>/.local/bin/secrex[LF]'
+    "${sig_note}[LF]Secrex install: Secrex is installed, but these files could not be updated:[LF]  <home>/.bashrc[LF]New terminals may not find the secrex command. Make the files writable and run the install command again.[LF]Until then, start Secrex by its full path: <home>/.local/bin/secrex[LF]"
 }
 
 test_zsh() {
   new_home zsh
   shell=/usr/bin/zsh
   install_from "$script"
-  check zsh 0 "$in_local" "$(file .zshrc "$added")" "$(installed .local/bin)$(added_to .zshrc)$new_terminal" ''
+  check zsh 0 "$in_local" "$(file .zshrc "$added")" "$(installed .local/bin)$(added_to .zshrc)$new_terminal" "$sig_note"
   terminal zsh zsh
 
   new_home zdotdir
@@ -378,7 +400,7 @@ test_zsh() {
   mkdir "$zdotdir"
   install_from "$script"
   check 'zsh with ZDOTDIR' 0 "$in_local" "$(file 'zsh files/.zshrc' "$added")" \
-    "$(installed .local/bin)$(added_to 'zsh files/.zshrc')$new_terminal" ''
+    "$(installed .local/bin)$(added_to 'zsh files/.zshrc')$new_terminal" "$sig_note"
   terminal 'zsh with ZDOTDIR' zsh
 }
 
@@ -393,15 +415,25 @@ test_old_bash() {
     --env HOME="$home" --env SHELL=/bin/bash --env PATH="$root/curl:/usr/local/bin:/usr/bin:/bin" \
     "$image" bash <"$script" >"$root/out" 2>"$root/err"
   code=$?
-  check 'install with bash 3.2' 0 "$in_local" "$bash_files" "$bash_output" ''
+  check 'install with bash 3.2' 0 "$in_local" "$bash_files" "$bash_output" "$no_sig_note"
+}
+
+# write_fake_curl BODY: install a curl wrapper that receives the URL in $url and can fall back to "$root/curl/curl".
+write_fake_curl() {
+  mkdir -p "$root/fake-curl"
+  cat >"$root/fake-curl/curl" <<FAKE
+#!/usr/bin/env bash
+url=''
+for arg do url=\$arg; done
+$1
+FAKE
+  chmod +x "$root/fake-curl/curl"
 }
 
 test_failed_download() {
   local name body message
-  mkdir "$root/fake-curl"
   while IFS='|' read -r name body message; do
-    printf '#!/bin/bash\n%s\n' "$body" >"$root/fake-curl/curl"
-    chmod +x "$root/fake-curl/curl"
+    write_fake_curl "$body"
     new_home "$name"
     old .local/bin
     old bin
@@ -411,10 +443,81 @@ test_failed_download() {
     test_path=
     check "$name keeps both old copies" 1 " .local/bin/$binary=old bin/$binary=old" '' "$downloading" "Secrex install: $message[LF]"
     report "$name keeps the permissions" 711 "$(stat -c %a "$home/.local/bin/$binary")"
-  done <<'CASES'
-SHA-256 mismatch|echo tampered archive|SHA-256 mismatch; the archive was not extracted or installed.
+  done <<CASES
+SHA-256 mismatch|case "\$url" in */SHA256SUMS.txt*) exec "$root/curl/curl" "\$@" ;; *) echo tampered archive ;; esac|SHA-256 mismatch; the archive was not extracted or installed.
 failed download|exit 22|could not download the release archive.
 CASES
+}
+
+test_signature_failures() {
+  local first_byte name body message
+  # Ensure SHA256SUMS.txt and SHA256SUMS.txt.mldsa65.sig are cached from the real release.
+  for name in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig; do
+    "$root/curl/curl" --disable --fail --silent --show-error --location --max-redirs 5 \
+      --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --connect-timeout 15 --max-time 300 \
+      "https://github.com/ChrisXHLeung/secrex/releases/download/$release/$name" >/dev/null
+  done
+  first_byte=$(head -c 1 "$root/SHA256SUMS.txt.mldsa65.sig" | od -An -tx1 | tr -d ' \n')
+  if [[ "$first_byte" == 00 ]]; then printf '\001'; else printf '\000'; fi >"$root/tampered.sig"
+  tail -c +2 "$root/SHA256SUMS.txt.mldsa65.sig" >>"$root/tampered.sig"
+  head -c 3308 "$root/SHA256SUMS.txt.mldsa65.sig" >"$root/short.sig"
+  { cat "$root/SHA256SUMS.txt"; printf '\n'; } >"$root/tampered.sums"
+
+  while IFS='|' read -r name body message; do
+    write_fake_curl "$body"
+    new_home "sig-$name"
+    old .local/bin
+    old bin
+    chmod 0711 "$home/.local/bin/$binary"
+    test_path="$root/fake-curl:$PATH"
+    install_from "$script"
+    test_path=
+    check "$name" 1 " .local/bin/$binary=old bin/$binary=old" '' "$downloading" "Secrex install: $message[LF]"
+    report "$name keeps the permissions" 711 "$(stat -c %a "$home/.local/bin/$binary")"
+  done <<CASES
+tampered ML-DSA-65 signature|case "\$url" in */SHA256SUMS.txt.mldsa65.sig) cat "$root/tampered.sig" ;; *) exec "$root/curl/curl" "\$@" ;; esac|the ML-DSA-65 signature of SHA256SUMS.txt is not valid. Nothing was installed.
+wrong ML-DSA-65 signature length (3308B)|case "\$url" in */SHA256SUMS.txt.mldsa65.sig) cat "$root/short.sig" ;; *) exec "$root/curl/curl" "\$@" ;; esac|SHA256SUMS.txt.mldsa65.sig does not have the 3309 bytes of an ML-DSA-65 signature. Nothing was installed.
+tampered SHA256SUMS.txt|case "\$url" in */SHA256SUMS.txt) cat "$root/tampered.sums" ;; *) exec "$root/curl/curl" "\$@" ;; esac|the ML-DSA-65 signature of SHA256SUMS.txt is not valid. Nothing was installed.
+failed SHA256SUMS.txt download|case "\$url" in */SHA256SUMS.txt) exit 22 ;; *) exec "$root/curl/curl" "\$@" ;; esac|could not download SHA256SUMS.txt. Nothing was installed.
+failed ML-DSA-65 signature download|case "\$url" in */SHA256SUMS.txt.mldsa65.sig) exit 22 ;; *) exec "$root/curl/curl" "\$@" ;; esac|could not download SHA256SUMS.txt.mldsa65.sig. Nothing was installed.
+CASES
+}
+
+test_signature_fallback() {
+  local tool path
+  mkdir -p "$root/old-openssl"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$root/old-openssl/openssl"
+  chmod +x "$root/old-openssl/openssl"
+
+  new_home d6-old-openssl-ok
+  test_path="$root/old-openssl:$root/curl:$PATH"
+  install_from "$script"
+  test_path=
+  check 'D6 fallback: unsupported OpenSSL installs with pinned SHA-256' 0 "$in_local" "$bash_files" "$bash_output" "$no_sig_note"
+
+  write_fake_curl 'echo tampered archive'
+  new_home d6-old-openssl-bad-hash
+  old .local/bin
+  old bin
+  test_path="$root/old-openssl:$root/fake-curl:$PATH"
+  install_from "$script"
+  test_path=
+  check 'D6 fallback: unsupported OpenSSL still rejects SHA-256 mismatch' 1 " .local/bin/$binary=old bin/$binary=old" '' \
+    "$downloading" "${no_sig_note}Secrex install: SHA-256 mismatch; the archive was not extracted or installed.[LF]"
+
+  mkdir -p "$root/no-openssl"
+  for tool in uname sha256sum tar gzip mkdir mktemp chmod mv rm bash cat; do
+    path=$(type -P "$tool") || { report "setup D6 no-openssl: $tool" found missing; return; }
+    ln -s "$path" "$root/no-openssl/$tool"
+  done
+  new_home d6-no-openssl-ok
+  test_path="$root/curl:$root/no-openssl"
+  report 'D6 fallback: openssl hidden from PATH' 'openssl=none' \
+    "openssl=$(PATH="$test_path" "$BASH" -c 'command -v openssl || echo none')"
+  install_from "$script"
+  test_path=
+  check 'D6 fallback: no OpenSSL installs with pinned SHA-256' 0 "$in_local" "$bash_files" "$bash_output" "$no_sig_note"
 }
 
 test_truncated() {
@@ -422,7 +525,7 @@ test_truncated() {
   new_home truncated
   # Every external command the installer uses is replaced by a recorder.
   mkdir "$root/recorders"
-  for tool in uname curl sha256sum tar mkdir mktemp chmod mv rm; do
+  for tool in uname curl sha256sum openssl wc tar mkdir mktemp chmod mv rm; do
     printf '#!/bin/bash\necho %s >>"%s"\nexit 1\n' "$tool" "$root/calls" >"$root/recorders/$tool"
     chmod +x "$root/recorders/$tool"
   done
@@ -451,7 +554,7 @@ test_symlink() {
   ln -s ../../linked "$home/.local/bin/$binary"
   install_from "$script"
   check 'symlink target' 1 " .local/bin/$binary->../../linked" "$(file linked 'linked file[LF]' 644)" "$downloading" \
-    "Secrex install: refusing to replace a symlink or non-regular file at <home>/.local/bin/$binary.[LF]"
+    "${sig_note}Secrex install: refusing to replace a symlink or non-regular file at <home>/.local/bin/$binary.[LF]"
 }
 
 test_no_unzip() {
@@ -459,7 +562,7 @@ test_no_unzip() {
   new_home no-unzip
   # unzip shares /usr/bin with required tools, so expose only those tools.
   mkdir "$root/tools"
-  for tool in uname curl sha256sum mkdir mktemp chmod mv rm cygpath; do
+  for tool in uname curl sha256sum openssl wc mkdir mktemp chmod mv rm cygpath; do
     path=$(type -P "$tool") || { report "setup: $tool" found missing; return; }
     printf '#!/usr/bin/bash\nexec "%s" "$@"\n' "$path" >"$root/tools/$tool"
     chmod +x "$root/tools/$tool"
@@ -475,7 +578,7 @@ test_no_unzip() {
   grep -E '^Secrex install:' "$root/err" >"$root/messages"
   [[ "$code" -eq 0 ]] || sed 's/^/    trace: /' "$root/err"
   mv "$root/messages" "$root/err"
-  check 'install without unzip' 0 "$in_local" "$bash_files" "$bash_output" ''
+  check 'install without unzip' 0 "$in_local" "$bash_files" "$bash_output" "$sig_note"
   report 'extracted with a tool shipped with Windows' 'system-tool=yes unzip=no' \
     "system-tool=$(grep -qiE '/system32/.*(tar|powershell)\.exe ' "$root/extractors" && echo yes || echo no) unzip=$(grep -qE '^\++ unzip ' "$root/extractors" && echo yes || echo no)"
 }
@@ -495,7 +598,7 @@ case "${1:-}" in
       test_old_bash
     fi
     ;;
-  failures) test_failed_download; test_truncated; test_symlink ;;
+  failures) test_failed_download; test_signature_failures; test_signature_fallback; test_truncated; test_symlink ;;
   no-unzip) test_no_unzip ;;
   *) echo 'Usage: cli-install.sh install|settings|failures|no-unzip' >&2; exit 2 ;;
 esac
