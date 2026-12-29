@@ -66,7 +66,7 @@ jobs:
 
           sha256_file() {
             if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$1" | awk '{print $1}'
+              sha256sum <"$1" | awk '{print $1}'
             elif command -v shasum >/dev/null 2>&1; then
               shasum -a 256 "$1" | awk '{print $1}'
             else
@@ -107,7 +107,8 @@ jobs:
           work="$RUNNER_TEMP/secrex-upgrade-check"
           rm -rf "$work"
           mkdir -p "$work/new" "$work/old" "$work/install"
-          location=$(curl -fsSI "https://github.com/ChrisXHLeung/secrex/releases/latest" | tr -d '\r' | awk 'tolower($1)=="location:" {print $2; exit}')
+          headers=$(curl -fsSI "https://github.com/ChrisXHLeung/secrex/releases/latest" | tr -d '\r')
+          location=$(printf '%s\n' "$headers" | awk 'tolower($1)=="location:" {print $2; exit}')
           expected_location="https://github.com/ChrisXHLeung/secrex/releases/tag/${EXPECTED_TAG}"
           [[ "$location" == "$expected_location" ]] || { echo "releases/latest is '$location', not '$expected_location'" >&2; exit 1; }
 
@@ -115,15 +116,15 @@ jobs:
           new_sequence=$(sed -n 's/^sequence=//p' "$work/new-release.txt" | tr -d '\r')
           [[ "$new_sequence" =~ ^[0-9]+$ ]] || { echo "sequence '$new_sequence' is not a number" >&2; exit 1; }
           [[ "$new_sequence" -gt "$OLD_SEQUENCE" ]] || { echo "sequence '$new_sequence' is not greater than $OLD_SEQUENCE" >&2; exit 1; }
-          download "$EXPECTED_TAG" "secrex_${EXPECTED_TAG}_${suffix}" "$work/new-archive"
-          extract "$work/new-archive" "$work/new"
+          download "$EXPECTED_TAG" "secrex_${EXPECTED_TAG}_${suffix}" "$work/new-archive.$suffix"
+          extract "$work/new-archive.$suffix" "$work/new"
           new_secrex=$(sha256_file "$work/new/secrex${ext}")
           new_verify=$(sha256_file "$work/new/secrex-verify${ext}")
 
-          download "$OLD_TAG" "secrex_${OLD_TAG}_${suffix}" "$work/old-archive"
-          got_old=$(sha256_file "$work/old-archive")
+          download "$OLD_TAG" "secrex_${OLD_TAG}_${suffix}" "$work/old-archive.$suffix"
+          got_old=$(sha256_file "$work/old-archive.$suffix")
           [[ "$got_old" == "$old_hash" ]] || { echo "old archive hash is $got_old, not $old_hash" >&2; exit 1; }
-          extract "$work/old-archive" "$work/install"
+          extract "$work/old-archive.$suffix" "$work/install"
           if [[ -z "$ext" ]]; then
             chmod +x "$work/install/secrex" "$work/install/secrex-verify"
           fi
@@ -239,7 +240,7 @@ jobs:
 
           sha256_file() {
             if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$1" | awk '{print $1}'
+              sha256sum <"$1" | awk '{print $1}'
             elif command -v shasum >/dev/null 2>&1; then
               shasum -a 256 "$1" | awk '{print $1}'
             else
@@ -280,7 +281,8 @@ jobs:
           work="$RUNNER_TEMP/secrex-upgrade-check"
           rm -rf "$work"
           mkdir -p "$work/new" "$work/old" "$work/install"
-          location=$(curl -fsSI "https://github.com/ChrisXHLeung/secrex/releases/latest" | tr -d '\r' | awk 'tolower($1)=="location:" {print $2; exit}')
+          headers=$(curl -fsSI "https://github.com/ChrisXHLeung/secrex/releases/latest" | tr -d '\r')
+          location=$(printf '%s\n' "$headers" | awk 'tolower($1)=="location:" {print $2; exit}')
           expected_location="https://github.com/ChrisXHLeung/secrex/releases/tag/${EXPECTED_TAG}"
           [[ "$location" == "$expected_location" ]] || { echo "releases/latest is '$location', not '$expected_location'" >&2; exit 1; }
 
@@ -288,15 +290,15 @@ jobs:
           new_sequence=$(sed -n 's/^sequence=//p' "$work/new-release.txt" | tr -d '\r')
           [[ "$new_sequence" =~ ^[0-9]+$ ]] || { echo "sequence '$new_sequence' is not a number" >&2; exit 1; }
           [[ "$new_sequence" -gt "$OLD_SEQUENCE" ]] || { echo "sequence '$new_sequence' is not greater than $OLD_SEQUENCE" >&2; exit 1; }
-          download "$EXPECTED_TAG" "secrex_${EXPECTED_TAG}_${suffix}" "$work/new-archive"
-          extract "$work/new-archive" "$work/new"
+          download "$EXPECTED_TAG" "secrex_${EXPECTED_TAG}_${suffix}" "$work/new-archive.$suffix"
+          extract "$work/new-archive.$suffix" "$work/new"
           new_secrex=$(sha256_file "$work/new/secrex${ext}")
           new_verify=$(sha256_file "$work/new/secrex-verify${ext}")
 
-          download "$OLD_TAG" "secrex_${OLD_TAG}_${suffix}" "$work/old-archive"
-          got_old=$(sha256_file "$work/old-archive")
+          download "$OLD_TAG" "secrex_${OLD_TAG}_${suffix}" "$work/old-archive.$suffix"
+          got_old=$(sha256_file "$work/old-archive.$suffix")
           [[ "$got_old" == "$old_hash" ]] || { echo "old archive hash is $got_old, not $old_hash" >&2; exit 1; }
-          extract "$work/old-archive" "$work/install"
+          extract "$work/old-archive.$suffix" "$work/install"
           if [[ -z "$ext" ]]; then
             chmod +x "$work/install/secrex" "$work/install/secrex-verify"
           fi

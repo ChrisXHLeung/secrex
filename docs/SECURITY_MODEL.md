@@ -78,7 +78,7 @@ It does not cover these parts:
 
 - **Certificates**: the certificate that proves the identity of a server uses classical signatures.
 - **Browsers**: the website of `secrex.scaletag.top` does not require a post-quantum key exchange.
-- **The first confirmation with `--to`**: whether a public key belongs to the recipient, as described [above](#who-provides-the-public-key).
+- **No question with `--to`**: whether a public key belongs to the recipient, as described [above](#who-provides-the-public-key).
 - **Older secrets**: secrets that earlier versions sent to `age1...` or SSH keys were not encrypted with post-quantum keys. This version does not open them. It also does not open those that earlier versions sent to `age1pq1...` keys, because the format has changed.
 
 For `secrex.scaletag.top`, the TLS connection of the CLI ends at Cloudflare. Cloudflare can see API tokens and the data about a secret, such as its ID, times, and size, but not its content or key. Which key exchange is used between Cloudflare and the server has not been verified. For a server of your own, the connection ends at your [reverse proxy](SELF_HOSTING.md#4-add-https).
