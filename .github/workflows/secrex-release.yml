@@ -235,6 +235,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Go
@@ -255,6 +256,7 @@ jobs:
         id: archives
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify-trusted-main.outputs.release_tag }}
           TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
         run: |
@@ -264,23 +266,81 @@ jobs:
           trap 'rm -rf -- "$STAGE_DIR"' EXIT
           mkdir -p "$DIST_DIR"
 
+          greater_seq() {
+            local left="$1" right="$2"
+            if [[ ${#left} -ne ${#right} ]]; then
+              [[ ${#left} -gt ${#right} ]]
+            else
+              [[ "$left" > "$right" ]]
+            fi
+          }
+
+          RELEASE_SEQ="$(git rev-list --count "$TARGET_SHA")"
+          if [[ ! "$RELEASE_SEQ" =~ ^[1-9][0-9]{0,17}$ ]]; then
+            echo "::error::RELEASE_SEQ '${RELEASE_SEQ}' is not a positive integer of at most 18 digits without a leading zero."
+            exit 1
+          fi
+          if [[ ${TARGET_SHA:0:12} != "${TAG#secrex-}" || ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::TARGET_SHA does not match the release tag."
+            exit 1
+          fi
+
+          old_seq=""
+          while IFS=$'\t' read -r old_tag old_name; do
+            [[ -n "$old_tag" && -n "$old_name" ]] || continue
+            old_dir="$(mktemp -d)"
+            gh release download "$old_tag" --repo ChrisXHLeung/secrex --pattern "$old_name" --dir "$old_dir"
+            seq_line="$(sed -n '1p' "$old_dir/$old_name")"
+            rm -rf -- "$old_dir"
+            old_value="${seq_line#sequence=}"
+            if [[ "$seq_line" != "sequence=${old_value}" || ! "$old_value" =~ ^[1-9][0-9]{0,17}$ ]]; then
+              echo "::error::${old_tag} has a release.txt sequence that is not a positive integer."
+              exit 1
+            fi
+            if [[ -z "$old_seq" ]] || greater_seq "$old_value" "$old_seq"; then
+              old_seq="$old_value"
+            fi
+          done < <(gh api --paginate "repos/ChrisXHLeung/secrex/releases?per_page=100" --jq '.[] | .tag_name as $tag | .assets[]? | select(.name | test("^secrex_.*_release\\.txt$")) | "\($tag)\t\(.name)"')
+          if [[ -z "$old_seq" ]]; then
+            echo "No previous secrex_*_release.txt; first sequenced release uses RELEASE_SEQ=${RELEASE_SEQ}."
+          else
+            if ! greater_seq "$RELEASE_SEQ" "$old_seq"; then
+              echo "::error::RELEASE_SEQ ${RELEASE_SEQ} is not greater than the previous sequence ${old_seq}."
+              exit 1
+            fi
+            echo "RELEASE_SEQ=${RELEASE_SEQ} is greater than the previous sequence ${old_seq}."
+          fi
+
           build_target() {
             local goos="$1" goarch="$2" ext="$3" archive_type="$4"
             local out_dir="${STAGE_DIR}/${goos}_${goarch}"
             mkdir -p "$out_dir"
-            local bin_name="secrex${ext}"
             (
               cd "${GITHUB_WORKSPACE}/cli"
               CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-                go build -trimpath -buildvcs=false -ldflags="-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=${TAG}" -o "${out_dir}/${bin_name}" ./cmd/secrex
+                go build -trimpath -buildvcs=false -ldflags="-s -w -X github.com/ChrisXHLeung/secrex/cli/internal/cli.version=${TAG} -X github.com/ChrisXHLeung/secrex/cli/internal/cli.releaseSeq=${RELEASE_SEQ}" -o "${out_dir}/secrex${ext}" ./cmd/secrex
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+                go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=${TAG}" -o "${out_dir}/secrex-verify${ext}" ./cmd/secrex-verify
             )
             cp "${GITHUB_WORKSPACE}/LICENSE" "${out_dir}/LICENSE"
             cp "${GITHUB_WORKSPACE}/cli/README.md" "${out_dir}/README.md"
+            cp "${out_dir}/secrex-verify${ext}" "${DIST_DIR}/secrex_${TAG}_verify-${goos}-${goarch}${ext}"
 
+            local archive
             if [[ "$archive_type" == "tar.gz" ]]; then
-              tar -C "$out_dir" -czf "${DIST_DIR}/secrex_${TAG}_${goos}_${goarch}.tar.gz" "$bin_name" LICENSE README.md
+              archive="${DIST_DIR}/secrex_${TAG}_${goos}_${goarch}.tar.gz"
+              tar -C "$out_dir" -czf "$archive" "secrex${ext}" "secrex-verify${ext}" LICENSE README.md
+              if tar -tzf "$archive" | grep -q '^\./\|/'; then
+                echo "::error::${archive} has a ./ prefix or a subdirectory."
+                exit 1
+              fi
             else
-              (cd "$out_dir" && zip -q "${DIST_DIR}/secrex_${TAG}_${goos}_${goarch}.zip" "$bin_name" LICENSE README.md)
+              archive="${DIST_DIR}/secrex_${TAG}_${goos}_${goarch}.zip"
+              (cd "$out_dir" && zip -q "$archive" "secrex${ext}" "secrex-verify${ext}" LICENSE README.md)
+              if unzip -Z1 "$archive" | grep -q '^\./\|/'; then
+                echo "::error::${archive} has a ./ prefix or a subdirectory."
+                exit 1
+              fi
             fi
           }
 
@@ -288,10 +348,31 @@ jobs:
           build_target darwin arm64 "" tar.gz
           build_target windows amd64 ".exe" zip
 
-          # The runner can run only the Linux build. All three builds get the same version flag.
           version_output="$("${STAGE_DIR}/linux_amd64/secrex" --version)"
           if [[ "$version_output" != "secrex ${TAG}" ]]; then
             echo "::error::The Linux CLI reports '${version_output}', expected 'secrex ${TAG}'."
+            exit 1
+          fi
+          verify_output="$("${STAGE_DIR}/linux_amd64/secrex-verify" --version)"
+          if [[ "$verify_output" != "secrex-verify ${TAG}" ]]; then
+            echo "::error::secrex-verify reports '${verify_output}', expected 'secrex-verify ${TAG}'."
+            exit 1
+          fi
+
+          release_txt="${DIST_DIR}/secrex_${TAG}_release.txt"
+          printf 'sequence=%s\ncommit=%s\n' "$RELEASE_SEQ" "$TARGET_SHA" > "$release_txt"
+          if [[ "$(wc -l < "$release_txt")" -ne 2 || "$(tail -c 1 "$release_txt" | od -An -tx1 | tr -d ' ')" != 0a ]]; then
+            echo "::error::release.txt is not exactly two LF-terminated lines."
+            exit 1
+          fi
+          if grep -q $'\r' "$release_txt"; then
+            echo "::error::release.txt contains a carriage return."
+            exit 1
+          fi
+          read -r line1 < "$release_txt"
+          read -r line2 < <(sed -n '2p' "$release_txt")
+          if [[ "$line1" != "sequence=${RELEASE_SEQ}" || "$line2" != "commit=${TARGET_SHA}" ]]; then
+            echo "::error::release.txt does not contain the sequence and commit in the required order."
             exit 1
           fi
 
@@ -300,11 +381,18 @@ jobs:
             sha256sum \
               "secrex_${TAG}_linux_amd64.tar.gz" \
               "secrex_${TAG}_darwin_arm64.tar.gz" \
-              "secrex_${TAG}_windows_amd64.zip" > SHA256SUMS.txt
+              "secrex_${TAG}_windows_amd64.zip" \
+              "secrex_${TAG}_verify-linux-amd64" \
+              "secrex_${TAG}_verify-darwin-arm64" \
+              "secrex_${TAG}_verify-windows-amd64.exe" \
+              "secrex_${TAG}_release.txt" > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
+          if [[ "$(wc -l < "${DIST_DIR}/SHA256SUMS.txt")" -ne 7 ]]; then
+            echo "::error::SHA256SUMS.txt does not list exactly 7 files."
+            exit 1
+          fi
           echo "checksums_b64=$(base64 -w0 "${DIST_DIR}/SHA256SUMS.txt")" >> "$GITHUB_OUTPUT"
-
       - name: Upload the unsigned release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -437,6 +525,10 @@ jobs:
           [[ -s "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" ]] || { echo "::error::Linux archive is missing."; exit 1; }
           [[ -s "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" ]] || { echo "::error::macOS archive is missing."; exit 1; }
           [[ -s "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" ]] || { echo "::error::Windows archive is missing."; exit 1; }
+          [[ -s "${DIST_DIR}/secrex_${TAG}_verify-linux-amd64" ]] || { echo "::error::Linux verifier is missing."; exit 1; }
+          [[ -s "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" ]] || { echo "::error::macOS verifier is missing."; exit 1; }
+          [[ -s "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" ]] || { echo "::error::Windows verifier is missing."; exit 1; }
+          [[ -s "${DIST_DIR}/secrex_${TAG}_release.txt" ]] || { echo "::error::release.txt is missing."; exit 1; }
           printf '%s' "$SIGNATURE_B64" | base64 -d > "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig"
           if [[ "$(wc -c < "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig")" -ne 3309 ]]; then
             echo "::error::The received signature is not 3309 bytes."
@@ -487,6 +579,10 @@ jobs:
               "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" \
               "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" \
               "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" \
+              "${DIST_DIR}/secrex_${TAG}_verify-linux-amd64" \
+              "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" \
+              "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" \
+              "${DIST_DIR}/secrex_${TAG}_release.txt" \
               "${DIST_DIR}/SHA256SUMS.txt" \
               --repo ChrisXHLeung/secrex \
               --clobber
@@ -498,17 +594,22 @@ jobs:
               "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" \
               "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" \
               "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" \
+              "${DIST_DIR}/secrex_${TAG}_verify-linux-amd64" \
+              "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" \
+              "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" \
+              "${DIST_DIR}/secrex_${TAG}_release.txt" \
               "${DIST_DIR}/SHA256SUMS.txt" \
               "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" \
               --repo ChrisXHLeung/secrex \
               --target "$TARGET_SHA" \
+              --latest=false \
               --title "Secrex ${TAG}" \
               --notes-file "$NOTES_FILE"
           fi
 
           VERIFY_DIR="$(mktemp -d)"
           BIN_DIR="$(mktemp -d)"
-          trap 'rm -rf -- "$VERIFY_DIR" "$BIN_DIR"' EXIT
+          trap 'rm -rf -- "$VERIFY_DIR" "$BIN_DIR" "${OLD_DIR:-}"' EXIT
           gh release download "$TAG" --repo ChrisXHLeung/secrex --dir "$VERIFY_DIR"
           cmp -s "${DIST_DIR}/SHA256SUMS.txt" "${VERIFY_DIR}/SHA256SUMS.txt"
           cmp -s "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" "${VERIFY_DIR}/SHA256SUMS.txt.mldsa65.sig"
@@ -519,6 +620,19 @@ jobs:
             cd "$VERIFY_DIR"
             sha256sum -c SHA256SUMS.txt
           )
-          tar -xzf "${VERIFY_DIR}/secrex_${TAG}_linux_amd64.tar.gz" -C "$BIN_DIR" secrex
+          latest="$(gh release list --repo ChrisXHLeung/secrex --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          if [[ "$latest" == "$TAG" ]]; then
+            echo "::error::${TAG} is the latest release; --latest=false did not hold."
+            exit 1
+          fi
+          tar -xzf "${VERIFY_DIR}/secrex_${TAG}_linux_amd64.tar.gz" -C "$BIN_DIR" secrex secrex-verify
           "$BIN_DIR/secrex" verify-release --tag "$TAG" "$VERIFY_DIR"
+          "$BIN_DIR/secrex-verify" --tag "$TAG" "$VERIFY_DIR"
+          "$BIN_DIR/secrex-verify" --tag "$TAG" --file "secrex_${TAG}_linux_amd64.tar.gz" "$VERIFY_DIR"
+          OLD_DIR="$(mktemp -d)"
+          gh release download secrex-eb0a9d55936e --repo ChrisXHLeung/secrex \
+            --pattern 'secrex_secrex-eb0a9d55936e_linux_amd64.tar.gz' --dir "$OLD_DIR"
+          echo "a823ffa54576f8bd99dd08425ccba2ba6cc1c5c5e2e94a88d6b705c520f5b8f4  ${OLD_DIR}/secrex_secrex-eb0a9d55936e_linux_amd64.tar.gz" | sha256sum -c
+          tar -xzf "${OLD_DIR}/secrex_secrex-eb0a9d55936e_linux_amd64.tar.gz" -C "$OLD_DIR" secrex
+          "$OLD_DIR/secrex" verify-release --tag "$TAG" "$VERIFY_DIR"
           echo "Verified all uploaded GitHub Release assets for ${TAG}."
