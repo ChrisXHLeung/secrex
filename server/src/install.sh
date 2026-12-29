@@ -234,7 +234,7 @@
     esac
   }
 
-  release=secrex-eb0a9d55936e
+  release=secrex-d0294ea6c7b4
   # The ML-DSA-65 key that signs the releases. The same as cli/internal/releaseverify/mldsa65.pub.pem.
   public_key='-----BEGIN PUBLIC KEY-----
 MIIHsjALBglghkgBZQMEAxIDggehAIv/jIvBtWT6yYOpcqWHuSsUfd9fF+ZAlPzg
@@ -287,17 +287,17 @@ ZacGQY1F
     Linux:x86_64|Linux:amd64)
       platform=linux
       asset="secrex_${release}_linux_amd64.tar.gz"
-      expected=a823ffa54576f8bd99dd08425ccba2ba6cc1c5c5e2e94a88d6b705c520f5b8f4
+      expected=6614c68c38d8b38dce71a201b39b5939dd4018e104edb8d7a2b9ec1941a66d60
       ;;
     Darwin:arm64)
       platform=macos
       asset="secrex_${release}_darwin_arm64.tar.gz"
-      expected=9faa3858c319a3d9d27cb0b454865d04ccd22a6dcaf791d48b1f4e967219f328
+      expected=75fe82ff73104ac940e7437730df7c57660259ee816e9b97621acfdac503b93c
       ;;
     MINGW64_NT-*:x86_64|MSYS_NT-*:x86_64)
       platform=windows
       asset="secrex_${release}_windows_amd64.zip"
-      expected=983e5be9b636f060b370502e24c8a14c0bf12d863315aa69e5480f2872cae3c2
+      expected=10b4d6cdd868c8dc8868d1bff335d1fd3260edfd08e3505a20c7379dd4b54bfa
       ;;
     *)
       fail "unsupported platform ($os $arch). Supported: Linux x64 (including WSL), macOS arm64, and Windows x64 in Git Bash."
