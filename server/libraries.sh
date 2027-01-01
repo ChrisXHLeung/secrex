@@ -19,6 +19,8 @@ fetch() {
 fetch openssl "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" \
   "$OPENSSL_SHA256"
 cd "$work/openssl"
+# OpenSSL writes this time into the library. With a fixed one, every build gives the same bytes.
+export SOURCE_DATE_EPOCH=1
 # The server needs nothing but this library: no modules, and no openssl.cnf of the computer it runs on.
 ./Configure no-shared no-module no-autoload-config no-tests no-docs --prefix="$target" --openssldir="$target/ssl" > "$work/log" 2>&1 \
   && make -j "$(nproc)" build_generated libcrypto.a >> "$work/log" 2>&1 || { tail -n 50 "$work/log"; exit 1; }
