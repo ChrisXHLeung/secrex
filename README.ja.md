@@ -171,7 +171,7 @@ secrex send --to-key partner.pub --attach certificates --host secrex.example.com
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
 ```
 
-`secrex keygen` が作るのは、耐量子ハイブリッド鍵（ML-KEM-768 と X25519）です。Secrex はこの種類の鍵だけを使って暗号化します。詳細：[公開鍵](docs/CLI_GUIDE.md#public-keys)
+`secrex keygen` が作るのは、耐量子ハイブリッド鍵（ML-KEM-768 と X25519）です。Secrex が暗号化できるのは、この種類の鍵に対してだけです。詳細：[公開鍵](docs/CLI_GUIDE.md#public-keys)
 
 ## シークレットを取り消す
 
@@ -309,7 +309,7 @@ CLI の接続に使われるのは、TLS 1.3 と耐量子ハイブリッド鍵�
 
 ## その他の情報
 
-以下のリンク先と `docs/` の文書は、すべて英語です。
+以下のリンク先のページは英語です。`docs/` の文書には中国語版もあります。
 
 - [ファイルを送る](docs/CLI_GUIDE.md#send-files) · [コードで送る](docs/CLI_GUIDE.md#send-with-a-code) · [公開鍵](docs/CLI_GUIDE.md#public-keys) · [シークレットを取り消す](docs/CLI_GUIDE.md#cancel-a-secret) · [CI で使う](docs/CI.md) · [すべてのオプション](docs/CLI_GUIDE.md)
 - [よくある問題](docs/TROUBLESHOOTING.md) · [セキュリティとプライバシー](docs/SECURITY_MODEL.md)

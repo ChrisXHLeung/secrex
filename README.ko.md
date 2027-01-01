@@ -309,7 +309,7 @@ CLI는 TLS 1.3과 양자 내성 하이브리드 키 교환 X25519MLKEM768로만 
 
 ## 더 보기
 
-아래 링크와 `docs/`의 문서는 모두 영어입니다.
+아래에 링크된 페이지는 영어입니다. `docs/`의 문서는 중국어로도 볼 수 있습니다.
 
 - [파일 보내기](docs/CLI_GUIDE.md#send-files) · [코드로 보내기](docs/CLI_GUIDE.md#send-with-a-code) · [공개 키](docs/CLI_GUIDE.md#public-keys) · [비밀 메시지 취소하기](docs/CLI_GUIDE.md#cancel-a-secret) · [CI에서 사용하기](docs/CI.md) · [모든 옵션](docs/CLI_GUIDE.md)
 - [자주 생기는 문제](docs/TROUBLESHOOTING.md) · [보안과 개인정보 보호](docs/SECURITY_MODEL.md)

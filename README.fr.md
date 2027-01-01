@@ -309,7 +309,7 @@ Comment s’inscrire et les utiliser : <https://secrex.scaletag.top/help>
 
 ## En savoir plus
 
-Les pages ci-dessous et tous les documents de `docs/` sont en anglais.
+Les pages ci-dessous sont en anglais. Les documents de `docs/` existent aussi en chinois.
 
 - [Envoyer des fichiers](docs/CLI_GUIDE.md#send-files) · [Envoyer avec un code](docs/CLI_GUIDE.md#send-with-a-code) · [Clés publiques](docs/CLI_GUIDE.md#public-keys) · [Révoquer un secret](docs/CLI_GUIDE.md#cancel-a-secret) · [Utiliser dans la CI](docs/CI.md) · [Toutes les options](docs/CLI_GUIDE.md)
 - [Problèmes courants](docs/TROUBLESHOOTING.md) · [Sécurité et confidentialité](docs/SECURITY_MODEL.md)
