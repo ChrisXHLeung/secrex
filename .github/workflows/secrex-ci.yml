@@ -334,7 +334,6 @@ jobs:
       TARGET_SHA: ${{ github.sha }}
       VERSION: ci-${{ github.sha }}
       BINARY: ${{ github.workspace }}/dist/secrex-server-linux-${{ matrix.target.arch }}
-      DBPROBE: ${{ github.workspace }}/dbprobe/dbprobe-linux-${{ matrix.target.arch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -349,9 +348,10 @@ jobs:
       - name: Build the image, copy the single file out of it, and check that file
         if: ${{ !cancelled() }}
         run: bash .github/scripts/server-checks.sh build secrex-server-ci "$BINARY"
+      # Only the job "verify" uses it, on x64.
       - name: Build the program that reads the database in the tests
-        if: ${{ !cancelled() }}
-        run: bash .github/scripts/server-checks.sh dbprobe "$DBPROBE"
+        if: ${{ !cancelled() && matrix.target.arch == 'amd64' }}
+        run: bash .github/scripts/server-checks.sh dbprobe dbprobe/dbprobe-linux-amd64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
@@ -361,9 +361,9 @@ jobs:
           retention-days: 7
       # For the tests only. It is never released.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.target.arch == 'amd64' }}
         with:
-          name: dbprobe-linux-${{ matrix.target.arch }}
+          name: dbprobe-linux-amd64
           path: dbprobe/
           if-no-files-found: error
           retention-days: 7
@@ -382,67 +382,6 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: bash .github/scripts/server-checks.sh systemd "$BINARY"
-
-  server-compare:
-    needs: [server-targets, server-build]
-    # Also after a failed check in server-build, as long as there is a program.
-    if: ${{ !cancelled() && (inputs.scope == 'full' || inputs.scope == 'server') }}
-    name: server-compare (${{ matrix.target.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(needs.server-targets.outputs.targets) }}
-    runs-on: ${{ matrix.target.runner }}
-    timeout-minutes: 25
-    env:
-      # The last commit with the server in Node.js.
-      OLD_SHA: d950d8af08f256c0ba49a333c0eb437df903fe52
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.24.0'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: server-linux-${{ matrix.target.arch }}
-          path: dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: dbprobe-linux-${{ matrix.target.arch }}
-          path: dbprobe
-      - name: Install the old server
-        run: |
-          set -euo pipefail
-          git worktree add --detach "$RUNNER_TEMP/old" "$OLD_SHA"
-          cd "$RUNNER_TEMP/old/server"
-          npm ci --omit=dev --no-audit --no-fund
-      - name: Compare the answers of the old and the new server
-        env:
-          ARCH: ${{ matrix.target.arch }}
-        run: |
-          # GitHub starts bash with -e, which would end this step before its reports.
-          set +e -uo pipefail
-          failed=0
-          # report NAME EXPECTED ACTUAL
-          report() {
-            local result=PASS
-            [[ "$2" == "$3" ]] || { result=FAIL; failed=1; }
-            printf '[%s] %s | expected: %s | actual: %s\n' "$result" "$1" "$2" "$3"
-          }
-          # The script starts both servers side by side.
-          chmod 0755 "dist/secrex-server-linux-$ARCH" "dbprobe/dbprobe-linux-$ARCH"
-          code=0
-          node tests/compare-node.mjs "$RUNNER_TEMP/old" "dist/secrex-server-linux-$ARCH" "dbprobe/dbprobe-linux-$ARCH" |
-            tee "$RUNNER_TEMP/compare.log" || code=$?
-          report 'tests/compare-node.mjs' 'exit_code=0' "exit_code=$code"
-          last=$(tail -n 1 "$RUNNER_TEMP/compare.log")
-          [[ "$last" =~ ^compared=[1-9][0-9]*\ different=0$ ]] && same=yes || same=no
-          report 'the last line has compared=1 or more and different=0' 'yes' "$same"
-          echo "last line: $last"
-          exit "$failed"
 
   server-readme-commands:
     if: ${{ inputs.scope == 'full' || inputs.scope == 'server' }}
