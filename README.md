@@ -7,7 +7,7 @@ Send a password, a note, or a small file or folder that can be opened only once.
 This repository contains two open-source programs ([MIT](LICENSE)):
 
 - **CLI** ([`cli/`](cli/)): the terminal command `secrex`. The sender uses it to encrypt and send content, and the recipient uses it to open and decrypt it.
-- **Server** ([`server/`](server/)): an API that you run yourself with Docker. It stores the encrypted content, hands it out once, and deletes it. It has no accounts, web pages, or admin interface.
+- **Server** ([`server/`](server/)): a program that you run on your own Linux server, as a single file or in a Docker container. It stores the encrypted content, hands it out once, and deletes it. It has no accounts, email, web pages, or admin interface.
 
 **The CLI connects to `secrex.scaletag.top` by default. `--host` selects your own server.** `secrex.scaletag.top` is a closed-source service with [extra features](#the-closed-source-service-secrexscaletagtop). The examples below use your own server, with `secrex.example.com` as its domain name: [Run your own server](#run-your-own-server).
 
@@ -185,37 +185,66 @@ Secrex shows `Unopened secret revoked.`, and the secret can no longer be opened.
 
 ## Run your own server
 
-You need a Linux x64 server with Docker and Git, a domain name that points to it, and open ports 80 and 443. Replace `secrex.example.com` with your domain name.
+With your own server, people can send text (up to 12,000 bytes) and files (up to 5 MiB compressed) with a password, a public key, or a code, choose when a secret expires (15 minutes, 1 hour, 1 day, or 7 days), and cancel it. Everyone who can reach the server can use it.
 
-1. Build the image:
+You need a Linux x64 server and a domain name that points to it, with ports 80 and 443 open. Replace `secrex.example.com` with your domain name.
 
-   ```sh
-   git clone https://github.com/ChrisXHLeung/secrex.git
-   cd secrex
-   docker build -t secrex .
-   ```
+### 1. Create the configuration
 
-2. Create the configuration, with a new database key:
+This creates the file `.env` with your address and a new random key for the database. Both ways to run the server use it:
 
-   ```sh
-   (umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
-   ```
+```sh
+(umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
+```
 
-3. Start the server:
+### 2. Start the server
 
-   ```sh
-   docker run -d --name secrex --restart unless-stopped \
-     --publish 127.0.0.1:9999:9999 \
-     --env-file .env \
-     --volume secrex-data:/var/lib/secrex/data \
-     --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
-     --cap-drop=ALL --security-opt=no-new-privileges:true \
-     secrex
-   ```
+Choose one way, and run its commands in the folder that contains `.env`.
 
-4. [Add HTTPS](docs/SELF_HOSTING.md#4-add-https) with a reverse proxy in front of port 9999.
+**As a single file.** It needs no other software. Download it, make it executable, and start it:
 
-The sender and the recipient then add `--host` with your domain name to every command, as in the examples above. Everyone who can reach the server can send with it. Backups, updates, and settings are in [Self-Host Secrex](docs/SELF_HOSTING.md).
+```sh
+curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
+chmod +x secrex-server
+./secrex-server --env-file .env
+```
+
+It shows `Secrex server listening on 127.0.0.1:9999` and runs until you press Ctrl+C. Its data is in the folder `data`. To start it together with the computer, [run it as a service](docs/SELF_HOSTING.md#run-the-single-file-as-a-service).
+
+**In a container.** You need Docker and Git. Build the image, which takes several minutes the first time:
+
+```sh
+git clone https://github.com/ChrisXHLeung/secrex.git
+docker build -t secrex ./secrex
+```
+
+Then start the container. It runs in the background, and its data is in the volume `secrex-server-data`:
+
+```sh
+docker run -d --name secrex --restart unless-stopped \
+  --publish 127.0.0.1:9999:9999 \
+  --env-file .env \
+  --volume secrex-server-data:/var/lib/secrex/data \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --cap-drop=ALL --security-opt=no-new-privileges:true \
+  secrex
+```
+
+### 3. Check it
+
+Run this on the server, for the single file in a second terminal:
+
+```sh
+curl http://127.0.0.1:9999/readyz
+```
+
+The answer contains `"status":"ok"`.
+
+### 4. Add HTTPS
+
+This step is required, because the CLI connects only over HTTPS: [set up a reverse proxy](docs/SELF_HOSTING.md#4-add-https), a program that accepts HTTPS connections for your domain name and passes them on to port 9999.
+
+The sender and the recipient then add `--host` with your domain name to every command, as in the examples above. Backups, updates, and settings are in [Self-Host Secrex](docs/SELF_HOSTING.md).
 
 ## How it works
 
@@ -226,11 +255,16 @@ flowchart LR
     A -.->|ID and password, given by the sender| B
 ```
 
-The CLI creates a random password and encrypts the content with it. The server stores only the encrypted content and never receives the password. It gives the content to the first person who has the right ID and password, refuses everyone else, and then deletes it. Unopened secrets are deleted when they expire, after 7 days unless you choose less.
+1. **Encrypt.** The sender's CLI creates a random password and encrypts the text and the files with it. Only the encrypted content goes to the server.
+2. **Store.** The CLI also computes a second value from the password, the proof, and sends it along. The server keeps only a hash of the proof, made with Argon2id. With a hash, the server can check a proof, but it cannot compute the proof or the password from it. The encrypted text is in a database, which is encrypted once more with the key in `.env`, and each encrypted attachment is a separate file.
+3. **Hand out once.** The recipient's CLI computes the proof from the same password and sends it. If it is right, the server gives the encrypted content to this recipient and refuses everyone else from then on.
+4. **Decrypt and delete.** The recipient's CLI decrypts the content with the password. The server deletes its copy about 5 minutes later at the latest. A secret that nobody opens is deleted when it expires, after 7 days unless you choose less.
 
-With `--to-key`, a random key takes the place of the password. The CLI encrypts it for the recipient's public keys, and the server passes it on in this form. Only a matching private key can decrypt it.
+The server never receives the password, the text, or the names of the files. It knows the ID, the size, the times, and whether the secret was opened.
 
-With `--to-code`, the public key comes from the recipient's `secrex receive --wait` by way of the server. The code contains the fingerprint of this key. The sender's CLI compares it with the key from the server, and sends nothing if they differ. See [Security and privacy](docs/SECURITY_MODEL.md#who-provides-the-public-key).
+**With a public key** (`--to-key`), there is no password. The recipient has two keys that belong together: what is encrypted with the public key can be decrypted only with the private key, which stays on the recipient's computer. The sender's CLI creates a random key, encrypts the content with it, and encrypts this random key with the public key. The server stores both and can decrypt neither.
+
+**With a code** (`--to-code`), the recipient's `secrex receive --wait` creates the two keys and sends the public key to the server, where the sender's CLI gets it. The code contains the fingerprint of the public key, a short value computed from it. The sender's CLI computes it again and sends nothing if it differs, so the server cannot replace the key. See [Security and privacy](docs/SECURITY_MODEL.md#who-provides-the-public-key).
 
 The CLI connects only with TLS 1.3 and the post-quantum hybrid key exchange X25519MLKEM768. What this covers and what it does not: [Post-quantum cryptography](docs/SECURITY_MODEL.md#post-quantum-cryptography)
 

@@ -209,6 +209,7 @@
 | `TLS certificate verification failed` | 证书不是系统信任的，例如代理使用了自己的证书。在 Linux 上，可以用 `SSL_CERT_FILE` 指定含有证书颁发机构的文件。`CURL_CA_BUNDLE` 不起作用。 |
 | `the proxy address in`、`the type of the proxy in` | 改正提示里写的环境变量。支持 `http://`、`https://`、`socks5://` 和 `socks5h://`。 |
 | `GitHub Actions OIDC was removed` | 去掉 `--oidc-rule`，取消设置 `SECREX_OIDC_RULE`，改用 `SECREX_TOKEN` 里的 API token。密信没有发出。 |
+| `Cannot open database`、`Invalid env file` 或 `Cannot read the env file` | 你自己的 Server 没有启动。见[Server 的常见问题](SELF_HOSTING.zh-CN.md#常见问题)。 |
 | `Secrex is busy. Try again shortly.` | 稍等片刻，再重新运行命令。 |
 | `because stdin is not a terminal` | 当前环境（例如脚本）无法询问密码。请用 `--key-file` 或 `SECREX_KEY`。 |
 | `SECREX_ATTACHMENT_PASSWORD is no longer used`，或 `was removed, because emails have no attachment anymore` | 现在的邮件里只有 ID。请去掉这个变量或选项。见[发邮件给收件人](CLI_GUIDE.zh-CN.md#发邮件给收件人)。 |

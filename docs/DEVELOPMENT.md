@@ -2,28 +2,34 @@
 
 [中文](DEVELOPMENT.zh-CN.md) · [Back to the README](../README.md)
 
-This repository has two parts: an API-only Node.js server (`Secrex_server` in `server/`) and a Go command-line client (`Secrex_cli` in `cli/`). To run a server, see [Self-Host Secrex](SELF_HOSTING.md). This page describes only the open-source server in this repository. `secrex.scaletag.top` runs a different, closed-source server that has the same secrets API and adds accounts, API tokens, a website, and email sending.
+This repository has two parts: an API-only server (`Secrex_server` in `server/`) and a command-line client (`Secrex_cli` in `cli/`). Both are written in Go. To run a server, see [Self-Host Secrex](SELF_HOSTING.md). This page describes only the open-source server in this repository. `secrex.scaletag.top` runs a different, closed-source server that has the same secrets API and adds accounts, API tokens, a website, and email sending.
 
 ## Repository layout
 
 ```text
 secrex/
-├── server/                       # Secrex_server (Node.js >= 22, Express 5, SQLCipher SQLite)
-│   ├── package.json
+├── server/                       # Secrex_server (Go 1.27.5+, SQLCipher)
+│   ├── go.mod
+│   ├── go.sum
 │   ├── .env.example
-│   └── src/
-│       ├── server.js             # Entrypoint, env validation, periodic cleanup, graceful shutdown
-│       ├── app.js                # Pure-API Express app (JSON responses plus the CLI install script)
-│       ├── install.sh            # CLI installer served at GET /cli/install.sh
-│       ├── secrex.js             # /api/secrex routes, strict input validation, rate limiting
-│       ├── secrex-store.js       # SQLite schema, atomic single-claim, capacity & TTL cleanup
-│       ├── attachment-store.js   # Encrypted attachments as files, their capacity & cleanup
-│       ├── wait-store.js         # Codes of recipients who wait for a secret
-│       ├── age-key.js            # Validation of post-quantum public keys (Bech32, ML-KEM-768 coefficients)
-│       ├── rate-limit.js         # Request limits per client address, only in memory
-│       ├── database.js           # SQLCipher database opener backed by DB_ENCRYPTION_KEY
-│       ├── encryption.js         # DB_ENCRYPTION_KEY format validation
-│       └── errors.js             # AppError structured HTTP error type
+│   ├── libraries.lock            # Versions and checksums of SQLCipher and OpenSSL
+│   ├── libraries.sh              # Compiles both as static libraries
+│   ├── assets/install.sh         # CLI installer served at GET /cli/install.sh
+│   ├── cmd/secrex-server/main.go # Start, arguments, periodic cleanup, graceful shutdown
+│   ├── cmd/dbprobe/main.go       # Reads the encrypted database in the tests, never released
+│   └── internal/
+│       ├── agekey/               # Validation of post-quantum public keys (Bech32, ML-KEM-768 coefficients)
+│       ├── app/                  # Security headers, health checks, errors, and the order of all routes
+│       ├── apperr/               # Errors with an HTTP status, and error codes that are safe to log
+│       ├── argon/                # Argon2id, and giving its memory back to the system
+│       ├── config/               # Settings from the environment and from --env-file
+│       ├── database/             # Opens the SQLCipher database, and refuses those of other programs
+│       ├── httpx/                # HTTP rules: routes, bodies, time limits, client addresses
+│       ├── js/                   # Numbers and JSON as in JavaScript, which the API was first written in
+│       ├── licenses/             # Licenses of everything in the program
+│       ├── limit/                # Request limits per client address, only in memory
+│       ├── schema/               # Tables of the database
+│       └── secret/               # /api/secrex: secrets, attachments, codes, capacity, and expiry
 ├── cli/                          # Secrex_cli (Go 1.27.5+)
 │   ├── go.mod
 │   ├── go.sum                    # Checksums of the dependencies
@@ -61,7 +67,7 @@ secrex/
 - **Downloads of `--update`**: these requests go only to `github.com` and `release-assets.githubusercontent.com` and contain no user data. They need TLS 1.3, but not X25519MLKEM768. The requests to a Secrex server always need both.
 - **What the server never receives**: plaintext text, titles, or attached files, extraction keys, private keys, master secrets, data encryption keys (DEKs), and URL `#fragment` values.
 - **What the server stores**: encrypted envelopes, Argon2id-hashed claim verifiers, SHA-256 session hashes, and SHA-256 revocation verifiers. The encrypted attachment is a file with a random name (`0600`) in the `attachments` directory (`0700`). The database holds only its name, nonce, and size. The table `secrex_recipient` has the recipient envelope of an unread secret. The first claim, end, revoke, and expiry delete it. The table `secrex_wait` has the codes: the code, the SHA-256 hash of the text of the wait token, the public key, the expiry, and the ID of the secret once there is one. A code is deleted by its cancellation or expiry, and by the first claim, revoke, end, or expiry of its secret. The `secrex_history` table keeps each ID, creation time, state, and finish time after the payload is deleted.
-- **Database encryption at rest**: the SQLite database is encrypted with SQLCipher (`better-sqlite3-multiple-ciphers`, `PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY`, which is read only from the process environment. A missing or malformed key stops the server at startup, and the key is never logged.
+- **Database encryption at rest**: the SQLite database is encrypted with SQLCipher (`PRAGMA secure_delete=ON`) using `DB_ENCRYPTION_KEY`, which is read from the process environment or the file of `--env-file`. A missing or malformed key stops the server at startup, and the key is never logged. Every database that the server creates has the application ID `SCRX` (`0x53435258`). The server refuses any other database before it changes anything, and also if an unfinished transaction is next to it.
 - **Attachment files**: a file is written and synced before the transaction that creates the secret, and deleted after the transaction that ends it (end, revoke, or expiry). Files without a record are removed once they are 10 minutes old. The files are not covered by `DB_ENCRYPTION_KEY`; the sender's encryption protects them.
 - **Atomic single read**: claiming uses SQLite `IMMEDIATE` write transactions, so concurrent attempts produce at most one winning session. Claims with any other session get `404`. The winning session can claim again until it expires.
 - **Logs**: startup, cleanup, and error logs never contain plaintext, passwords, share URLs, claim, session, or revoke credentials, encrypted payloads, recipient envelopes, codes, wait tokens, client addresses, or `DB_ENCRYPTION_KEY`.
@@ -71,9 +77,44 @@ What this means for users is described in [Security and privacy](SECURITY_MODEL.
 
 ## Server (`server/`)
 
+### Build
+
+The `Dockerfile` compiles SQLCipher 4.22.0 and libcrypto of OpenSSL 3.5.10 from source, and links them with the program statically on Alpine. The program then needs no library of the system that it runs on. This builds the image and copies the program out of it:
+
+```sh
+docker build -t secrex .
+docker create --name secrex-files secrex
+docker cp secrex-files:/app/secrex-server .
+docker rm secrex-files
+```
+
+To work on the code without Docker, you need Go, a C compiler, make, perl, tclsh, curl, and git on Linux. This compiles the libraries once, and then checks and builds the server:
+
+```sh
+sudo server/libraries.sh /opt/secrex
+cd server
+export CGO_CFLAGS='-O2 -g -I/opt/secrex/include' CGO_LDFLAGS='-L/opt/secrex/lib -lm'
+go vet -tags libsqlite3,sqlite_omit_load_extension ./...
+go build -tags libsqlite3,sqlite_omit_load_extension ./cmd/secrex-server
+```
+
+Without the build tag `libsqlite3`, the program contains SQLite without encryption. It then ends at startup with `this program was built without SQLCipher`.
+
+The server uses `github.com/mattn/go-sqlite3` and `golang.org/x/crypto` (Argon2id), which needs `golang.org/x/sys`. Everything else is from the Go standard library.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `secrex-server [--env-file FILE]` | Runs the server. `SIGINT` and `SIGTERM` end it: `/readyz` answers `503`, running requests get at most 10 seconds, and the exit code is `0` |
+| `secrex-server healthcheck [--env-file FILE]` | Asks the server on this computer for `/readyz`. The exit code is `0` if it is ready, otherwise `1` |
+| `secrex-server --version`, `--licenses`, `--help` | Show the version, the licenses, and the commands |
+
+The exit code is `2` for wrong arguments and `1` if the server cannot start.
+
 ### Environment variables
 
-Supply secrets through environment variables at runtime. Never commit `.env` files or real keys.
+The variables come from the environment of the process, from the file of `--env-file`, or from both. The environment comes before the file. The file has the same rules as `docker run --env-file`: one `NAME=value` per line, the value is everything after the first `=`, nothing in it is replaced, and lines that start with `#` and empty lines are ignored. If a name is there twice, the last one counts. Names that the server does not know are ignored. [`server/.env.example`](../server/.env.example) lists them with their defaults.
 
 | Variable | Default | Required | Description |
 | --- | --- | --- | --- |
@@ -94,7 +135,7 @@ Supply secrets through environment variables at runtime. Never commit `.env` fil
 | `TRUST_PROXY_HOPS` | `0` | No | Number of reverse proxies (`0`–`10`) whose `X-Forwarded-For` entries are trusted for the client address. With `0`, the header is ignored. |
 | `MAX_PENDING_TTL_MS` | `604800000` (7 days) | No | Longest time a secret can wait to be opened, in milliseconds. |
 | `SESSION_TTL_MS` | `300000` (5 minutes) | No | Longest reading session after the first claim. The session also ends when the secret's own lifetime runs out. |
-| `CLEANUP_INTERVAL_MS` | `30000` (30 seconds) | No | How often expired records are removed. They are also removed on access. |
+| `CLEANUP_INTERVAL_MS` | `30000` (30 seconds) | No | How often expired records are removed, at most `2147483647`. They are also removed on access. |
 | `INSTANCE_ID` | `single` | No | Instance name reported by `GET /readyz`. |
 | `APP_REVISION` | `v1` | No | Revision reported by `GET /readyz`. The Docker image sets it at build time. |
 
@@ -125,13 +166,16 @@ All `POST /api/*` requests require `Origin: <PUBLIC_ORIGIN>` and `Content-Type: 
 | `GET /cli/install.sh` | — | `200 OK` `text/plain; charset=utf-8` | CLI install script. |
 | Anything else | — | `404 Not Found` `{ error: "Endpoint not found." }` | Always JSON. A `POST` under `/api` that fails the `Origin` or `Content-Type` check gets `403` first. |
 
-Other request bodies are limited to 24 KB. Errors are JSON, `{ "error": "..." }`, with these status codes:
+Other request bodies are limited to 24 KB. Bodies are UTF-8 and can be compressed with `gzip` or `deflate`; the limits apply after decompression. A client has 10 seconds to send the headers, after which the connection is closed, and 60 seconds for the whole request.
+
+Errors are JSON, `{ "error": "..." }`, with these status codes:
 
 | Status | Meaning |
 | --- | --- |
 | `400` | Malformed JSON or invalid fields |
 | `403` | Wrong `Origin` or `Content-Type` |
 | `404` | Not found, expired, already claimed, or wrong credential |
+| `408` | The request was not complete after 60 seconds. This answer has no body |
 | `409` | Duplicate ID |
 | `410` | The attachment file is missing or damaged |
 | `413` | Request, `body`, or `attachment` too large |
@@ -164,4 +208,4 @@ See the [CLI reference](../cli/README.md) for scripting examples, exit codes, an
 ## Testing and release
 
 - **Tests** run only in GitHub Actions, through the manually triggered [`secrex-ci.yml`](../.github/workflows/secrex-ci.yml).
-- **Releases** are made by the manually triggered [`secrex-release.yml`](../.github/workflows/secrex-release.yml). It publishes only the CLI packages and the Docker image, and does not deploy anything.
+- **Releases** are made by the manually triggered [`secrex-release.yml`](../.github/workflows/secrex-release.yml). It publishes only the CLI packages, the server program, and the Docker image, and does not deploy anything.

@@ -209,6 +209,7 @@ Only the closed-source server (`secrex.scaletag.top`) can send email. In the fir
 | `TLS certificate verification failed` | The certificate is not one that the system trusts, for example behind a proxy with its own certificate. On Linux, `SSL_CERT_FILE` can name a file with the certificate authorities. `CURL_CA_BUNDLE` has no effect. |
 | `the proxy address in`, `the type of the proxy in` | Correct the environment variable that the message names. `http://`, `https://`, `socks5://`, and `socks5h://` work. |
 | `GitHub Actions OIDC was removed` | Leave out `--oidc-rule`, unset `SECREX_OIDC_RULE`, and use an API token in `SECREX_TOKEN`. Nothing was sent. |
+| `Cannot open database`, `Invalid env file`, or `Cannot read the env file` | Your own server did not start. See the [list for the server](SELF_HOSTING.md#troubleshooting). |
 | `Secrex is busy. Try again shortly.` | Wait a moment and run the command again. |
 | `because stdin is not a terminal` | Secrex cannot ask for the password here, for example in a script. Use `--key-file` or `SECREX_KEY`. |
 | `SECREX_ATTACHMENT_PASSWORD is no longer used`, or `was removed, because emails have no attachment anymore` | Emails now contain only the ID. Remove the variable or option. See [Send by email](CLI_GUIDE.md#send-by-email). |

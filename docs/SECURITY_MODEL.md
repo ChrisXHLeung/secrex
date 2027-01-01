@@ -121,6 +121,8 @@ Once. The first `secrex receive` with the right link and password starts a **rea
 
 The server looks for expired content every 30 seconds and deletes the encrypted content from its database, and the files of encrypted attachments. A file is deleted at the same time as the secret it belongs to. On a self-hosted server, the operator can change the 5 minutes, the 30 seconds, and the longest waiting time. Copies in a server's backups are not deleted by this.
 
+The open-source server encrypts its database with the key `DB_ENCRYPTION_KEY`. Only the user who runs the server can read the database and the attachment files, which are encrypted by the sender. If the server finds a database that it did not create, such as one of the earlier Node.js server, it ends and does not change it.
+
 ## When a secret can be lost
 
 In these cases, the recipient needs a new secret from the sender:

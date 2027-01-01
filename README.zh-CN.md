@@ -7,7 +7,7 @@
 本仓库包含两个开源程序（[MIT](LICENSE)）：
 
 - **CLI**（[`cli/`](cli/)）：在终端里使用的命令 `secrex`。发件人用它加密并发送内容，收件人用它打开并解密内容。
-- **Server**（[`server/`](server/)）：用 Docker 部署在你自己服务器上的 API。它保存加密后的内容，只交出一次，然后删除。它没有账户，也没有网页或管理界面。
+- **Server**（[`server/`](server/)）：运行在你自己的 Linux 服务器上的程序，可以用单个文件运行，也可以用 Docker 容器运行。它保存加密后的内容，只交出一次，然后删除。它没有账户、邮件、网页和管理界面。
 
 **CLI 默认连接 `secrex.scaletag.top`，用 `--host` 可以指定你自己的 Server。** `secrex.scaletag.top` 是一项闭源服务，有一些[额外功能](#闭源服务-secrexscaletagtop)。下面的例子使用你自己的 Server，域名以 `secrex.example.com` 为例，部署方法见[部署自己的 Server](#部署自己的-server)。
 
@@ -185,37 +185,66 @@ secrex revoke --revoke-file revoke.txt --host secrex.example.com
 
 ## 部署自己的 Server
 
-需要一台装有 Docker 和 Git 的 Linux x64 服务器、一个指向它的域名，并开放 80 和 443 端口。请把 `secrex.example.com` 换成你的域名。
+有了自己的 Server，就可以用密码、公钥或短码发送文字（最多 12,000 字节）和文件（压缩后最多 5 MiB），选择密信的有效期（15 分钟、1 小时、1 天或 7 天），也可以撤回密信。能访问这台 Server 的人都可以使用它。
 
-1. 构建镜像：
+需要一台 Linux x64 服务器和一个指向它的域名，并开放 80 和 443 端口。请把 `secrex.example.com` 换成你的域名。
 
-   ```sh
-   git clone https://github.com/ChrisXHLeung/secrex.git
-   cd secrex
-   docker build -t secrex .
-   ```
+### 1. 生成配置
 
-2. 生成配置，里面有一个新的数据库密钥：
+这条命令生成文件 `.env`，里面有你的网址和一个新的随机数据库密钥。两种运行方式都用它：
 
-   ```sh
-   (umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
-   ```
+```sh
+(umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
+```
 
-3. 启动服务：
+### 2. 启动 Server
 
-   ```sh
-   docker run -d --name secrex --restart unless-stopped \
-     --publish 127.0.0.1:9999:9999 \
-     --env-file .env \
-     --volume secrex-data:/var/lib/secrex/data \
-     --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
-     --cap-drop=ALL --security-opt=no-new-privileges:true \
-     secrex
-   ```
+选一种方式，在 `.env` 所在的文件夹里运行它的命令。
 
-4. 在 9999 端口前面用反向代理[配置 HTTPS](docs/SELF_HOSTING.zh-CN.md#4-配置-https)。
+**用单个文件运行。** 不需要安装其他软件。下载文件，允许它执行，然后启动：
 
-之后，发件人和收件人在每条命令里加上 `--host` 和你的域名，和上面的例子一样。能访问这台 Server 的人都可以用它发送。备份、更新和各项设置见[自己部署 Secrex](docs/SELF_HOSTING.zh-CN.md)。
+```sh
+curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
+chmod +x secrex-server
+./secrex-server --env-file .env
+```
+
+屏幕上会显示 `Secrex server listening on 127.0.0.1:9999`，按 Ctrl+C 停止。数据保存在 `data` 文件夹里。要让它随电脑启动，见[把单个文件设为系统服务](docs/SELF_HOSTING.zh-CN.md#把单个文件设为系统服务)。
+
+**用容器运行。** 需要 Docker 和 Git。先构建镜像，第一次需要几分钟：
+
+```sh
+git clone https://github.com/ChrisXHLeung/secrex.git
+docker build -t secrex ./secrex
+```
+
+然后启动容器。它在后台运行，数据保存在卷 `secrex-server-data` 里：
+
+```sh
+docker run -d --name secrex --restart unless-stopped \
+  --publish 127.0.0.1:9999:9999 \
+  --env-file .env \
+  --volume secrex-server-data:/var/lib/secrex/data \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --cap-drop=ALL --security-opt=no-new-privileges:true \
+  secrex
+```
+
+### 3. 检查
+
+在服务器上运行这条命令。用单个文件运行时，请另开一个终端：
+
+```sh
+curl http://127.0.0.1:9999/readyz
+```
+
+返回的内容里有 `"status":"ok"`。
+
+### 4. 配置 HTTPS
+
+这一步是必需的，因为 CLI 只通过 HTTPS 连接：[设置反向代理](docs/SELF_HOSTING.zh-CN.md#4-配置-https)。反向代理是一个程序，它接收发往你域名的 HTTPS 连接，再转给 9999 端口。
+
+之后，发件人和收件人在每条命令里加上 `--host` 和你的域名，和上面的例子一样。备份、更新和各项设置见[自己部署 Secrex](docs/SELF_HOSTING.zh-CN.md)。
 
 ## 原理
 
@@ -226,11 +255,16 @@ flowchart LR
     A -.->|由发件人告知 ID 和密码| B
 ```
 
-CLI 会生成一个随机密码，用它加密内容。Server 只保存加密后的内容，从来收不到密码。第一个拿着正确的 ID 和密码来取的人能取走内容，其他人都会被拒绝，之后 Server 会删除内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
+1. **加密。** 发件人的 CLI 生成一个随机密码，用它加密文字和文件。只有加密后的内容会发给 Server。
+2. **保存。** CLI 还会用密码算出另一个值，叫作凭证，一起发给 Server。Server 只保存凭证的哈希值，用 Argon2id 算出。有了哈希值，Server 可以核对凭证对不对，但不能由它算出凭证或密码。加密后的文字存在数据库里，数据库又用 `.env` 里的密钥加密一次；每个加密后的附件单独存成一个文件。
+3. **只交出一次。** 收件人的 CLI 用同一个密码算出凭证，发给 Server。凭证正确时，Server 把加密后的内容交给这个收件人，此后拒绝其他所有人。
+4. **解密并删除。** 收件人的 CLI 用密码解密内容。最晚大约 5 分钟后，Server 删除它保存的内容。没人打开的密信到期后也会删除，默认是 7 天，可以改短。
 
-使用 `--to-key` 时，用一个随机密钥代替密码。CLI 用收件人的公钥加密这个密钥，Server 转交的是加密后的密钥，只有对应的私钥能解开。
+Server 从来收不到密码、文字原文和文件名。它知道密信的 ID、大小、时间，以及有没有被打开。
 
-使用 `--to-code` 时，公钥由收件人的 `secrex receive --wait` 交给 Server，再由 Server 提供给发件人。短码里有这个公钥的指纹。发件人的 CLI 会用它核对服务器给出的公钥，不一致时不发送。见[安全与隐私](docs/SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
+**使用公钥时**（`--to-key`）没有密码。收件人有一对密钥：用公钥加密的内容，只有对应的私钥能解密，私钥一直留在收件人的电脑上。发件人的 CLI 生成一个随机密钥，用它加密内容，再用公钥加密这个随机密钥。两样加密后的数据都存在 Server 上，Server 都解不开。
+
+**使用短码时**（`--to-code`），由收件人的 `secrex receive --wait` 生成这对密钥，并把公钥发给 Server，发件人的 CLI 再从 Server 取得公钥。短码里有公钥的指纹，也就是用公钥算出的一个较短的值。发件人的 CLI 会重新计算指纹，不一致时不发送，所以 Server 不能换掉公钥。见[安全与隐私](docs/SECURITY_MODEL.zh-CN.md#公钥由谁提供)。
 
 CLI 只用 TLS 1.3 和后量子混合密钥交换 X25519MLKEM768 建立连接。它保护哪些部分、不保护哪些部分，见[后量子密码学](docs/SECURITY_MODEL.zh-CN.md#后量子密码学)。
 

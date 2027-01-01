@@ -2,28 +2,34 @@
 
 [English](DEVELOPMENT.md) · [返回 README](../README.zh-CN.md)
 
-本仓库由两部分组成：只提供 API 的 Node.js 服务端（`server/` 里的 `Secrex_server`），以及 Go 命令行客户端（`cli/` 里的 `Secrex_cli`）。要运行服务端，见[自己部署 Secrex](SELF_HOSTING.zh-CN.md)。本页只介绍本仓库里的开源 Server（下文称服务端）。`secrex.scaletag.top` 运行的是另一套闭源 Server，密信 API 相同，另外增加了账户、API token、网站和邮件发送。
+本仓库由两部分组成：只提供 API 的服务端（`server/` 里的 `Secrex_server`），以及命令行客户端（`cli/` 里的 `Secrex_cli`）。两者都用 Go 编写。要运行服务端，见[自己部署 Secrex](SELF_HOSTING.zh-CN.md)。本页只介绍本仓库里的开源 Server（下文称服务端）。`secrex.scaletag.top` 运行的是另一套闭源 Server，密信 API 相同，另外增加了账户、API token、网站和邮件发送。
 
 ## 目录结构
 
 ```text
 secrex/
-├── server/                       # Secrex_server（Node.js >= 22、Express 5、SQLCipher SQLite）
-│   ├── package.json
+├── server/                       # Secrex_server（Go 1.27.5+、SQLCipher）
+│   ├── go.mod
+│   ├── go.sum
 │   ├── .env.example
-│   └── src/
-│       ├── server.js             # 入口：校验环境变量、定期清理、平稳退出
-│       ├── app.js                # 纯 API 的 Express 应用（JSON 响应和 CLI 安装脚本）
-│       ├── install.sh            # CLI 安装脚本，由 GET /cli/install.sh 提供
-│       ├── secrex.js             # /api/secrex 路由、严格的输入校验、限流
-│       ├── secrex-store.js       # SQLite 表结构、只允许一次的原子认领、容量和过期清理
-│       ├── attachment-store.js   # 把加密附件存成文件，管理容量和清理
-│       ├── wait-store.js         # 等待密信的收件人的短码
-│       ├── age-key.js            # 校验后量子公钥（Bech32、ML-KEM-768 系数）
-│       ├── rate-limit.js         # 按客户端地址限制请求次数，只在内存里
-│       ├── database.js           # 用 DB_ENCRYPTION_KEY 打开 SQLCipher 数据库
-│       ├── encryption.js         # 校验 DB_ENCRYPTION_KEY 的格式
-│       └── errors.js             # AppError：结构化的 HTTP 错误类型
+│   ├── libraries.lock            # SQLCipher 和 OpenSSL 的版本和校验和
+│   ├── libraries.sh              # 把两者编译成静态库
+│   ├── assets/install.sh         # CLI 安装脚本，由 GET /cli/install.sh 提供
+│   ├── cmd/secrex-server/main.go # 启动、命令行参数、定期清理、平稳退出
+│   ├── cmd/dbprobe/main.go       # 供测试读取加密数据库，从不发布
+│   └── internal/
+│       ├── agekey/               # 校验后量子公钥（Bech32、ML-KEM-768 系数）
+│       ├── app/                  # 安全响应头、健康检查、错误，以及全部路由的顺序
+│       ├── apperr/               # 带 HTTP 状态码的错误，以及可以写进日志的错误代码
+│       ├── argon/                # Argon2id，以及把它用过的内存还给系统
+│       ├── config/               # 读取环境变量和 --env-file 里的设置
+│       ├── database/             # 打开 SQLCipher 数据库，拒绝其他程序的数据库
+│       ├── httpx/                # HTTP 规则：路由、请求体、时间限制、客户端地址
+│       ├── js/                   # 按 JavaScript 的规则处理数字和 JSON，这套 API 最初用它编写
+│       ├── licenses/             # 程序里各个部分的许可证
+│       ├── limit/                # 按客户端地址限制请求次数，只在内存里
+│       ├── schema/               # 数据库的表
+│       └── secret/               # /api/secrex：密信、附件、短码、容量和到期
 ├── cli/                          # Secrex_cli（Go 1.27.5+）
 │   ├── go.mod
 │   ├── go.sum                    # 依赖的校验和
@@ -61,7 +67,7 @@ secrex/
 - **`--update` 的下载**：这些请求只发往 `github.com` 和 `release-assets.githubusercontent.com`，不含用户数据。它们需要 TLS 1.3，但不需要 X25519MLKEM768。发往 Secrex 服务器的请求始终两项都需要。
 - **服务端永远收不到**：文字、标题和文件的原文，提取 key，私钥，master，数据加密密钥（DEK），以及 URL 中 `#` 后面的内容。
 - **服务端保存**：加密后的数据、经 Argon2id 哈希的认领凭证、会话的 SHA-256 哈希，以及撤回凭证的 SHA-256 校验值。加密附件存成文件（`0600`），文件名随机，放在 `attachments` 目录（`0700`）里，数据库只记录它的文件名、nonce 和大小。`secrex_recipient` 表保存未读密信的 recipientEnvelope，在第一次认领、end、撤回或过期时删除。`secrex_wait` 表保存短码：短码、等待令牌文字的 SHA-256 哈希、公钥、过期时间，以及密信到达后它的编号。短码被取消或过期，以及对应的密信第一次认领、撤回、end 或过期时，会删除这条记录。删除数据后，`secrex_history` 表仍保留每封密信的编号、创建时间、状态和结束时间。
-- **数据库加密**：SQLite 数据库用 SQLCipher 加密（`better-sqlite3-multiple-ciphers`，`PRAGMA secure_delete=ON`），密钥 `DB_ENCRYPTION_KEY` 只从进程环境变量读取。密钥缺失或格式不对时，服务端无法启动；密钥不会写入日志。
+- **数据库加密**：SQLite 数据库用 SQLCipher 加密（`PRAGMA secure_delete=ON`），密钥 `DB_ENCRYPTION_KEY` 从进程环境变量或 `--env-file` 指定的文件读取。密钥缺失或格式不对时，服务端无法启动；密钥不会写入日志。服务端创建的每个数据库都有 application ID `SCRX`（`0x53435258`）。遇到其他数据库时，服务端在改动任何内容之前就拒绝使用，旁边留有未完成的事务时也一样。
 - **附件文件**：先写好文件并同步到磁盘，再用事务创建密信；密信结束（end、撤回或过期）的事务提交后，再删除文件。没有对应记录的文件满 10 分钟后清理。这些文件不受 `DB_ENCRYPTION_KEY` 保护，靠发件人的加密保护。
 - **只有一个会话能认领**：认领使用 SQLite 的 `IMMEDIATE` 写事务，并发请求中最多只有一个会话成功，其他会话都得到 `404`。成功的会话在过期前可以再次认领。
 - **日志**：启动、清理和错误日志中不会出现原文、密码、分享链接、认领、会话或撤回凭证、加密数据、recipientEnvelope、短码、等待令牌、客户端地址和 `DB_ENCRYPTION_KEY`。
@@ -71,9 +77,44 @@ secrex/
 
 ## 服务端（`server/`）
 
+### 构建
+
+`Dockerfile` 从源码编译 SQLCipher 4.22.0 和 OpenSSL 3.5.10 的 libcrypto，并在 Alpine 上把它们静态链接进程序，所以程序不需要所在系统的任何库。下面的命令构建镜像，再把程序从镜像里复制出来：
+
+```sh
+docker build -t secrex .
+docker create --name secrex-files secrex
+docker cp secrex-files:/app/secrex-server .
+docker rm secrex-files
+```
+
+不用 Docker 开发时，需要在 Linux 上安装 Go、C 编译器、make、perl、tclsh、curl 和 git。下面的命令先编译一次这两个库，再检查并构建服务端：
+
+```sh
+sudo server/libraries.sh /opt/secrex
+cd server
+export CGO_CFLAGS='-O2 -g -I/opt/secrex/include' CGO_LDFLAGS='-L/opt/secrex/lib -lm'
+go vet -tags libsqlite3,sqlite_omit_load_extension ./...
+go build -tags libsqlite3,sqlite_omit_load_extension ./cmd/secrex-server
+```
+
+如果不加构建标签 `libsqlite3`，程序里的 SQLite 没有加密功能，启动时会以 `this program was built without SQLCipher` 结束。
+
+服务端使用 `github.com/mattn/go-sqlite3` 和 `golang.org/x/crypto`（Argon2id），后者需要 `golang.org/x/sys`。其余都来自 Go 标准库。
+
+### 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `secrex-server [--env-file FILE]` | 运行服务端。收到 `SIGINT` 或 `SIGTERM` 后退出：`/readyz` 返回 `503`，正在进行的请求最多还有 10 秒，退出码是 `0` |
+| `secrex-server healthcheck [--env-file FILE]` | 向本机的服务端请求 `/readyz`。已就绪时退出码是 `0`，否则是 `1` |
+| `secrex-server --version`、`--licenses`、`--help` | 显示版本、许可证和全部命令 |
+
+参数不对时退出码是 `2`，服务端无法启动时是 `1`。
+
 ### 环境变量
 
-密钥等敏感信息请在运行时通过环境变量提供，不要把 `.env` 文件或真实密钥提交到仓库。
+这些变量可以来自进程的环境变量，也可以来自 `--env-file` 指定的文件，两处都有时使用环境变量。文件的规则和 `docker run --env-file` 相同：每行一个 `名称=值`，第一个 `=` 后面的全部内容都是值，不做任何替换；以 `#` 开头的行和空行会被忽略。同一个名称出现两次时，以最后一个为准。服务端不认识的名称会被忽略。[`server/.env.example`](../server/.env.example) 列出了这些变量和默认值。
 
 | 变量 | 默认值 | 是否必填 | 说明 |
 | --- | --- | --- | --- |
@@ -94,7 +135,7 @@ secrex/
 | `TRUST_PROXY_HOPS` | `0` | 否 | 信任几层反向代理（`0`–`10`）写入的 `X-Forwarded-For`，用来确定客户端地址。为 `0` 时忽略这个请求头。 |
 | `MAX_PENDING_TTL_MS` | `604800000`（7 天） | 否 | 密信等待打开的最长时间，单位毫秒。 |
 | `SESSION_TTL_MS` | `300000`（5 分钟） | 否 | 首次认领后阅读会话的最长时间。密信自身的有效期到了，会话也会结束。 |
-| `CLEANUP_INTERVAL_MS` | `30000`（30 秒） | 否 | 清理过期数据的间隔。访问到过期数据时也会清理。 |
+| `CLEANUP_INTERVAL_MS` | `30000`（30 秒） | 否 | 清理过期数据的间隔，最大为 `2147483647`。访问到过期数据时也会清理。 |
 | `INSTANCE_ID` | `single` | 否 | `GET /readyz` 返回的实例名。 |
 | `APP_REVISION` | `v1` | 否 | `GET /readyz` 返回的版本标识。Docker 镜像在构建时设置。 |
 
@@ -125,13 +166,16 @@ secrex/
 | `GET /cli/install.sh` | — | `200 OK` `text/plain; charset=utf-8` | CLI 安装脚本。 |
 | 其他 | — | `404 Not Found` `{ error: "Endpoint not found." }` | 始终是 JSON。`/api` 下的 `POST` 请求如果没通过 `Origin` 或 `Content-Type` 检查，会先得到 `403`。 |
 
-其他请求体上限为 24 KB。错误响应是 JSON `{ "error": "..." }`，状态码如下：
+其他请求体上限为 24 KB。请求体使用 UTF-8，可以用 `gzip` 或 `deflate` 压缩，上限按解压后的大小计算。客户端必须在 10 秒内发完请求头，否则连接会被关闭；整个请求必须在 60 秒内发完。
+
+错误响应是 JSON `{ "error": "..." }`，状态码如下：
 
 | 状态码 | 含义 |
 | --- | --- |
 | `400` | JSON 格式错误或字段无效 |
 | `403` | `Origin` 或 `Content-Type` 不对 |
 | `404` | 不存在、已过期、已被认领或凭证错误 |
+| `408` | 60 秒后请求仍不完整。这个响应没有正文 |
 | `409` | 编号重复 |
 | `410` | 附件文件缺失或损坏 |
 | `413` | 请求、`body` 或 `attachment` 太大 |
@@ -164,4 +208,4 @@ go build -o secrex ./cmd/secrex
 ## 测试和发布
 
 - **测试**只在 GitHub Actions 中运行，由 [`secrex-ci.yml`](../.github/workflows/secrex-ci.yml) 手动触发。
-- **发布**由 [`secrex-release.yml`](../.github/workflows/secrex-release.yml) 手动触发，只发布 CLI 安装包和 Docker 镜像，不做任何部署。
+- **发布**由 [`secrex-release.yml`](../.github/workflows/secrex-release.yml) 手动触发，只发布 CLI 安装包、Server 程序和 Docker 镜像，不做任何部署。

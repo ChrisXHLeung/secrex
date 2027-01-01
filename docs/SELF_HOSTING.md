@@ -2,25 +2,17 @@
 
 [中文](SELF_HOSTING.zh-CN.md)
 
-Run the open-source server from this repository on a Linux machine with Docker. It only relays encrypted content: create, read once, end, cancel, and delete on expiry. It has no user registration, API tokens, email sending, web pages, or admin interface. Those are not settings you can turn on: `secrex.scaletag.top` has accounts, tokens, email, and a website because it runs a different, closed-source server.
+Run the open-source server from this repository on a Linux server, as a single file or in a Docker container. Both are the same program with the same settings. It only relays encrypted content: create, read once, end, cancel, and delete on expiry. It has no user registration, API tokens, email sending, web pages, or admin interface. Those are not settings you can turn on: `secrex.scaletag.top` has accounts, tokens, email, and a website because it runs a different, closed-source server.
 
 Replace `secrex.example.com` with your domain in every command.
 
 ## Before you start
 
-- A Linux x64 server with Docker and Git. This is the platform the project is built and tested on.
+- A Linux x64 server. The single file needs no other software. The container needs Docker and Git.
 - A domain name that points to the server. The CLI does not accept IP addresses, `localhost`, plain HTTP, or ports other than 443.
 - Ports 80 and 443 open, so that Caddy can get an HTTPS certificate.
 
-## 1. Build the image
-
-```sh
-git clone https://github.com/ChrisXHLeung/secrex.git
-cd secrex
-docker build -t secrex .
-```
-
-## 2. Create the configuration
+## 1. Create the configuration
 
 Run this once. It creates `.env` with a new database key.
 
@@ -28,29 +20,113 @@ Run this once. It creates `.env` with a new database key.
 (umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
 ```
 
-**Back up `.env` somewhere safe.** If you lose or change `DB_ENCRYPTION_KEY`, the existing database cannot be opened. Do not commit this file to Git.
+**Keep a copy of `.env`.** If `DB_ENCRYPTION_KEY` is lost or changed, the existing database cannot be opened.
 
 `PUBLIC_ORIGIN` must match your domain exactly, start with `https://`, and have no slash at the end.
 
-## 3. Start the server
+Each line of the file is one setting, `NAME=value`. The value is everything after the first `=`, also quotes and spaces. Lines that start with `#` and empty lines are ignored.
+
+## 2. Start the server
+
+Choose one of the two ways, and run its commands in the folder that contains `.env`.
+
+### As a single file
+
+```sh
+curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
+chmod +x secrex-server
+./secrex-server --env-file .env
+```
+
+It shows `Secrex server listening on 127.0.0.1:9999`. The data is in the folder `data` next to `.env`. Ctrl+C stops it.
+
+To check the signature of the program, use the [CLI](CLI_GUIDE.md#install). Replace the value of `tag` with the newest one on the [releases page](https://github.com/ChrisXHLeung/secrex/releases):
+
+```sh
+tag=secrex-0123456789ab
+mkdir release
+cd release
+for file in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig "secrex_${tag}_server-linux-amd64"; do
+  curl -fLO "https://github.com/ChrisXHLeung/secrex/releases/download/$tag/$file"
+done
+secrex verify-release --tag "$tag" --file "secrex_${tag}_server-linux-amd64" .
+```
+
+The first line of the result is `Signature: valid (ML-DSA-65)`. The checked file is the same program as `secrex-server-linux-amd64`.
+
+`./secrex-server --help` shows all commands, `--version` the version, and `--licenses` the licenses of everything in the program.
+
+### Run the single file as a service
+
+With systemd, the server starts together with the computer. Stop the one in the terminal with Ctrl+C. Then create a user for it, and copy the program and the configuration:
+
+```sh
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin secrex
+sudo install -m 0755 secrex-server /usr/local/bin/secrex-server
+sudo install -d -m 0755 /etc/secrex
+sudo install -m 0640 -o root -g secrex .env /etc/secrex/.env
+```
+
+Put this in `/etc/systemd/system/secrex.service`:
+
+```ini
+[Unit]
+Description=Secrex server
+After=network.target
+
+[Service]
+User=secrex
+StateDirectory=secrex
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/secrex
+ExecStart=/usr/local/bin/secrex-server --env-file /etc/secrex/.env
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then start it:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now secrex
+```
+
+The data is now in `/var/lib/secrex/data`. `sudo systemctl status secrex` shows whether it is running, and `sudo journalctl -u secrex` shows its messages.
+
+### In a container
+
+```sh
+git clone https://github.com/ChrisXHLeung/secrex.git
+docker build -t secrex ./secrex
+```
 
 ```sh
 docker run -d --name secrex --restart unless-stopped \
   --publish 127.0.0.1:9999:9999 \
   --env-file .env \
-  --volume secrex-data:/var/lib/secrex/data \
+  --volume secrex-server-data:/var/lib/secrex/data \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
   --cap-drop=ALL --security-opt=no-new-privileges:true \
   secrex
 ```
 
-Check it on the server. The response should contain `"status":"ok"`:
+The data is in the volume `secrex-server-data`. `docker ps` shows `healthy` after a few seconds, and `docker logs secrex` shows the messages of the server. The image has only the server and the licenses, no shell.
+
+## 3. Check it
+
+Run this on the server. The answer contains `"status":"ok"`:
 
 ```sh
 curl http://127.0.0.1:9999/readyz
 ```
 
-If it does not start, run `docker logs secrex`.
+To stop the server, press Ctrl+C, or run `sudo systemctl stop secrex` or `docker stop secrex`. It first answers the requests that are still running, for at most 10 seconds.
 
 ## 4. Add HTTPS
 
@@ -112,9 +188,17 @@ Anyone who can reach your server can create secrets on it. There are no user acc
 
 ## Back up
 
-The data folder has the database, `secrex.sqlite`, and the folder `attachments` with one encrypted file for each attachment. Both must be on storage that survives a restart, which the `secrex-data` volume from step 3 does. Always back them up and restore them together.
+The data folder has the database, `secrex.sqlite`, and the folder `attachments` with one encrypted file for each attachment. They belong together: back them up and restore them together.
 
-Stop the server while copying, so that both match:
+Stop the server while copying, so that both match. With the service:
+
+```sh
+sudo systemctl stop secrex
+sudo cp -a /var/lib/secrex/data "./secrex-backup-$(date +%F)"
+sudo systemctl start secrex
+```
+
+With the container:
 
 ```sh
 docker stop secrex
@@ -128,15 +212,37 @@ If you back up only the database, the attachments are missing from the backup. A
 
 ## Update
 
-Back up first, then run this in the `secrex` folder:
+[Back up](#back-up) first. The data stays where it is.
+
+With the service, download the new program and replace the old one:
 
 ```sh
-git pull
-docker build -t secrex .
+curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
+sudo install -m 0755 secrex-server /usr/local/bin/secrex-server
+sudo systemctl restart secrex
+```
+
+With the container, run this in the folder that contains `.env` and `secrex`. Then start it again with the `docker run` command from [step 2](#in-a-container):
+
+```sh
+git -C secrex pull
+docker build -t secrex ./secrex
 docker rm -f secrex
 ```
 
-Start it again with the `docker run` command from step 3. Your data stays in the `secrex-data` volume.
+### From the Node.js server
+
+Earlier versions of this server ran on Node.js. The current server cannot use their database. It says so, ends, and does not change the old files. It needs a new data folder or volume, and `.env` can stay the same.
+
+Secrets that are still unread on the old server cannot be opened on the new one. If they are needed, leave the old server running until the recipients have opened them. All of them have expired after 7 days.
+
+In a container, the steps of this page already use a new volume, `secrex-server-data`. The volume of the old server was `secrex-data`. After the change, this deletes it:
+
+```sh
+docker volume rm secrex-data
+```
+
+### Older versions of the CLI or the server
 
 **Attachments need both a current server and a current CLI.** Before anyone sends an attachment, update the server, set the size limit in your reverse proxy ([step 4](#4-add-https)), and update the CLI of senders and recipients:
 
@@ -151,7 +257,7 @@ Start it again with the `docker run` command from step 3. Your data stays in the
 
 ## Other settings
 
-Add any of these to `.env`, then remove and start the container again:
+Add any of these to `.env`, then start the server again. For the service, edit `/etc/secrex/.env` and run `sudo systemctl restart secrex`. For the container, run `docker rm -f secrex` and the `docker run` command from [step 2](#in-a-container). If a variable is also set in the environment of the program, that value is used and not the one in the file.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -177,8 +283,13 @@ With `TRUST_PROXY_HOPS=1`, the server takes the client address from the header `
 
 | Problem | What to do |
 | --- | --- |
-| `Production requires an HTTPS PUBLIC_ORIGIN` in the logs | Use `https://` in `PUBLIC_ORIGIN`. |
-| `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect` | Restore the original key from your backup of `.env`. |
+| `Production requires an HTTPS PUBLIC_ORIGIN` | Use `https://` in `PUBLIC_ORIGIN`. |
+| `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect.` | The key in `.env` does not belong to this database. Restore the original key from your copy of `.env`. The message is the same for a database of the Node.js server: see [From the Node.js server](#from-the-nodejs-server). |
+| `Cannot open database: it was not created by this server.` | The file `secrex.sqlite` is from another program. Use another data folder. Nothing was changed. |
+| `Invalid env file, line 2: ...` | Correct this line of `.env`. The message does not show its content. |
+| `Cannot read the env file: no such file or directory` | Run the command in the folder that contains `.env`, or give the full path after `--env-file`. |
+| `permission denied` with `Cannot read the env file` or `Cannot open database` | The user who runs the server cannot read `.env` or cannot write to the data folder. For the service, run the `install` commands from [step 2](#run-the-single-file-as-a-service) again. |
+| `address already in use` | Another program, such as a second server, uses port 9999. Stop it, or set another `PORT` in `.env`. |
 | `403` or `Invalid request origin.` | `PUBLIC_ORIGIN` does not match the domain you pass to `--host`. |
 | `413` when sending attachments | Raise the request size limit in your reverse proxy to 10 MB, and update the server and the CLI. |
 | `400` when sending attachments | The server is an older version. [Update](#update) it. |
@@ -190,4 +301,4 @@ With `TRUST_PROXY_HOPS=1`, the server takes the client address from the header `
 | `503` or `Secrex is currently at capacity.` | A storage limit is reached or the disk is full. Free some space, or raise the limits under [Other settings](#other-settings). |
 | `share URL host does not match default host`, or a secret that should exist is reported as unavailable | Add `--host secrex.example.com`. |
 
-The release workflow is for the maintainers to publish the CLI packages and the Docker image. You do not need it to run your own server.
+The release workflow is for the maintainers to publish the CLI packages, the server program, and the Docker image. You do not need it to run your own server.

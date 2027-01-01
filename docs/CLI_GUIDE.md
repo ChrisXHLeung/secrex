@@ -1152,7 +1152,7 @@ secrex verify-release --tag secrex-0123456789ab ./release
 
 It checks the signature of `SHA256SUMS.txt`, then that every name in that list starts with `secrex_<tag>_`, and then the SHA-256 of every file in the list. If everything matches, the first line is `Signature: valid (ML-DSA-65)`. If something does not match, the exit code is `5`. If a file is missing, it is `6`. Releases without the file `SHA256SUMS.txt.mldsa65.sig` cannot be checked this way.
 
-The list has all 7 files of a release: the 3 archives, the program `secrex-verify` for each of the 3 systems, and `secrex_<tag>_release.txt`. Without `--file`, all of them must be in the folder. Older releases list only the 3 archives.
+The list has all 9 files of a release: the 3 archives, the program `secrex-verify` for each of the 3 systems, the 2 programs of the open-source server, and `secrex_<tag>_release.txt`. Without `--file`, all of them must be in the folder. Older releases list fewer files.
 
 `--file <name>` checks only the file with this name in the list, and can be used more than once. For example, Alex needs only the archive for Linux, and downloads it with `SHA256SUMS.txt` and `SHA256SUMS.txt.mldsa65.sig`:
 

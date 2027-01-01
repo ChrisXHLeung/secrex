@@ -1152,7 +1152,7 @@ secrex verify-release --tag secrex-0123456789ab ./release
 
 它先核对 `SHA256SUMS.txt` 的签名，再核对清单里每个文件名是否以 `secrex_<tag>_` 开头，最后核对清单里每个文件的 SHA-256。全部相符时，第一行是 `Signature: valid (ML-DSA-65)`。有不相符的内容时，退出码是 `5`；缺少文件时是 `6`。没有 `SHA256SUMS.txt.mldsa65.sig` 的发布不能这样核对。
 
-清单里有一次发布的全部 7 个文件：3 个压缩包，3 个系统各一个的 `secrex-verify` 程序，以及 `secrex_<tag>_release.txt`。不加 `--file` 时，这些文件都必须在文件夹里。较早的发布只列出 3 个压缩包。
+清单里有一次发布的全部 9 个文件：3 个压缩包，3 个系统各一个的 `secrex-verify` 程序，开源 Server 的 2 个程序，以及 `secrex_<tag>_release.txt`。不加 `--file` 时，这些文件都必须在文件夹里。较早的发布列出的文件更少。
 
 `--file <文件名>` 只核对清单里的这一个文件，可以多次使用。例如，Alex 只需要 Linux 的压缩包，于是只下载它、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.mldsa65.sig`：
 

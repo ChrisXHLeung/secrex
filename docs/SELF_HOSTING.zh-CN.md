@@ -2,25 +2,17 @@
 
 [English](SELF_HOSTING.md)
 
-用 Docker 在一台 Linux 服务器上运行本仓库的开源 Server。它只中转加密内容：创建、读取一次、结束、撤回、到期删除。它没有用户注册、API token、邮件发送，也没有网页或管理界面，而且不能通过设置打开这些功能。`secrex.scaletag.top` 有账户、token、邮件和网站，是因为它运行的是另一套闭源 Server。
+在一台 Linux 服务器上运行本仓库的开源 Server，可以用单个文件运行，也可以用 Docker 容器运行。两种方式是同一个程序，设置也相同。它只中转加密内容：创建、读取一次、结束、撤回、到期删除。它没有用户注册、API token、邮件发送，也没有网页或管理界面，而且不能通过设置打开这些功能。`secrex.scaletag.top` 有账户、token、邮件和网站，是因为它运行的是另一套闭源 Server。
 
 请把所有命令里的 `secrex.example.com` 换成你的域名。
 
 ## 准备
 
-- 一台装有 Docker 和 Git 的 Linux x64 服务器。本项目就是在这个平台上构建和测试的。
+- 一台 Linux x64 服务器。用单个文件运行时不需要安装其他软件，用容器运行时需要 Docker 和 Git。
 - 一个指向该服务器的域名。CLI 不接受 IP 地址、`localhost`、HTTP 和 443 以外的端口。
 - 开放 80 和 443 端口，供 Caddy 申请 HTTPS 证书。
 
-## 1. 构建镜像
-
-```sh
-git clone https://github.com/ChrisXHLeung/secrex.git
-cd secrex
-docker build -t secrex .
-```
-
-## 2. 生成配置
+## 1. 生成配置
 
 只需运行一次。它会生成 `.env`，里面有一个新的数据库密钥。
 
@@ -28,29 +20,113 @@ docker build -t secrex .
 (umask 077; printf 'PUBLIC_ORIGIN=https://secrex.example.com\nDB_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
 ```
 
-**请把 `.env` 备份到安全的地方。** `DB_ENCRYPTION_KEY` 一旦丢失或改动，现有数据库就打不开了。不要把这个文件提交到 Git。
+**请保留一份 `.env`。** `DB_ENCRYPTION_KEY` 一旦丢失或改动，现有数据库就打不开了。
 
 `PUBLIC_ORIGIN` 必须与你的域名完全一致，以 `https://` 开头，末尾不带斜杠。
 
-## 3. 启动服务
+文件里每行是一项设置，写成 `名称=值`。第一个 `=` 后面的全部内容都是值，包括引号和空格。以 `#` 开头的行和空行会被忽略。
+
+## 2. 启动 Server
+
+两种方式选一种，在 `.env` 所在的文件夹里运行它的命令。
+
+### 用单个文件运行
+
+```sh
+curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
+chmod +x secrex-server
+./secrex-server --env-file .env
+```
+
+屏幕上会显示 `Secrex server listening on 127.0.0.1:9999`。数据保存在 `.env` 旁边的 `data` 文件夹里。按 Ctrl+C 停止。
+
+要核对程序的签名，请使用 [CLI](CLI_GUIDE.zh-CN.md#安装)。把 `tag` 的值换成[发布页面](https://github.com/ChrisXHLeung/secrex/releases)上最新的一个：
+
+```sh
+tag=secrex-0123456789ab
+mkdir release
+cd release
+for file in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig "secrex_${tag}_server-linux-amd64"; do
+  curl -fLO "https://github.com/ChrisXHLeung/secrex/releases/download/$tag/$file"
+done
+secrex verify-release --tag "$tag" --file "secrex_${tag}_server-linux-amd64" .
+```
+
+结果的第一行是 `Signature: valid (ML-DSA-65)`。核对的文件和 `secrex-server-linux-amd64` 是同一个程序。
+
+`./secrex-server --help` 显示全部命令，`--version` 显示版本，`--licenses` 显示程序里各个部分的许可证。
+
+### 把单个文件设为系统服务
+
+使用 systemd 时，Server 会随电脑启动。先在终端里按 Ctrl+C 停止正在运行的 Server，再为它新建一个用户，并复制程序和配置：
+
+```sh
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin secrex
+sudo install -m 0755 secrex-server /usr/local/bin/secrex-server
+sudo install -d -m 0755 /etc/secrex
+sudo install -m 0640 -o root -g secrex .env /etc/secrex/.env
+```
+
+在 `/etc/systemd/system/secrex.service` 中写入：
+
+```ini
+[Unit]
+Description=Secrex server
+After=network.target
+
+[Service]
+User=secrex
+StateDirectory=secrex
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/secrex
+ExecStart=/usr/local/bin/secrex-server --env-file /etc/secrex/.env
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
+```
+
+然后启动：
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now secrex
+```
+
+数据现在保存在 `/var/lib/secrex/data`。`sudo systemctl status secrex` 显示它是否在运行，`sudo journalctl -u secrex` 显示它输出的信息。
+
+### 用容器运行
+
+```sh
+git clone https://github.com/ChrisXHLeung/secrex.git
+docker build -t secrex ./secrex
+```
 
 ```sh
 docker run -d --name secrex --restart unless-stopped \
   --publish 127.0.0.1:9999:9999 \
   --env-file .env \
-  --volume secrex-data:/var/lib/secrex/data \
+  --volume secrex-server-data:/var/lib/secrex/data \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
   --cap-drop=ALL --security-opt=no-new-privileges:true \
   secrex
 ```
 
-在服务器上检查，返回内容应包含 `"status":"ok"`：
+数据保存在卷 `secrex-server-data` 里。几秒后 `docker ps` 会显示 `healthy`，`docker logs secrex` 显示 Server 输出的信息。镜像里只有 Server 和许可证，没有 shell。
+
+## 3. 检查
+
+在服务器上运行这条命令，返回的内容里有 `"status":"ok"`：
 
 ```sh
 curl http://127.0.0.1:9999/readyz
 ```
 
-如果没有启动成功，运行 `docker logs secrex` 查看原因。
+要停止 Server，按 Ctrl+C，或者运行 `sudo systemctl stop secrex` 或 `docker stop secrex`。它会先处理完正在进行的请求，最多等 10 秒。
 
 ## 4. 配置 HTTPS
 
@@ -112,9 +188,17 @@ secrex revoke --host secrex.example.com --revoke-file revoke.txt
 
 ## 备份
 
-数据目录里有数据库 `secrex.sqlite`，还有 `attachments` 文件夹，每个加密附件在里面存成一个文件。两者都要放在重启后不会丢失的存储上，第 3 步的 `secrex-data` 卷就满足要求。备份和恢复时，两者一定要一起处理。
+数据文件夹里有数据库 `secrex.sqlite`，还有 `attachments` 文件夹，每个加密附件在里面存成一个文件。两者是配套的，备份和恢复时要一起处理。
 
-复制时先停止服务，保证两者一致：
+复制时先停止 Server，保证两者一致。用系统服务运行时：
+
+```sh
+sudo systemctl stop secrex
+sudo cp -a /var/lib/secrex/data "./secrex-backup-$(date +%F)"
+sudo systemctl start secrex
+```
+
+用容器运行时：
 
 ```sh
 docker stop secrex
@@ -128,15 +212,37 @@ docker start secrex
 
 ## 更新
 
-先备份，再到 `secrex` 目录运行：
+先[备份](#备份)。更新时数据留在原处。
+
+用系统服务运行时，下载新的程序，替换旧的：
 
 ```sh
-git pull
-docker build -t secrex .
+curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
+sudo install -m 0755 secrex-server /usr/local/bin/secrex-server
+sudo systemctl restart secrex
+```
+
+用容器运行时，在 `.env` 和 `secrex` 所在的文件夹里运行下面的命令，然后用[第 2 步](#用容器运行)的 `docker run` 命令重新启动：
+
+```sh
+git -C secrex pull
+docker build -t secrex ./secrex
 docker rm -f secrex
 ```
 
-然后用第 3 步的 `docker run` 命令重新启动。数据保存在 `secrex-data` 卷里，不会丢失。
+### 从 Node.js 版 Server 更新
+
+这个 Server 的早期版本用 Node.js 运行。现在的 Server 不能使用它们的数据库，会报错并退出，不改动旧文件。它需要新的数据文件夹或卷，`.env` 可以继续使用。
+
+旧 Server 上还没打开的密信，不能在新 Server 上打开。如果还需要它们，请让旧 Server 继续运行，直到收件人打开这些密信。7 天后，它们都已到期。
+
+用容器运行时，本页的步骤已经使用新的卷 `secrex-server-data`。旧 Server 的卷是 `secrex-data`。更换之后，这条命令会删除它：
+
+```sh
+docker volume rm secrex-data
+```
+
+### 旧版本的 CLI 或 Server
 
 **附件需要新版服务器和新版 CLI。** 发送附件之前，请先更新服务器，调整反向代理的大小上限（见[第 4 步](#4-配置-https)），并让发件人和收件人都更新 CLI：
 
@@ -151,7 +257,7 @@ docker rm -f secrex
 
 ## 其他设置
 
-把需要的设置加到 `.env`，然后删除容器并重新启动：
+把需要的设置加到 `.env`，然后重新启动 Server。用系统服务运行时，修改 `/etc/secrex/.env`，再运行 `sudo systemctl restart secrex`。用容器运行时，运行 `docker rm -f secrex`，再运行[第 2 步](#用容器运行)的 `docker run` 命令。如果程序的环境变量里也设置了同一项，使用环境变量的值，而不是文件里的值。
 
 | 设置 | 默认值 | 含义 |
 | --- | --- | --- |
@@ -177,8 +283,13 @@ docker rm -f secrex
 
 | 问题 | 处理方法 |
 | --- | --- |
-| 日志显示 `Production requires an HTTPS PUBLIC_ORIGIN` | `PUBLIC_ORIGIN` 要以 `https://` 开头。 |
-| `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect` | 从 `.env` 的备份中恢复原来的密钥。 |
+| `Production requires an HTTPS PUBLIC_ORIGIN` | `PUBLIC_ORIGIN` 要以 `https://` 开头。 |
+| `Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect.` | `.env` 里的密钥不属于这个数据库。请用你保留的 `.env` 恢复原来的密钥。如果这是 Node.js 版 Server 的数据库，也会显示同样的信息，见[从 Node.js 版 Server 更新](#从-nodejs-版-server-更新)。 |
+| `Cannot open database: it was not created by this server.` | 文件 `secrex.sqlite` 来自别的程序。请使用另一个数据文件夹。没有改动任何内容。 |
+| `Invalid env file, line 2: ...` | 改正 `.env` 的这一行。信息里不会显示这一行的内容。 |
+| `Cannot read the env file: no such file or directory` | 在 `.env` 所在的文件夹里运行命令，或者在 `--env-file` 后面写完整路径。 |
+| `Cannot read the env file` 或 `Cannot open database` 后面有 `permission denied` | 运行 Server 的用户不能读取 `.env`，或者不能写入数据文件夹。用系统服务运行时，请重新运行[第 2 步](#把单个文件设为系统服务)的 `install` 命令。 |
+| `address already in use` | 另一个程序占用了 9999 端口，例如另一个正在运行的 Server。请停止它，或者在 `.env` 里设置别的 `PORT`。 |
 | `403` 或 `Invalid request origin.` | `PUBLIC_ORIGIN` 与 `--host` 使用的域名不一致。 |
 | 发送附件时出现 `413` | 把反向代理的请求大小上限调到 10 MB，并更新服务器和 CLI。 |
 | 发送附件时出现 `400` | 服务器版本较旧，请[更新](#更新)。 |
@@ -190,4 +301,4 @@ docker rm -f secrex
 | `503` 或 `Secrex is currently at capacity.` | 达到了容量上限，或磁盘已满。请腾出空间，或调高[其他设置](#其他设置)里的上限。 |
 | CLI 提示与默认服务器不一致（`share URL host does not match default host`），或者提示本该存在的密信不可用 | 加上 `--host secrex.example.com`。 |
 
-发布 workflow 供维护者发布 CLI 安装包和 Docker 镜像，自己部署时不需要。
+发布 workflow 供维护者发布 CLI 安装包、Server 程序和 Docker 镜像，自己部署时不需要。
