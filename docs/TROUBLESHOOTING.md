@@ -18,7 +18,7 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | `Close every running secrex.exe and try again`, or the same with `secrex-verify.exe` | Close other terminals that are running Secrex, then run the install command again. |
 | `SHA-256 mismatch` | The download is damaged or not the expected file. Nothing was installed. Run the install command again. |
 | `verification failed: ... Nothing was installed.` | The signature of the release is not valid, or its list does not match the download. The rest of the message names the file. Your installed version was not changed. Run the install command again. |
-| `could not download SHA256SUMS.txt`, or the same with `SHA256SUMS.txt.mldsa65.sig` | A file for checking the signature could not be downloaded. Nothing was installed. Run the install command again. |
+| `could not download SHA256SUMS.txt`, or the same with `SHA256SUMS.txt.mldsa65.sig` or `release.txt` | A file for checking the signature could not be downloaded. Nothing was installed. Run the install command again. |
 | `secrex-verify could not check the release` | The program that checks the signature did not start or ended early, for example because another program on the computer blocked it. Nothing was installed. |
 | `secrex-verify is now ..., but secrex was not changed` | Only one of the two programs could be replaced. The old `secrex` still works. Run the install command again. |
 

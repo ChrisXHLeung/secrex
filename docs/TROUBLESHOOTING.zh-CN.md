@@ -18,7 +18,7 @@
 | `Close every running secrex.exe and try again`，或提到 `secrex-verify.exe` 的同样提示 | 关闭其他正在运行 Secrex 的终端，再重新运行安装命令。 |
 | `SHA-256 mismatch` | 下载的文件损坏，或不是预期的文件。没有安装任何东西。请重新运行安装命令。 |
 | `verification failed: ... Nothing was installed.` | 发布文件的签名无效，或清单与下载的文件不一致。提示的后半部分写明是哪个文件。已装的版本没有改动。请重新运行安装命令。 |
-| `could not download SHA256SUMS.txt`，或提到 `SHA256SUMS.txt.mldsa65.sig` 的同样提示 | 核对签名所需的文件没能下载。没有安装任何东西。请重新运行安装命令。 |
+| `could not download SHA256SUMS.txt`，或提到 `SHA256SUMS.txt.mldsa65.sig`、`release.txt` 的同样提示 | 核对签名所需的文件没能下载。没有安装任何东西。请重新运行安装命令。 |
 | `secrex-verify could not check the release` | 核对签名的程序没能启动，或中途结束，例如被电脑上的其他程序拦截。没有安装任何东西。 |
 | `secrex-verify is now ..., but secrex was not changed` | 两个程序只换好了一个，旧的 `secrex` 仍然可用。请重新运行安装命令。 |
 

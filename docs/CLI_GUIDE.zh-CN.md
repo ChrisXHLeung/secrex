@@ -29,7 +29,7 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 装好后会看到类似下面的内容：
 
 ```text
-Downloading Secrex CLI (secrex-5f0be98ffa8d)...
+Downloading Secrex CLI (secrex-d97db955496e)...
 Verified the ML-DSA-65 signature of the release
 Installed Secrex CLI at /home/alex/.local/bin/secrex
 Installed secrex-verify at /home/alex/.local/bin/secrex-verify
@@ -1080,7 +1080,7 @@ rm token.txt
 **发布文件的签名。** 在 Windows、macOS 和 Linux 上，核对方法相同，不需要别的签名工具：
 
 1. 压缩包的 SHA-256 必须与安装程序里自带的一致。
-2. 安装程序把压缩包解压到临时文件夹，运行其中的 `secrex-verify`，不使用电脑上已有的。它用安装程序里自带的公钥（ML-DSA-65）核对 `SHA256SUMS.txt` 的签名，再核对清单里是否有这个压缩包，以及 SHA-256 是否一致。
+2. 安装程序把压缩包解压到临时文件夹，运行其中的 `secrex-verify`，不使用电脑上已有的。它用安装程序里自带的公钥（ML-DSA-65）核对 `SHA256SUMS.txt` 的签名，再核对清单里是否有这个压缩包，SHA-256 是否一致，以及 `release.txt` 是否属于这次发布。
 
 任何一项不符，或 `secrex-verify` 无法运行，都不会安装，已装的版本保持不变。例如，`SHA256SUMS.txt` 在签名之后被改动过，提示是 `verification failed: SHA256SUMS.txt.mldsa65.sig is not a valid signature of SHA256SUMS.txt. Nothing was installed.`
 

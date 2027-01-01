@@ -233,7 +233,7 @@
     esac
   }
 
-  release=secrex-5f0be98ffa8d
+  release=secrex-d97db955496e
   # The ML-DSA-65 key that signs the releases. The same as cli/internal/releaseverify/mldsa65.pub.pem.
   public_key='-----BEGIN PUBLIC KEY-----
 MIIHsjALBglghkgBZQMEAxIDggehAIv/jIvBtWT6yYOpcqWHuSsUfd9fF+ZAlPzg
@@ -285,18 +285,18 @@ ZacGQY1F
   case "$os:$arch" in
     Linux:x86_64|Linux:amd64)
       platform=linux
-      asset="secrex_${release}_linux_amd64.tar.gz"
-      expected=24c0a67acf922e10cb37e6efb8b61fabe36173f28dade042ad33f3fdf869996a
+      asset=secrex-cli-linux-amd64.tar.gz
+      expected=081b6b250308e7a29c03686d1c30035ecc1311fc73fe685723d00377f0f123d9
       ;;
     Darwin:arm64)
       platform=macos
-      asset="secrex_${release}_darwin_arm64.tar.gz"
-      expected=85679ee43e4c1f95396061acee75ba21302c896762cb816768fcd79c9d4192d3
+      asset=secrex-cli-darwin-arm64.tar.gz
+      expected=b4d8460750e3c7d7807449c9021e5c4caa165db58b1c26334f96ea210c00bfbe
       ;;
     MINGW64_NT-*:x86_64|MSYS_NT-*:x86_64)
       platform=windows
-      asset="secrex_${release}_windows_amd64.zip"
-      expected=b22135342ef2d14ae32c7570462eb6152da1583dba7f509d332f9f51e6be84ed
+      asset=secrex-cli-windows-amd64.zip
+      expected=3431409c0ab7f6b4ed7dbdfba2c86a0e23e1b8cf8ac960fcaf5364fb871e81be
       ;;
     *)
       fail "unsupported platform ($os $arch). Supported: Linux x64 (including WSL), macOS arm64, and Windows x64 in Git Bash."
@@ -334,7 +334,7 @@ ZacGQY1F
 
   printf 'Downloading Secrex CLI (%s)...\n' "$release"
   download "$asset" || fail 'could not download the release archive.'
-  for name in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig; do
+  for name in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig release.txt; do
     download "$name" || fail "could not download $name. Nothing was installed."
   done
 

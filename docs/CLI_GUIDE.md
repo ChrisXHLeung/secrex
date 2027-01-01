@@ -29,7 +29,7 @@ To paste in Git Bash, press Shift+Insert, or right-click and choose Paste.
 When it is done, you see something like this:
 
 ```text
-Downloading Secrex CLI (secrex-5f0be98ffa8d)...
+Downloading Secrex CLI (secrex-d97db955496e)...
 Verified the ML-DSA-65 signature of the release
 Installed Secrex CLI at /home/alex/.local/bin/secrex
 Installed secrex-verify at /home/alex/.local/bin/secrex-verify
@@ -1080,7 +1080,7 @@ The install command needs no `sudo`. It installs two programs: `secrex`, and `se
 **Signature of the release.** The check is the same on Windows, macOS, and Linux, and needs no other program for signatures:
 
 1. The archive must have the SHA-256 that is part of the installer.
-2. The installer unpacks the archive to a temporary folder and runs the `secrex-verify` from it, not one that is already on the computer. With the public key (ML-DSA-65) that is part of the installer, this program checks the signature of `SHA256SUMS.txt`, and that this list has the archive with its SHA-256.
+2. The installer unpacks the archive to a temporary folder and runs the `secrex-verify` from it, not one that is already on the computer. With the public key (ML-DSA-65) that is part of the installer, this program checks the signature of `SHA256SUMS.txt`, that this list has the archive with its SHA-256, and that `release.txt` belongs to this release.
 
 If one of these checks fails, or `secrex-verify` cannot run, nothing is installed, and the installed version stays as it is. For example, if `SHA256SUMS.txt` was changed after it was signed, the message is `verification failed: SHA256SUMS.txt.mldsa65.sig is not a valid signature of SHA256SUMS.txt. Nothing was installed.`
 

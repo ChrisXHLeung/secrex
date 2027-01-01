@@ -30,6 +30,7 @@ for arg do url=\$arg; done
 case "\$url" in
   */SHA256SUMS.txt) cache="$root/SHA256SUMS.txt" ;;
   */SHA256SUMS.txt.mldsa65.sig) cache="$root/SHA256SUMS.txt.mldsa65.sig" ;;
+  */release.txt) cache="$root/release.txt" ;;
   *) cache="$root/archive" ;;
 esac
 if [[ ! -s "\$cache" ]]; then
@@ -470,16 +471,16 @@ test_failed_download() {
     check "$name keeps both old copies" 1 "$old_both" '' "$downloading" "Secrex install: $message[LF]"
     report "$name keeps permissions and hashes" "711 $before" "$(stat -c %a "$home/.local/bin/$binary") $(old_hashes)"
   done <<CASES
-SHA-256 mismatch|case "\$url" in */SHA256SUMS.txt*) exec "$root/curl/curl" "\$@" ;; *) echo tampered archive ;; esac|SHA-256 mismatch; the archive was not extracted or installed.
+SHA-256 mismatch|case "\$url" in */secrex-cli-*) echo tampered archive ;; *) exec "$root/curl/curl" "\$@" ;; esac|SHA-256 mismatch; the archive was not extracted or installed.
 failed download|exit 22|could not download the release archive.
 CASES
 }
 
 test_signature_failures() {
   local first_byte name body message before asset
-  asset="secrex_${release}_linux_amd64.tar.gz"
-  # Ensure SHA256SUMS.txt and SHA256SUMS.txt.mldsa65.sig are cached from the real release.
-  for name in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig; do
+  asset=secrex-cli-linux-amd64.tar.gz
+  # Ensure SHA256SUMS.txt, SHA256SUMS.txt.mldsa65.sig, and release.txt are cached from the real release.
+  for name in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig release.txt; do
     "$root/curl/curl" --disable --fail --silent --show-error --location --max-redirs 5 \
       --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --connect-timeout 15 --max-time 300 \
@@ -509,12 +510,16 @@ wrong ML-DSA-65 signature length (3308B)|case "\$url" in */SHA256SUMS.txt.mldsa6
 tampered SHA256SUMS.txt|case "\$url" in */SHA256SUMS.txt) cat "$root/tampered.sums" ;; *) exec "$root/curl/curl" "\$@" ;; esac|verification failed: SHA256SUMS.txt.mldsa65.sig is not a valid signature of SHA256SUMS.txt. Nothing was installed.
 failed SHA256SUMS.txt download|case "\$url" in */SHA256SUMS.txt) exit 22 ;; *) exec "$root/curl/curl" "\$@" ;; esac|could not download SHA256SUMS.txt. Nothing was installed.
 failed ML-DSA-65 signature download|case "\$url" in */SHA256SUMS.txt.mldsa65.sig) exit 22 ;; *) exec "$root/curl/curl" "\$@" ;; esac|could not download SHA256SUMS.txt.mldsa65.sig. Nothing was installed.
+failed release.txt download|case "\$url" in */release.txt) exit 22 ;; *) exec "$root/curl/curl" "\$@" ;; esac|could not download release.txt. Nothing was installed.
 CASES
 
-  # Valid ML-DSA-65 signature, but SHA256SUMS.txt lists a different SHA-256 for the archive.
+  # Valid ML-DSA-65 signature, but SHA256SUMS.txt lists a different SHA-256 for the archive. The line of release.txt is right.
   openssl genpkey -algorithm ML-DSA-65 -out "$root/test.key.pem" >/dev/null 2>&1
   openssl pkey -in "$root/test.key.pem" -pubout -out "$root/test.pub.pem" >/dev/null 2>&1
-  printf '0000000000000000000000000000000000000000000000000000000000000000  %s\n' "$asset" >"$root/mismatch.sums"
+  {
+    printf '0000000000000000000000000000000000000000000000000000000000000000  %s\n' "$asset"
+    printf '%s  release.txt\n' "$(sha256sum <"$root/release.txt" | cut -d ' ' -f 1)"
+  } >"$root/mismatch.sums"
   openssl pkeyutl -sign -inkey "$root/test.key.pem" -rawin \
     -in "$root/mismatch.sums" -out "$root/mismatch.sig" \
     -pkeyopt context-string:secrex-release-v1
