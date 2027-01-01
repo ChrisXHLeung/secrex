@@ -4610,7 +4610,7 @@ async function helpText() {
     page_count: 15, issues: [], over80: [], missing_exit_codes: [],
     token_no_3_or_4: true, inbox_has_2_3_4_6: true, update_codes: ['0', '2', '3', '5', '6', '130'],
     end_usage: true, revoke_usage: true, send_quota: true,
-    version_update_hint: true, verify_file_flag: true,
+    version_update_hint: true, verify_file_flag: true, pages_with_old_file_names: [], pages_with_release_txt: ['verify-release', 'update'],
     v2_input_wording: true,
   }, {
     page_count: pages.size, issues: pageIssues, over80, missing_exit_codes: missingExitCodes,
@@ -4622,6 +4622,8 @@ async function helpText() {
     send_quota: sendHelp.includes('10 emails') && sendHelp.includes('24 hours'),
     version_update_hint: pages.get('version').includes("'secrex --update' installs the latest release."),
     verify_file_flag: pages.get('verify-release').includes('--file <name>') && pages.get('verify-release').includes('secrex-verify'),
+    pages_with_old_file_names: [...pages].filter(([, text]) => text.includes('secrex_<tag>')).map(([name]) => name),
+    pages_with_release_txt: ['verify-release', 'update'].filter(name => pages.get(name).includes('release.txt')),
     v2_input_wording: rootHelp.includes('Esc goes back one screen. b does the same in a numbered list')
       && itHelp.includes('How will they open it?')
       && itHelp.includes('Esc                  Go back one screen, also from a field and typed text')
@@ -6004,6 +6006,9 @@ async function controlCharacters() {
   }
 }
 
+// The content of release.txt. The commit of a release starts with the digits of its tag.
+const releaseInfo = (tag, sequence = 1) => `sequence=${sequence}\ncommit=${tag.slice(7)}${'0'.repeat(28)}\n`;
+
 async function verifyRelease() {
   const home = makeHome('verify-release');
   const { publicKey, privateKey } = generateKeyPairSync('ml-dsa-65');
@@ -6014,18 +6019,19 @@ async function verifyRelease() {
   const tag = 'secrex-0123456789ab';
   const signSums = data => cryptoSign(null, data, { key: privateKey, context: Buffer.from('secrex-release-v1') });
 
+  const [linuxArchive, macArchive, windowsArchive] = ['linux-amd64.tar.gz', 'darwin-arm64.tar.gz', 'windows-amd64.zip'].map(end => `secrex-cli-${end}`);
+  const info = Buffer.from(releaseInfo(tag));
+
+  // The list has a line for each of the files, unless other lines are given.
   const makeRelease = (name, files = [
-    [`secrex_${tag}_linux_amd64.tar.gz`, Buffer.from('linux-archive-bytes')],
-    [`secrex_${tag}_windows_amd64.zip`, Buffer.from('windows-archive-bytes')],
-  ]) => {
+    [linuxArchive, Buffer.from('linux-archive-bytes')],
+    [windowsArchive, Buffer.from('windows-archive-bytes')],
+    ['release.txt', info],
+  ], listed = files) => {
     const dir = join(root, 'cases', `vr-${name}`);
     mkdirSync(dir, { recursive: true });
-    const lines = [];
-    for (const [file, data] of files) {
-      writeFileSync(join(dir, file), data);
-      lines.push(`${sha256Hex(data)}  ${file}`);
-    }
-    const sums = Buffer.from(`${lines.join('\n')}\n`);
+    for (const [file, data] of files) writeFileSync(join(dir, file), data);
+    const sums = Buffer.from(listed.map(([file, data]) => `${sha256Hex(data)}  ${file}\n`).join(''));
     writeFileSync(join(dir, 'SHA256SUMS.txt'), sums);
     writeFileSync(join(dir, 'SHA256SUMS.txt.mldsa65.sig'), signSums(sums));
     return { dir, sums, files };
@@ -6038,8 +6044,7 @@ async function verifyRelease() {
     exit_code: 0, requests: [], stderr: '',
     node_pqc: true,
     stdout: `Signature: valid (ML-DSA-65)\nTag:       ${tag}\n`
-      + `SHA-256:   matches secrex_${tag}_linux_amd64.tar.gz\n`
-      + `SHA-256:   matches secrex_${tag}_windows_amd64.zip\n`,
+      + [linuxArchive, windowsArchive, 'release.txt'].map(file => `SHA-256:   matches ${file}\n`).join(''),
   }, {
     ...sent(ok), stderr: ok.stderr, node_pqc: process.version.startsWith('v24.') && pubPem.includes('BEGIN PUBLIC KEY'),
     stdout: ok.stdout,
@@ -6068,29 +6073,57 @@ async function verifyRelease() {
 
   // Tampered archive (signature still valid!) -> exit 5.
   const badArchive = makeRelease('bad-archive');
-  writeFileSync(join(badArchive.dir, `secrex_${tag}_linux_amd64.tar.gz`), Buffer.from('tampered-archive-bytes'));
+  writeFileSync(join(badArchive.dir, linuxArchive), Buffer.from('tampered-archive-bytes'));
   const resArchive = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, badArchive.dir]);
   check('tampered archive rejected', { exit_code: 5, requests: [], stdout: '', sha_mismatch: true },
-    { ...sent(resArchive), stdout: resArchive.stdout, sha_mismatch: resArchive.stderr.includes('SHA-256') }, resArchive);
+    { ...sent(resArchive), stdout: resArchive.stdout, sha_mismatch: resArchive.stderr.includes(`the SHA-256 of ${linuxArchive} is not the one in SHA256SUMS.txt`) }, resArchive);
 
-  // Wrong tag (signature and archive SHA-256 both valid!) -> exit 5.
+  // Wrong tag (signature and archive SHA-256 both valid!) -> exit 5. Only the commit in release.txt shows it.
+  const otherTag = 'the commit in release.txt is not the one of secrex-ffffffffffff';
   const resTag = await run(home, ['verify-release', '--tag', 'secrex-ffffffffffff', '--public-key', pubFile, good.dir]);
   check('wrong --tag rejected', { exit_code: 5, requests: [], stdout: '', tag_mismatch: true },
-    { ...sent(resTag), stdout: resTag.stdout, tag_mismatch: resTag.stderr.includes('does not belong to') }, resTag);
+    { ...sent(resTag), stdout: resTag.stdout, tag_mismatch: resTag.stderr.includes(otherTag) }, resTag);
 
-  // Wrong tag AND tampered archive: filename/tag check must run before SHA-256 check.
+  // Wrong tag AND tampered archive: the commit must be checked before the SHA-256 of the archive.
   const resTagBeforeSha = await run(home, ['verify-release', '--tag', 'secrex-ffffffffffff', '--public-key', pubFile, badArchive.dir]);
   check('wrong --tag reported before SHA-256 mismatch', {
     exit_code: 5, requests: [], stdout: '', tag_mismatch: true, sha_mismatch: false,
   }, {
     ...sent(resTagBeforeSha), stdout: resTagBeforeSha.stdout,
-    tag_mismatch: resTagBeforeSha.stderr.includes('does not belong to'),
+    tag_mismatch: resTagBeforeSha.stderr.includes(otherTag),
     sha_mismatch: resTagBeforeSha.stderr.includes('SHA-256'),
   }, resTagBeforeSha);
 
+  // A tag that no release can have -> exit 2, before the signature is checked.
+  for (const wrong of ['v1.0.0', 'secrex-0123456789AB', `${tag}c`]) {
+    const res = await run(home, ['verify-release', '--tag', wrong, '--public-key', pubFile, badSig.dir]);
+    check(`malformed --tag ${wrong}`, { exit_code: 2, requests: [], stdout: '', stderr: 'error: --tag: a tag is secrex- and 12 hexadecimal digits in lower case\n' },
+      { ...sent(res), stdout: res.stdout, stderr: res.stderr }, res);
+  }
+
+  // Signed lists that are wrong, or do not fit release.txt -> exit 5. Each case also has a problem that is checked later
+  // and must not be reported, so this is also the order of the checks.
+  const archiveFile = [linuxArchive, Buffer.from('linux-archive-bytes')];
+  const infoWithoutLineBreak = info.subarray(0, -1);
+  for (const [name, files, listed, problem] of [
+    ['a name with the tag, as in older releases', [archiveFile], [[`secrex_${tag}_linux_amd64.tar.gz`, archiveFile[1]], archiveFile, archiveFile],
+      `secrex_${tag}_linux_amd64.tar.gz in SHA256SUMS.txt is not the name of a file of a release`],
+    ['a file twice', [archiveFile], [archiveFile, archiveFile], 'SHA256SUMS.txt lists a file twice'],
+    ['no release.txt', [archiveFile, ['release.txt', infoWithoutLineBreak]], [archiveFile], 'SHA256SUMS.txt does not list release.txt'],
+    ['another release.txt', [archiveFile, ['release.txt', infoWithoutLineBreak]], [archiveFile, ['release.txt', info]],
+      'the SHA-256 of release.txt is not the one in SHA256SUMS.txt'],
+    ['a malformed release.txt', [archiveFile, ['release.txt', infoWithoutLineBreak]], [[linuxArchive, 'other'], ['release.txt', infoWithoutLineBreak]],
+      'release.txt does not have exactly the lines sequence=<number> and commit=<40 hexadecimal digits>'],
+  ]) {
+    const { dir } = makeRelease(name.replaceAll(/[^a-z]+/g, '-'), files, listed);
+    const res = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, dir]);
+    check(`signed list with ${name}`, { exit_code: 5, requests: [], stdout: '', stderr: `error: verification failed: ${problem}\n` },
+      { ...sent(res), stdout: res.stdout, stderr: res.stderr }, res);
+  }
+
   // Missing archive file -> exit 6.
   const missing = makeRelease('missing');
-  rmSync(join(missing.dir, `secrex_${tag}_windows_amd64.zip`));
+  rmSync(join(missing.dir, windowsArchive));
   const resMissing = await run(home, ['verify-release', '--tag', tag, '--public-key', pubFile, missing.dir]);
   check('missing archive exits 6', { exit_code: 6, requests: [], stdout: '' },
     { ...sent(resMissing), stdout: resMissing.stdout }, resMissing);
@@ -6121,30 +6154,27 @@ async function verifyRelease() {
       { ...sent(vr), stdout: vr.stdout, stderr: vr.stderr }, vr);
   }
 
-  const sevenFiles = [
-    [`secrex_${tag}_linux_amd64.tar.gz`, Buffer.from('linux-archive')],
-    [`secrex_${tag}_darwin_arm64.tar.gz`, Buffer.from('darwin-archive')],
-    [`secrex_${tag}_windows_amd64.zip`, Buffer.from('windows-archive')],
-    [`secrex_${tag}_release.txt`, Buffer.from(`sequence=1\ncommit=${tag.slice(7)}${'0'.repeat(28)}\n`)],
-    [`secrex_${tag}_linux_amd64.bin`, Buffer.from('extra-1')],
-    [`secrex_${tag}_darwin_arm64.bin`, Buffer.from('extra-2')],
-    [`secrex_${tag}_windows_amd64.bin`, Buffer.from('extra-3')],
-  ];
-  const full7 = makeRelease('full7', sevenFiles);
-  const full7Res = await run(home, ['--tag', tag, '--public-key', pubFile, full7.dir], { command: verifyBin });
-  check('secrex-verify full 7-file folder without --file', {
+  // The files of a real release.
+  const allFiles = [
+    linuxArchive, macArchive, windowsArchive, 'secrex-verify-linux-amd64', 'secrex-verify-darwin-arm64', 'secrex-verify-windows-amd64.exe',
+    'secrex-server-linux-amd64', 'secrex-server-linux-arm64', 'release.txt',
+  ].map(file => [file, file === 'release.txt' ? info : Buffer.from(`content of ${file}`)]);
+  const full = makeRelease('full', allFiles);
+  const fullRes = await run(home, ['--tag', tag, '--public-key', pubFile, full.dir], { command: verifyBin });
+  check('secrex-verify full folder without --file', {
     exit_code: 0, requests: [], stderr: '',
     stdout: `Signature: valid (ML-DSA-65)\nTag:       ${tag}\n`
-      + sevenFiles.map(([file]) => `SHA-256:   matches ${file}\n`).join(''),
-  }, { ...sent(full7Res), stderr: full7Res.stderr, stdout: full7Res.stdout }, full7Res);
+      + allFiles.map(([file]) => `SHA-256:   matches ${file}\n`).join(''),
+  }, { ...sent(fullRes), stderr: fullRes.stderr, stdout: fullRes.stdout }, fullRes);
 
-  // Single-platform directory (only 1 of the 7 listed files present alongside SHA256SUMS.txt + .sig).
+  // Single-platform directory (only one of the listed files, and what every check needs: release.txt, SHA256SUMS.txt + .sig).
   const singleDir = join(root, 'cases', 'vr-single-platform');
   mkdirSync(singleDir, { recursive: true });
-  const onlyFile = sevenFiles[0][0];
-  writeFileSync(join(singleDir, 'SHA256SUMS.txt'), read(join(full7.dir, 'SHA256SUMS.txt')));
-  writeFileSync(join(singleDir, 'SHA256SUMS.txt.mldsa65.sig'), read(join(full7.dir, 'SHA256SUMS.txt.mldsa65.sig')));
-  writeFileSync(join(singleDir, onlyFile), sevenFiles[0][1]);
+  const onlyFile = allFiles[0][0];
+  writeFileSync(join(singleDir, 'SHA256SUMS.txt'), read(join(full.dir, 'SHA256SUMS.txt')));
+  writeFileSync(join(singleDir, 'SHA256SUMS.txt.mldsa65.sig'), read(join(full.dir, 'SHA256SUMS.txt.mldsa65.sig')));
+  writeFileSync(join(singleDir, onlyFile), allFiles[0][1]);
+  writeFileSync(join(singleDir, 'release.txt'), info);
 
   const singleWithFile = await run(home, ['--tag', tag, '--public-key', pubFile, '--file', onlyFile, singleDir], { command: verifyBin });
   check('secrex-verify single-platform folder with --file', {
@@ -6163,10 +6193,18 @@ async function verifyRelease() {
     stdout: `Signature: valid (ML-DSA-65)\nTag:       ${tag}\nSHA-256:   matches ${onlyFile}\n`,
   }, { ...sent(cliWithFile), stderr: cliWithFile.stderr, stdout: cliWithFile.stdout }, cliWithFile);
 
-  const notListed = await run(home, ['--tag', tag, '--public-key', pubFile, '--file', `secrex_${tag}_unknown.tar.gz`, singleDir], { command: verifyBin });
+  const notListed = await run(home, ['--tag', tag, '--public-key', pubFile, '--file', 'secrex-cli-linux-arm64.tar.gz', singleDir], { command: verifyBin });
   check('secrex-verify --file not in SHA256SUMS.txt exits 5', {
     exit_code: 5, requests: [], stdout: '', unlisted: true,
-  }, { ...sent(notListed), stdout: notListed.stdout, unlisted: notListed.stderr.includes('does not list') }, notListed);
+  }, { ...sent(notListed), stdout: notListed.stdout, unlisted: notListed.stderr.includes('SHA256SUMS.txt does not list "secrex-cli-linux-arm64.tar.gz"') }, notListed);
+
+  const noInfoDir = join(root, 'cases', 'vr-no-info');
+  cpSync(singleDir, noInfoDir, { recursive: true });
+  rmSync(join(noInfoDir, 'release.txt'));
+  const noInfo = await run(home, ['--tag', tag, '--public-key', pubFile, '--file', onlyFile, noInfoDir], { command: verifyBin });
+  check('secrex-verify --file without release.txt in the folder exits 6', {
+    exit_code: 6, requests: [], stdout: '', stderr: 'error: the release was not verified: release.txt cannot be read\n',
+  }, { ...sent(noInfo), stdout: noInfo.stdout, stderr: noInfo.stderr }, noInfo);
 
   const emptyFileFlag = await run(home, ['--tag', tag, '--public-key', pubFile, '--file', '', singleDir], { command: verifyBin });
   check('secrex-verify empty --file exits 2', {
@@ -6181,7 +6219,7 @@ async function verifyRelease() {
   const standaloneBadHash = await run(home, ['--tag', tag, '--public-key', pubFile, badArchive.dir], { command: verifyBin });
   check('secrex-verify bad SHA-256 exits 5', {
     exit_code: 5, requests: [], stdout: '', sha_mismatch: true,
-  }, { ...sent(standaloneBadHash), stdout: standaloneBadHash.stdout, sha_mismatch: standaloneBadHash.stderr.includes('SHA-256') }, standaloneBadHash);
+  }, { ...sent(standaloneBadHash), stdout: standaloneBadHash.stdout, sha_mismatch: standaloneBadHash.stderr.includes(`the SHA-256 of ${linuxArchive} is not`) }, standaloneBadHash);
 }
 
 // ---- Self-update (U1, U2, U3) ----
@@ -6239,7 +6277,7 @@ function makeZip(files) {
   return Buffer.concat([...locals, cdBuf, eocd]);
 }
 
-const platformArchiveSuffix = windows ? 'windows_amd64.zip' : mac ? 'darwin_arm64.tar.gz' : 'linux_amd64.tar.gz';
+const platformArchive = `secrex-cli-${windows ? 'windows-amd64.zip' : mac ? 'darwin-arm64.tar.gz' : 'linux-amd64.tar.gz'}`;
 const tempResidue = dir => readdirSync(dir).filter(name => name.startsWith('.secrex-update-'));
 const oldExeFiles = dir => readdirSync(dir).filter(name => /^secrex(-verify)?\.exe\.old-[0-9a-f]{16}$/.test(name));
 const unixMode = path => (windows ? '755' : (statSync(path).mode & 0o777).toString(8));
@@ -6261,7 +6299,6 @@ function getUpdateFixture() {
   const oldSeq = '10';
   const newTag = 'secrex-222222222222';
   const newSeq = '20';
-  const newCommit = `${newTag.slice(7)}${'0'.repeat(28)}`;
 
   const binsDir = join(root, 'update-bins');
   mkdirSync(binsDir, { recursive: true });
@@ -6283,28 +6320,19 @@ function getUpdateFixture() {
 
   const signSums = data => cryptoSign(null, data, { key: privateKey, context: Buffer.from('secrex-release-v1') });
 
+  // infoTag is the release that release.txt belongs to.
   const makeReleaseFiles = ({
-    tag = newTag, seq = newSeq, commit = `${tag.slice(7)}${'0'.repeat(28)}`,
-    archiveData = validArchive, archiveName = `secrex_${tag}_${platformArchiveSuffix}`,
-    includeInfo = true, sumsTag = tag, tamperSig = false, tamperArchiveAfterSums = false,
+    tag = newTag, seq = newSeq, infoTag = tag, archiveData = validArchive, listInfo = true, tamperSig = false, tamperArchiveAfterSums = false,
   } = {}) => {
-    const files = new Map();
-    const sumLines = [];
-    if (includeInfo) {
-      const infoName = `secrex_${sumsTag}_release.txt`;
-      const infoBytes = Buffer.from(`sequence=${seq}\ncommit=${commit}\n`);
-      files.set(infoName, infoBytes);
-      sumLines.push(`${sha256Hex(infoBytes)}  ${infoName}`);
-    }
-    const listedArchive = sumsTag === tag ? archiveName : `secrex_${sumsTag}_${platformArchiveSuffix}`;
-    sumLines.push(`${sha256Hex(archiveData)}  ${listedArchive}`);
-    files.set(archiveName, tamperArchiveAfterSums ? Buffer.concat([archiveData, Buffer.from('X')]) : archiveData);
-    const sums = Buffer.from(`${sumLines.join('\n')}\n`);
+    const infoBytes = Buffer.from(releaseInfo(infoTag, seq));
+    const listed = [[platformArchive, archiveData], ...(listInfo ? [['release.txt', infoBytes]] : [])];
+    const sums = Buffer.from(listed.map(([name, data]) => `${sha256Hex(data)}  ${name}\n`).join(''));
     const sig = Buffer.from(signSums(sums));
     if (tamperSig) sig[0] ^= 0xff;
-    files.set('SHA256SUMS.txt', sums);
-    files.set('SHA256SUMS.txt.mldsa65.sig', sig);
-    return { files, archiveName };
+    return new Map([
+      ['SHA256SUMS.txt', sums], ['SHA256SUMS.txt.mldsa65.sig', sig], ['release.txt', infoBytes],
+      [platformArchive, tamperArchiveAfterSums ? Buffer.concat([archiveData, Buffer.from('X')]) : archiveData],
+    ]);
   };
 
   const installOld = name => {
@@ -6326,7 +6354,7 @@ function getUpdateFixture() {
   };
 
   updateFixtureCache = {
-    oldTag, oldSeq, newTag, newSeq, newCommit, newSecrexBytes, newVerifyBytes, validArchive,
+    oldTag, oldSeq, newTag, newSeq, newSecrexBytes, newVerifyBytes, validArchive,
     makeReleaseFiles, installOld,
   };
   return updateFixtureCache;
@@ -6406,7 +6434,7 @@ async function updateSelfBasic() {
   try {
     const rel = fx.makeReleaseFiles();
     srv.state.latestTag = fx.newTag;
-    srv.state.files = rel.files;
+    srv.state.files = rel;
 
     // D2 + D3: corrupt token file + SECREX_TOKEN + SECREX_OIDC_RULE; --update must ignore all credentials and update both binaries.
     const corrupt = await homeWith('u1-corrupt', tokenA, defaultHost);
@@ -6514,37 +6542,27 @@ async function updateSelfRefused() {
 
   try {
     const installHint = 'Command that installs the latest version: curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash';
-    // D4.1-D4.7 (including B1 two-scenario assertions and D4.3 anti-replay prefix check).
+    // D4.1-D4.6. Nothing may be downloaded after a problem with the list or release.txt.
+    const verifyError = text => ({ stderr_includes: `error: verification failed: ${text}; nothing was changed`, has_install_hint: true, no_archive_req: true });
     for (const [name, opts, extraExpected = {}] of [
-      ['D4.1: bad ML-DSA-65 signature', { tamperSig: true }],
+      ['D4.1: bad ML-DSA-65 signature', { tamperSig: true }, verifyError('SHA256SUMS.txt.mldsa65.sig is not a valid signature of SHA256SUMS.txt')],
       ['D4.2: bad archive SHA-256', { tamperArchiveAfterSums: true }],
-      ['D4.3: tag mismatch in SHA256SUMS.txt', { sumsTag: 'secrex-999999999999', includeInfo: false }, {
-        stderr_includes: `error: verification failed: secrex_secrex-999999999999_${platformArchiveSuffix} does not belong to ${fx.newTag}; nothing was changed`,
-        has_install_hint: true,
-        no_seq_msg: true,
-        no_missing_file_msg: true,
-      }],
+      ['D4.3: all files are those of another signed release', { infoTag: 'secrex-999999999999' },
+        verifyError(`the commit in release.txt is not the one of ${fx.newTag}`)],
       ['D4.4: downgrade (lower sequence)', { tag: 'secrex-050505050505', seq: '5' }, {
         last_error_line: `error: installed version ${fx.oldTag} is newer than the current latest release secrex-050505050505; nothing was changed`,
         no_verify_err: true, no_install_hint: true,
       }],
       ['D4.5: same sequence, different tag', { tag: 'secrex-333333333333', seq: fx.oldSeq }],
-      ['D4.6 (B1-1): signed release without release.txt in SHA256SUMS.txt is treated as older', { includeInfo: false }, {
-        stderr_includes: `error: installed version ${fx.oldTag} is newer than the current latest release ${fx.newTag} (it has no sequence number); nothing was changed`,
-        no_verify_err: true, no_install_hint: true, no_info_or_archive_req: true,
-      }],
-      ['D4.6b (B1-2): release.txt listed in SHA256SUMS.txt but missing (404) fails verification', { dropInfoFile: true }, {
-        stderr_includes: `error: verification failed: the release ${fx.newTag} has no file secrex_${fx.newTag}_release.txt; nothing was changed`,
-        has_install_hint: true,
-      }],
-      ['D4.7: release.txt commit prefix mismatches tag', { commit: 'a'.repeat(40) }],
+      ['D4.6: release.txt not listed in SHA256SUMS.txt', { listInfo: false }, verifyError('SHA256SUMS.txt does not list release.txt')],
+      ['D4.6b: release.txt missing (404), as in older releases', { dropInfoFile: true }, verifyError(`the release ${fx.newTag} has no file release.txt`)],
     ]) {
       const rel = fx.makeReleaseFiles(opts);
       const remoteTag = opts.tag ?? fx.newTag;
-      if (opts.dropInfoFile) rel.files.delete(`secrex_${remoteTag}_release.txt`);
+      if (opts.dropInfoFile) rel.delete('release.txt');
       srv.reset();
       srv.state.latestTag = remoteTag;
-      srv.state.files = rel.files;
+      srv.state.files = rel;
       const res = await run(home, ['--update'], { command: inst.secrexPath, env: proxyEnv });
       const actual = { exit_code: res.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir) };
       const expected = { exit_code: 5, unchanged: true, temp_residue: [] };
@@ -6568,29 +6586,21 @@ async function updateSelfRefused() {
         expected.has_install_hint = true;
         actual.has_install_hint = res.stderr.includes(installHint);
       }
-      if (extraExpected.no_seq_msg) {
-        expected.no_seq_msg = true;
-        actual.no_seq_msg = !res.stderr.includes('no sequence number');
-      }
-      if (extraExpected.no_missing_file_msg) {
-        expected.no_missing_file_msg = true;
-        actual.no_missing_file_msg = !res.stderr.includes('has no file');
-      }
-      if (extraExpected.no_info_or_archive_req) {
-        expected.no_info_or_archive_req = true;
-        actual.no_info_or_archive_req = !srv.log.some(e => e.url.includes('release.txt') || e.url.includes(rel.archiveName));
+      if (extraExpected.no_archive_req) {
+        expected.no_archive_req = true;
+        actual.no_archive_req = !srv.log.some(e => e.url.endsWith(`/${platformArchive}`));
       }
       check(name, expected, actual, res);
     }
 
-    // D4.8: malicious archives (valid signature + valid SHA-256, rejected by unpacker with exit 5).
+    // D4.7: malicious archives (valid signature + valid SHA-256, rejected by unpacker with exit 5).
     for (const [label, archiveData] of badArchives) {
       const rel = fx.makeReleaseFiles({ archiveData });
       srv.reset();
       srv.state.latestTag = fx.newTag;
-      srv.state.files = rel.files;
+      srv.state.files = rel;
       const res = await run(home, ['--update'], { command: inst.secrexPath, env: proxyEnv });
-      check(`D4.8: ${label}`, { exit_code: 5, unchanged: true, temp_residue: [] },
+      check(`D4.7: ${label}`, { exit_code: 5, unchanged: true, temp_residue: [] },
         { exit_code: res.exit_code, unchanged: unchanged(), temp_residue: tempResidue(inst.dir) }, res);
     }
 
@@ -6687,7 +6697,7 @@ async function updateSelfFiles() {
   const proxyEnv = { HTTPS_PROXY: srv.proxyUrl, NO_PROXY: '' };
   const rel = fx.makeReleaseFiles();
   srv.state.latestTag = fx.newTag;
-  srv.state.files = rel.files;
+  srv.state.files = rel;
 
   try {
     // D6.1: non-Windows unwritable install directory -> exit 6.
@@ -6862,7 +6872,7 @@ async function updateSelfFiles() {
       let killed = false;
       let sigRes = null;
       srv.state.onRequest = (req, res) => {
-        if (!killed && req.url === `/assets/${fx.newTag}/${rel.archiveName}`) {
+        if (!killed && req.url === `/assets/${fx.newTag}/${platformArchive}`) {
           killed = true;
           sigRes = res;
           res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fx.validArchive.length });
