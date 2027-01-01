@@ -36,8 +36,6 @@ const (
 //go:embed mldsa65.pub.pem
 var publicKeyPEM []byte
 
-func filePrefix(tag string) string { return "secrex_" + tag + "_" }
-
 // PublicKeyPEM returns the public key that releases are signed for.
 func PublicKeyPEM() []byte { return bytes.Clone(publicKeyPEM) }
 
@@ -47,14 +45,16 @@ var (
 	// ErrPublicKey indicates data that is not one ML-DSA-65 public key in PEM form.
 	ErrPublicKey = errors.New("invalid ML-DSA-65 public key")
 	// ErrTag indicates a tag that no release can have.
-	ErrTag = errors.New("a tag has only letters, digits, dots, and hyphens")
+	ErrTag = errors.New("a tag is secrex- and 12 hexadecimal digits in lower case")
 	// ErrUnreadable indicates a file that is missing or cannot be read.
 	ErrUnreadable = errors.New("cannot be read")
 
 	oidMLDSA65 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
-	tagFormat  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$`)
 	// A name is a single path component on every system. It never starts with a dot.
 	sumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._-]{0,199})$`)
+	// The names say nothing about the version. InfoFile does.
+	releaseFile = regexp.MustCompile(`^(secrex-cli-[a-z0-9]+-[a-z0-9]+\.(tar\.gz|zip)|secrex-server-[a-z0-9]+-[a-z0-9]+|` +
+		`secrex-verify-[a-z0-9]+-[a-z0-9]+(\.exe)?|release\.txt)$`)
 )
 
 func invalid(format string, args ...any) error {
@@ -134,11 +134,13 @@ func parseSums(data []byte) ([]entry, error) {
 		if match == nil {
 			return nil, invalid("line %d of %s is not a SHA-256 and a plain file name", i+1, SumsFile)
 		}
-		if folded := strings.ToLower(match[2]); seen[folded] {
-			return nil, invalid("%s lists a file twice", SumsFile)
-		} else {
-			seen[folded] = true
+		if !releaseFile.MatchString(match[2]) {
+			return nil, invalid("%s in %s is not the name of a file of a release", match[2], SumsFile)
 		}
+		if seen[match[2]] {
+			return nil, invalid("%s lists a file twice", SumsFile)
+		}
+		seen[match[2]] = true
 		entries = append(entries, entry{name: match[2], sum: match[1]})
 	}
 	return entries, nil
@@ -157,16 +159,11 @@ func hashFile(dir, name string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Verify checks the release with this tag in dir and returns the names of its files. All listed files must be there.
-func Verify(publicKey []byte, dir, tag string) ([]string, error) {
-	return VerifyFiles(publicKey, dir, tag, nil)
-}
-
-// VerifyFiles is Verify for some of the listed files, or for all without files. Nothing in SumsFile is used before its
-// signature has been verified. Then every listed name must belong to the tag, and each of the files must be listed, exist,
-// and have the listed SHA-256. It returns the names of the files that it checked.
+// VerifyFiles checks the release with this tag in dir: some of the files in SumsFile, or all of them without files. Nothing
+// in SumsFile is used before its signature has been verified. Then InfoFile must belong to the tag, and each of the files must
+// be listed, exist, and have the listed SHA-256. It returns the names of the files, without InfoFile if it is not one of them.
 func VerifyFiles(publicKey []byte, dir, tag string, files []string) ([]string, error) {
-	entries, err := signedEntries(publicKey, dir, tag)
+	entries, _, err := signedRelease(publicKey, dir, tag)
 	if err != nil {
 		return nil, err
 	}
@@ -182,64 +179,69 @@ func VerifyFiles(publicKey []byte, dir, tag string, files []string) ([]string, e
 			return nil, err
 		}
 		if sum != entry.sum {
-			return nil, invalid("the SHA-256 of %s is not the one in %s", entry.name, SumsFile)
+			return nil, wrongSum(entry.name)
 		}
 		names[i] = entry.name
 	}
 	return names, nil
 }
 
-// ListedFiles returns the names in SumsFile without reading any of these files. As in VerifyFiles, the signature must be
-// valid and every name must belong to the tag.
-func ListedFiles(publicKey []byte, dir, tag string) ([]string, error) {
-	entries, err := signedEntries(publicKey, dir, tag)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, len(entries))
-	for i, entry := range entries {
-		names[i] = entry.name
-	}
-	return names, nil
+// VerifyInfo returns what the release with this tag in dir says about itself. It checks the same as VerifyFiles, but of the
+// listed files only InfoFile.
+func VerifyInfo(publicKey []byte, dir, tag string) (Info, error) {
+	_, info, err := signedRelease(publicKey, dir, tag)
+	return info, err
 }
 
-// signedEntries returns the content of SumsFile if its signature is valid and all names belong to the tag.
-func signedEntries(publicKey []byte, dir, tag string) ([]entry, error) {
-	if !tagFormat.MatchString(tag) {
-		return nil, ErrTag
+func wrongSum(name string) error {
+	return invalid("the SHA-256 of %s is not the one in %s", name, SumsFile)
+}
+
+// signedRelease returns the content of SumsFile and of InfoFile. The signature of SumsFile must be valid. Only InfoFile shows
+// which release was signed, so it must be listed with its SHA-256 and have the commit of the tag.
+func signedRelease(publicKey []byte, dir, tag string) ([]entry, Info, error) {
+	if !IsReleaseTag(tag) {
+		return nil, Info{}, ErrTag
 	}
 	key, err := parsePublicKey(publicKey)
 	if err != nil {
-		return nil, err
+		return nil, Info{}, err
 	}
 	sums, err := readFile(dir, SumsFile, MaxSumsBytes)
 	if err != nil {
-		return nil, err
+		return nil, Info{}, err
 	}
 	if len(sums) > MaxSumsBytes {
-		return nil, invalid("%s is too large", SumsFile)
+		return nil, Info{}, invalid("%s is too large", SumsFile)
 	}
 	signature, err := readFile(dir, SignatureFile, SignatureBytes)
 	if err != nil {
-		return nil, err
+		return nil, Info{}, err
 	}
 	if len(signature) != SignatureBytes {
-		return nil, invalid("%s does not have the size of an ML-DSA-65 signature (%d bytes)", SignatureFile, SignatureBytes)
+		return nil, Info{}, invalid("%s does not have the size of an ML-DSA-65 signature (%d bytes)", SignatureFile, SignatureBytes)
 	}
 	if err := mldsa.Verify(key, sums, signature, &mldsa.Options{Context: signatureContext}); err != nil {
-		return nil, invalid("%s is not a valid signature of %s", SignatureFile, SumsFile)
+		return nil, Info{}, invalid("%s is not a valid signature of %s", SignatureFile, SumsFile)
 	}
 
 	entries, err := parseSums(sums)
 	if err != nil {
-		return nil, err
+		return nil, Info{}, err
 	}
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.name, filePrefix(tag)) {
-			return nil, invalid("%s does not belong to %s", entry.name, tag)
-		}
+	i := slices.IndexFunc(entries, func(e entry) bool { return e.name == InfoFile })
+	if i < 0 {
+		return nil, Info{}, invalid("%s does not list %s", SumsFile, InfoFile)
 	}
-	return entries, nil
+	data, err := readFile(dir, InfoFile, MaxInfoBytes)
+	if err != nil {
+		return nil, Info{}, err
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != entries[i].sum {
+		return nil, Info{}, wrongSum(InfoFile)
+	}
+	info, err := parseInfo(data, tag)
+	return entries, info, err
 }
 
 // selectEntries returns the entry of each file once, in the order of files.

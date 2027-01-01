@@ -1120,7 +1120,7 @@ New version: secrex-ba9876543210
 
 If the latest release is already installed, it only says so, and the exit code is `0`.
 
-The install command also installs the latest version. It works without an installed Secrex, and with versions that do not have `--update` yet:
+The install command also installs the latest version. It works without an installed Secrex, and with versions that do not have `--update` yet or cannot install the latest release with it. For example, a version from before the files of the releases were renamed shows `verification failed: ... does not belong to secrex-...; nothing was changed`. Then run:
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
@@ -1129,8 +1129,8 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ### What the update does
 
 1. It asks `github.com` for the latest release of this repository.
-2. It downloads `SHA256SUMS.txt`, its signature, and `secrex_<tag>_release.txt`. The public key (ML-DSA-65) in the installed program must match the signature.
-3. It compares the sequence number in `secrex_<tag>_release.txt` with the number of the installed version. Only a release with a higher number is installed. For example, if a newer release was withdrawn after Sam installed it, the latest release is an older one. The message is then `installed version ... is newer than the current latest release ...; nothing was changed`, and the exit code is `5`.
+2. It downloads `SHA256SUMS.txt`, its signature, and `release.txt`. The public key (ML-DSA-65) in the installed program must match the signature.
+3. It compares the sequence number in `release.txt` with the number of the installed version. Only a release with a higher number is installed. For example, if a newer release was withdrawn after Sam installed it, the latest release is an older one. The message is then `installed version ... is newer than the current latest release ...; nothing was changed`, and the exit code is `5`.
 4. It downloads the archive for this system and checks its SHA-256.
 5. It replaces `secrex-verify`, then `secrex`, in the folder of the running program. In Git Bash, both have `.exe` at the end.
 
@@ -1150,14 +1150,14 @@ For example, before Alex copies a new release to a computer without internet, Al
 secrex verify-release --tag secrex-0123456789ab ./release
 ```
 
-It checks the signature of `SHA256SUMS.txt`, then that every name in that list starts with `secrex_<tag>_`, and then the SHA-256 of every file in the list. If everything matches, the first line is `Signature: valid (ML-DSA-65)`. If something does not match, the exit code is `5`. If a file is missing, it is `6`. Releases without the file `SHA256SUMS.txt.mldsa65.sig` cannot be checked this way.
+It checks the signature of `SHA256SUMS.txt`, then that the list has only names of release files and that the commit in `release.txt` starts with the 12 digits of the tag, and then the SHA-256 of every file in the list. If everything matches, the first line is `Signature: valid (ML-DSA-65)`. If something does not match, the exit code is `5`. If a file is missing, it is `6`. Releases whose file names start with `secrex_`, or that have no `SHA256SUMS.txt.mldsa65.sig`, cannot be checked this way.
 
-The list has all 9 files of a release: the 3 archives, the program `secrex-verify` for each of the 3 systems, the 2 programs of the open-source server, and `secrex_<tag>_release.txt`. Without `--file`, all of them must be in the folder. Older releases list fewer files.
+The list has all 9 files of a release: the 3 archives, the program `secrex-verify` for each of the 3 systems, the 2 programs of the open-source server, and `release.txt`. Without `--file`, all of them must be in the folder. The file names are the same in every release. `release.txt` shows which release the files belong to.
 
-`--file <name>` checks only the file with this name in the list, and can be used more than once. For example, Alex needs only the archive for Linux, and downloads it with `SHA256SUMS.txt` and `SHA256SUMS.txt.mldsa65.sig`:
+`--file <name>` checks the SHA-256 of only the file with this name in the list, and of `release.txt`. It can be used more than once. For example, Alex needs only the archive for Linux, and downloads it with `SHA256SUMS.txt`, `SHA256SUMS.txt.mldsa65.sig`, and `release.txt`:
 
 ```sh
-secrex verify-release --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./release
+secrex verify-release --tag secrex-0123456789ab --file secrex-cli-linux-amd64.tar.gz ./release
 ```
 
 If the list does not have the name, the exit code is `5`.
@@ -1177,7 +1177,7 @@ If the file has no valid ML-DSA-65 public key, the exit code is `5`. If it canno
 For example, a build server gets Secrex from an internal file server and has only `secrex-verify`. Before it unpacks the archive, it runs:
 
 ```sh
-secrex-verify --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./release
+secrex-verify --tag secrex-0123456789ab --file secrex-cli-linux-amd64.tar.gz ./release
 ```
 
 The script goes on only with exit code `0`. `secrex-verify --version` shows the version of the program. The public key is part of the program, so the result says as much as the origin of this `secrex-verify`: a copy from the same download as the archive does not check it independently.

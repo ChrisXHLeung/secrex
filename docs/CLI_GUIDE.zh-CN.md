@@ -1120,7 +1120,7 @@ New version: secrex-ba9876543210
 
 如果装的已经是最新发布的版本，它只提示这一点，退出码是 `0`。
 
-安装命令同样会安装最新版本。没有装过 Secrex，或已装的版本还没有 `--update` 时，用的是它：
+安装命令同样会安装最新版本。没有装过 Secrex、已装的版本还没有 `--update`，或者用 `--update` 装不上最新版本时，用的是它。例如，在发布文件改名之前的版本会提示 `verification failed: ... does not belong to secrex-...; nothing was changed`。这时运行：
 
 ```sh
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
@@ -1129,8 +1129,8 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ### 更新时做了什么
 
 1. 向 `github.com` 查询本仓库最新的发布。
-2. 下载 `SHA256SUMS.txt`、它的签名和 `secrex_<tag>_release.txt`，用已安装的程序里自带的公钥（ML-DSA-65）核对签名。
-3. 比较 `secrex_<tag>_release.txt` 里的序号和已安装版本的序号。只有序号更大的发布才会安装。例如，Sam 装好某个新版本后，这次发布被撤下，最新的发布就成了较旧的一个。这时会提示 `installed version ... is newer than the current latest release ...; nothing was changed`，退出码是 `5`。
+2. 下载 `SHA256SUMS.txt`、它的签名和 `release.txt`，用已安装的程序里自带的公钥（ML-DSA-65）核对签名。
+3. 比较 `release.txt` 里的序号和已安装版本的序号。只有序号更大的发布才会安装。例如，Sam 装好某个新版本后，这次发布被撤下，最新的发布就成了较旧的一个。这时会提示 `installed version ... is newer than the current latest release ...; nothing was changed`，退出码是 `5`。
 4. 下载适用于本机系统的压缩包，核对它的 SHA-256。
 5. 在正在运行的程序所在的文件夹里，先替换 `secrex-verify`，再替换 `secrex`。在 Git Bash 里，两个文件名后面都有 `.exe`。
 
@@ -1150,14 +1150,14 @@ curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 secrex verify-release --tag secrex-0123456789ab ./release
 ```
 
-它先核对 `SHA256SUMS.txt` 的签名，再核对清单里每个文件名是否以 `secrex_<tag>_` 开头，最后核对清单里每个文件的 SHA-256。全部相符时，第一行是 `Signature: valid (ML-DSA-65)`。有不相符的内容时，退出码是 `5`；缺少文件时是 `6`。没有 `SHA256SUMS.txt.mldsa65.sig` 的发布不能这样核对。
+它先核对 `SHA256SUMS.txt` 的签名，再核对清单里是否只有发布文件的名称，以及 `release.txt` 里的 commit 是否以 tag 里的 12 位数字开头，最后核对清单里每个文件的 SHA-256。全部相符时，第一行是 `Signature: valid (ML-DSA-65)`。有不相符的内容时，退出码是 `5`；缺少文件时是 `6`。文件名以 `secrex_` 开头的发布，或没有 `SHA256SUMS.txt.mldsa65.sig` 的发布，不能这样核对。
 
-清单里有一次发布的全部 9 个文件：3 个压缩包，3 个系统各一个的 `secrex-verify` 程序，开源 Server 的 2 个程序，以及 `secrex_<tag>_release.txt`。不加 `--file` 时，这些文件都必须在文件夹里。较早的发布列出的文件更少。
+清单里有一次发布的全部 9 个文件：3 个压缩包，3 个系统各一个的 `secrex-verify` 程序，开源 Server 的 2 个程序，以及 `release.txt`。不加 `--file` 时，这些文件都必须在文件夹里。每次发布的文件名都相同，`release.txt` 表明这些文件属于哪一次发布。
 
-`--file <文件名>` 只核对清单里的这一个文件，可以多次使用。例如，Alex 只需要 Linux 的压缩包，于是只下载它、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.mldsa65.sig`：
+`--file <文件名>` 只核对清单里这一个文件和 `release.txt` 的 SHA-256，可以多次使用。例如，Alex 只需要 Linux 的压缩包，于是只下载它、`SHA256SUMS.txt`、`SHA256SUMS.txt.mldsa65.sig` 和 `release.txt`：
 
 ```sh
-secrex verify-release --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./release
+secrex verify-release --tag secrex-0123456789ab --file secrex-cli-linux-amd64.tar.gz ./release
 ```
 
 清单里没有这个文件名时，退出码是 `5`。
@@ -1177,7 +1177,7 @@ secrex verify-release --tag secrex-0123456789ab --public-key release-key.pem ./r
 例如，一台构建服务器从内部文件服务器取得 Secrex，机器上只有 `secrex-verify`。解压之前，它先运行：
 
 ```sh
-secrex-verify --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./release
+secrex-verify --tag secrex-0123456789ab --file secrex-cli-linux-amd64.tar.gz ./release
 ```
 
 退出码是 `0` 时，脚本才继续。`secrex-verify --version` 显示这个程序的版本。公钥是程序的一部分，所以核对结果的可信程度取决于这份 `secrex-verify` 的来源：和压缩包一起下载的那一份，不能独立地核对这个压缩包。

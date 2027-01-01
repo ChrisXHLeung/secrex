@@ -49,10 +49,12 @@ Examples (replace TAG, FOLDER, and NAME):
   secrex verify-release --tag TAG FOLDER
   secrex verify-release --tag TAG --file NAME FOLDER
 
-The folder needs SHA256SUMS.txt, SHA256SUMS.txt.mldsa65.sig, and every file
-that SHA256SUMS.txt lists, or only those given with --file. In this order:
+The folder needs SHA256SUMS.txt, SHA256SUMS.txt.mldsa65.sig, release.txt, and
+every file that SHA256SUMS.txt lists, or only those given with --file. In this
+order:
   1  The signature of SHA256SUMS.txt must be valid
-  2  Every name in SHA256SUMS.txt must start with secrex_<tag>_
+  2  SHA256SUMS.txt must list only files of a release, and release.txt with its
+     SHA-256. The commit in release.txt must start with the digits of the tag
   3  Every file, or every one given with --file, must have the SHA-256 in the
      list
 The first problem ends the command.

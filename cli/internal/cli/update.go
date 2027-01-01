@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"syscall"
 
 	"github.com/ChrisXHLeung/secrex/cli/internal/releaseverify"
@@ -26,11 +25,11 @@ const (
 	installHint     = "\nCommand that installs the latest version: " + updateCommand
 )
 
-// releaseArchives are the ends of the names of the archives in a release, by operating system and architecture.
+// releaseArchives are the archives in a release, by operating system and architecture.
 var releaseArchives = map[string]string{
-	"linux/amd64":   "linux_amd64.tar.gz",
-	"darwin/arm64":  "darwin_arm64.tar.gz",
-	"windows/amd64": "windows_amd64.zip",
+	"linux/amd64":   "secrex-cli-linux-amd64.tar.gz",
+	"darwin/arm64":  "secrex-cli-darwin-arm64.tar.gz",
+	"windows/amd64": "secrex-cli-windows-amd64.zip",
 }
 
 func updateError(code int, message string, err error) error {
@@ -84,19 +83,16 @@ func (a *App) runUpdate(ctx context.Context, args []string) error {
 
 	update := releaseDownload{a: a, folder: folder, tag: latest}
 	remote, err := update.info(ctx)
-	if errors.Is(err, errNoSequence) && ctx.Err() == nil {
-		return newerInstalled(latest + " (it has no sequence number)")
-	}
 	if err != nil {
 		return stoppedUpdate(ctx, err)
 	}
 	switch {
 	case remote.Sequence < installed:
-		return newerInstalled(latest)
+		// Without the install command, which would replace the installed version with the older one.
+		return &Error{Code: ExitCrypto, Message: "installed version " + version + " is newer than the current latest release " + latest + nothingChanged}
 	case remote.Sequence == installed:
 		return updateError(ExitCrypto, "the latest release "+latest+" has the same sequence number as the installed version "+version+nothingChanged, nil)
 	}
-	archive = "secrex_" + latest + "_" + archive
 	if err := update.verified(ctx, archive, maxReleaseBytes); err != nil {
 		return stoppedUpdate(ctx, err)
 	}
@@ -128,12 +124,6 @@ func (a *App) updateResult(text, done string) error {
 	return nil
 }
 
-// newerInstalled is the error for a verified release that is older than this program. It does not show the install command,
-// which would replace the installed version with the older one.
-func newerInstalled(latest string) error {
-	return &Error{Code: ExitCrypto, Message: "installed version " + version + " is newer than the current latest release " + latest + nothingChanged}
-}
-
 // stoppedUpdate explains an error before anything was replaced.
 func stoppedUpdate(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
@@ -157,12 +147,7 @@ type releaseDownload struct {
 	tag    string
 }
 
-// errNoSequence indicates a verified release from before sequence numbers. It is older than any program that can update
-// itself.
-var errNoSequence = errors.New("the release has no sequence number")
-
-// info downloads the signed list of the files and what the release says about itself. Only a list with a valid signature
-// and names that all belong to the tag can lead to errNoSequence. If the list has InfoFile, a release without it is invalid.
+// info downloads the signed list of the files and what the release says about itself, and checks both.
 func (d releaseDownload) info(ctx context.Context) (releaseverify.Info, error) {
 	if err := d.save(ctx, releaseverify.SumsFile, releaseverify.MaxSumsBytes); err != nil {
 		return releaseverify.Info{}, err
@@ -170,27 +155,15 @@ func (d releaseDownload) info(ctx context.Context) (releaseverify.Info, error) {
 	if err := d.save(ctx, releaseverify.SignatureFile, releaseverify.SignatureBytes); err != nil {
 		return releaseverify.Info{}, err
 	}
-	listed, err := releaseverify.ListedFiles(releaseverify.PublicKeyPEM(), d.folder, d.tag)
-	if err != nil {
-		return releaseverify.Info{}, err
-	}
-	name := releaseverify.InfoFile(d.tag)
-	if !slices.Contains(listed, name) {
-		return releaseverify.Info{}, errNoSequence
-	}
-	err = d.verified(ctx, name, releaseverify.MaxInfoBytes)
+	err := d.save(ctx, releaseverify.InfoFile, releaseverify.MaxInfoBytes)
 	var network *transport.Error
 	if errors.As(err, &network) && network.StatusCode == http.StatusNotFound {
-		return releaseverify.Info{}, fmt.Errorf("%w: the release %s has no file %s", releaseverify.ErrInvalid, d.tag, name)
+		return releaseverify.Info{}, fmt.Errorf("%w: the release %s has no file %s", releaseverify.ErrInvalid, d.tag, releaseverify.InfoFile)
 	}
 	if err != nil {
 		return releaseverify.Info{}, err
 	}
-	data, err := os.ReadFile(filepath.Join(d.folder, name))
-	if err != nil {
-		return releaseverify.Info{}, err
-	}
-	return releaseverify.ParseInfo(data, d.tag)
+	return releaseverify.VerifyInfo(releaseverify.PublicKeyPEM(), d.folder, d.tag)
 }
 
 // verified downloads a file and checks it against the signed list.
@@ -231,10 +204,10 @@ Example:
 In this order:
   1  Asks github.com for the latest release. If it is installed, nothing else
      happens
-  2  Downloads SHA256SUMS.txt, its signature, and secrex_<tag>_release.txt, and
-     checks them with the public key (ML-DSA-65) in the installed program
-  3  Compares the sequence number in secrex_<tag>_release.txt with that of the
-     installed version. Only a higher one is installed
+  2  Downloads SHA256SUMS.txt, its signature, and release.txt, and checks
+     them with the public key (ML-DSA-65) in the installed program
+  3  Compares the sequence number in release.txt with that of the installed
+     version. Only a higher one is installed
   4  Downloads the archive for this system and checks its SHA-256
   5  Replaces secrex-verify, then secrex
 Before step 5, any problem or Ctrl+C ends the command without a change.

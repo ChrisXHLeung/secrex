@@ -28,9 +28,10 @@
 | --- | --- |
 | `this program (version ...) is not a release that can update itself` | 这份程序是用源码构建的，或者它的发布没有序号。没有下载任何东西。下一行的安装命令会安装最新发布的版本。 |
 | `releases have no program for` | 发布里只有适用于 Windows x64、Linux x64 和 Apple 芯片 Mac 的程序。没有下载任何东西。 |
-| `installed version ... is newer than the current latest release` | GitHub 上最新的发布比你的版本旧，例如较新的一次发布被撤下了。提示里有 `(it has no sequence number)` 时，说明它是在发布开始带序号之前发布的。签名是有效的。没有做任何改动。 |
+| `installed version ... is newer than the current latest release` | GitHub 上最新的发布比你的版本旧，例如较新的一次发布被撤下了。签名是有效的。没有做任何改动。 |
 | `has the same sequence number as the installed version` | 最新的发布是另一个版本，但并不更新。没有做任何改动。 |
-| `verification failed:` | `secrex --update`、`secrex verify-release` 或 `secrex-verify` 发现有文件不相符，或者清单或发布里缺少某个文件。提示的后半部分写明是哪一个。`secrex --update` 没有做任何改动。 |
+| `verification failed: ... does not belong to secrex-...` | 你的版本早于发布文件改名，不能用 `secrex --update` 装上最新版本。没有做任何改动。请运行下一行的安装命令。 |
+| `verification failed:`，后面是其他内容 | `secrex --update`、`secrex verify-release` 或 `secrex-verify` 发现有文件不相符，或者清单或发布里缺少某个文件。提示的后半部分写明是哪一个。`secrex --update` 没有做任何改动。 |
 | `unexpected content of the archive` | 发布的压缩包里没有同时包含两个程序，或有发布中不会出现的内容。没有做任何改动。 |
 | `GitHub did not name a release of this CLI as the latest one`，或 `unexpected answer (HTTP ...)` | GitHub 或代理的回应不符合预期。没有做任何改动。稍后再运行 `secrex --update`。 |
 | `GitHub redirected ... to an address that is not allowed` | 发布文件只来自 `release-assets.githubusercontent.com`。例如，代理可能把它们转到别的地址。没有做任何改动。 |

@@ -28,9 +28,10 @@ Find the message you see, or part of it, and follow the advice next to it. API t
 | --- | --- |
 | `this program (version ...) is not a release that can update itself` | This copy was built from the source code, or its release has no sequence number. Nothing was downloaded. The install command in the next line installs the latest release. |
 | `releases have no program for` | Releases have programs for Windows x64, Linux x64, and Macs with Apple silicon only. Nothing was downloaded. |
-| `installed version ... is newer than the current latest release` | The latest release on GitHub is older than your version, for example because a newer one was withdrawn. With `(it has no sequence number)`, it is from before releases had sequence numbers. The signature is valid. Nothing was changed. |
+| `installed version ... is newer than the current latest release` | The latest release on GitHub is older than your version, for example because a newer one was withdrawn. The signature is valid. Nothing was changed. |
 | `has the same sequence number as the installed version` | The latest release is another one, but not a newer one. Nothing was changed. |
-| `verification failed:` | `secrex --update`, `secrex verify-release`, or `secrex-verify` found a file that does not match, or that is missing in the list or in the release. The rest of the message names it. `secrex --update` changed nothing. |
+| `verification failed: ... does not belong to secrex-...` | Your version is from before the files of the releases were renamed, and cannot install the latest one with `secrex --update`. Nothing was changed. Run the install command in the next line. |
+| `verification failed:` with another text | `secrex --update`, `secrex verify-release`, or `secrex-verify` found a file that does not match, or that is missing in the list or in the release. The rest of the message names it. `secrex --update` changed nothing. |
 | `unexpected content of the archive` | The archive of the release does not have both programs, or has something else that a release never has. Nothing was changed. |
 | `GitHub did not name a release of this CLI as the latest one`, or `unexpected answer (HTTP ...)` | GitHub, or a proxy, gave another answer than expected. Nothing was changed. Run `secrex --update` again later. |
 | `GitHub redirected ... to an address that is not allowed` | The files of a release come only from `release-assets.githubusercontent.com`. For example, a proxy can redirect them to another address. Nothing was changed. |

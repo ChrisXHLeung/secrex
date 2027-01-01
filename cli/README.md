@@ -414,8 +414,8 @@ Replaces the running program, and `secrex-verify` in the same folder, with the l
 - **Arguments**: only `-h` and `--help`. Anything else exits with `2`. No flag and no environment variable changes the addresses or the public key.
 - **Credentials**: none is read, and no configuration. No other program is started. The menu of `-it` does not have this command.
 - **Which programs**: a release whose build set both `cli.version` (`secrex-` and 12 hexadecimal digits) and `cli.releaseSeq` (a positive number). Every other build, such as `dev`, exits with `2` before any request.
-- **Requests**: `HEAD` and `GET` without a body, with `User-Agent: secrex-cli`, only to `github.com` and `release-assets.githubusercontent.com`. TLS 1.3 is required, X25519MLKEM768 is not. The proxy variables are the same as for a server. If a proxy does not work, there is no direct connection. Limits: 15 seconds to connect, 60 seconds for the `HEAD` request that finds the latest release, 300 seconds for each file, 65,536 bytes for `SHA256SUMS.txt`, 3,309 bytes for the signature, 4,096 bytes for `secrex_<tag>_release.txt`, and 32 MiB for the archive.
-- **Checks**: the signature of `SHA256SUMS.txt` with the public key in the running program, the SHA-256 of `secrex_<tag>_release.txt` and of the archive, and that the commit in `secrex_<tag>_release.txt` starts with the digits of the tag. The release is installed only if its sequence number is higher than that of the running program. If the signed list does not have `secrex_<tag>_release.txt`, the release is from before sequence numbers and thus older than the running program. If the list has it, but it cannot be downloaded (`404`) or does not match, the verification fails.
+- **Requests**: `HEAD` and `GET` without a body, with `User-Agent: secrex-cli`, only to `github.com` and `release-assets.githubusercontent.com`. TLS 1.3 is required, X25519MLKEM768 is not. The proxy variables are the same as for a server. If a proxy does not work, there is no direct connection. Limits: 15 seconds to connect, 60 seconds for the `HEAD` request that finds the latest release, 300 seconds for each file, 65,536 bytes for `SHA256SUMS.txt`, 3,309 bytes for the signature, 4,096 bytes for `release.txt`, and 32 MiB for the archive.
+- **Checks**: the signature of `SHA256SUMS.txt` with the public key in the running program, the SHA-256 of `release.txt` and of the archive, and that the commit in `release.txt` starts with the digits of the tag. The release is installed only if its sequence number is higher than that of the running program. If `release.txt` is not in the signed list, cannot be downloaded (`404`), or does not match, the verification fails.
 - **Archive**: must have `secrex` and `secrex-verify` (with `.exe` on Windows) as regular files of at most 64 MiB. Links, names that are there twice, and paths that lead out of the folder are errors.
 - **Replacing**: the files are prepared in a new `0700` folder `.secrex-update-*` next to the program and then renamed, `secrex-verify` first. Symbolic links to the program are followed. On Windows, a program that is still running is renamed to `*.exe.old-<16 hexadecimal digits>`, and the next `secrex --update` deletes it. If the new file cannot take its place, the old name is restored.
 - **Interrupt**: SIGINT, SIGTERM, and SIGHUP delete the folder and exit with `130`. Once the renaming has started, they have no effect.
@@ -428,21 +428,23 @@ Replaces the running program, and `secrex-verify` in the same folder, with the l
 
 ```sh
 ./secrex verify-release --tag secrex-0123456789ab ./example-release
-./secrex verify-release --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./example-release
+./secrex verify-release --tag secrex-0123456789ab --file secrex-cli-linux-amd64.tar.gz ./example-release
 ./secrex verify-release --tag secrex-0123456789ab --public-key ./example-release-key.pem ./example-release
 ```
 
 - Checks the files of a GitHub Release of this repository without any network request. The public key for ML-DSA-65 is part of the program; the context is `secrex-release-v1`.
 - **`--public-key <file>`** uses the public key in this file instead of the one in the program: exactly one PEM block `BEGIN PUBLIC KEY` with an ML-DSA-65 key, at most 16,384 bytes. An empty value, `-`, or a second `--public-key` exits with `2`. A file that is missing, too large, or a folder exits with `6`. A file with anything else exits with `5`.
-- The folder needs `SHA256SUMS.txt`, `SHA256SUMS.txt.mldsa65.sig` (3,309 bytes), and every file in the list. These are 9 files: 3 archives, 3 single files of `secrex-verify`, 2 of the open-source server (`secrex_<tag>_server-linux-amd64` and `-arm64`), and `secrex_<tag>_release.txt`. Older releases list fewer files. The signature is checked first, then that every name in the list starts with `secrex_<tag>_`, and then the SHA-256 of every file.
-- **`--file <name>`** checks the SHA-256 of only this file, by its name in the list, and can be given more than once. The other files can be missing. The signature and all names in the list are still checked. A name that is not in the list exits with `5`, an empty one with `2`.
+- The folder needs `SHA256SUMS.txt`, `SHA256SUMS.txt.mldsa65.sig` (3,309 bytes), and every file in the list. These are 9 files: 3 archives, 3 single files of `secrex-verify`, 2 of the open-source server (`secrex-server-linux-amd64` and `-arm64`), and `release.txt`. The signature is checked first, then the names in the list, then `release.txt`, and then the SHA-256 of every file.
+- **Names in the list**: only `secrex-cli-<system>-<architecture>.tar.gz` or `.zip`, `secrex-server-<system>-<architecture>`, `secrex-verify-<system>-<architecture>` with or without `.exe`, and `release.txt`. Any other name, or a name that is there twice, exits with `5`. Releases with the earlier names, which start with `secrex_`, are thus refused.
+- **`release.txt`**: must be in the list and have the SHA-256 there, and its commit must start with the 12 digits of the tag. Otherwise, the command exits with `5`. This shows that the files are from this release and not from another one.
+- **`--file <name>`** checks the SHA-256 of only this file, by its name in the list, and can be given more than once. The signature, all names in the list, and `release.txt` are still checked. The other files can be missing. A name that is not in the list exits with `5`, an empty one with `2`.
 - **Output**: `Signature: valid (ML-DSA-65)`, `Tag:`, and one `SHA-256:   matches <file>` line for each file that was checked.
-- **Exit codes**: `0` everything matches, `2` arguments or the tag, `5` the signature, a SHA-256, or a name does not match, the list does not have the name of `--file`, or the file of `--public-key` has no valid key, `6` a file is missing or cannot be read.
+- **Exit codes**: `0` everything matches, `2` arguments, or a tag that is not `secrex-` and 12 hexadecimal digits, `5` the signature, a SHA-256, or a name does not match, the list does not have the name of `--file`, or the file of `--public-key` has no valid key, `6` a file is missing or cannot be read.
 
 ### 15. `secrex-verify` — The same check as a separate program
 
 ```sh
-./secrex-verify --tag secrex-0123456789ab --file secrex_secrex-0123456789ab_linux_amd64.tar.gz ./example-release
+./secrex-verify --tag secrex-0123456789ab --file secrex-cli-linux-amd64.tar.gz ./example-release
 ./secrex-verify --version
 ```
 

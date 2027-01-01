@@ -46,10 +46,10 @@ chmod +x secrex-server
 
 ```sh
 tag=secrex-0123456789ab
-program="secrex_${tag}_server-linux-amd64"
+program=secrex-server-linux-amd64
 mkdir -p release
 cd release
-for file in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig "$program"; do
+for file in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig release.txt "$program"; do
   curl -fLO "https://github.com/ChrisXHLeung/secrex/releases/download/$tag/$file"
 done
 cd ..
