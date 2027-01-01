@@ -8,6 +8,8 @@
 #   server-checks.sh memory TAG           the highest allowed load with 512 MiB of memory
 #   server-checks.sh single-file BINARY   run BINARY alone in two distributions
 #   server-checks.sh systemd BINARY       run BINARY as a service, as docs/SELF_HOSTING.md describes it
+#   server-checks.sh signed TAG OUT       download the server of the release TAG to OUT and check its signature, as
+#                                         docs/SELF_HOSTING.md describes it; "secrex" must be in PATH
 #
 # TARGET_SHA is the commit that is being built, ARCH is amd64 or arm64, and VERSION is what the program shows for --version.
 # Every check prints one line. The others still run after a failure, and the exit code is then 1.
@@ -308,18 +310,19 @@ check_single_file() {
   done
 }
 
+# blocks FILE TITLE LANGUAGE: the code blocks in that section.
+blocks() {
+  awk -v title="### $2" -v fence="\`\`\`$3" '
+    block && /^```$/ { block = 0; next }
+    block { print; next }
+    /^#+ / { section = ($0 == title); next }
+    section && $0 == fence { block = 1 }' "$1"
+}
+
 # The commands and the unit are taken from the documents, so a mistake there fails here.
 check_systemd() {
   local binary=$1 folder="$work/service" saved="$work/service.json" english chinese part status ok before=$failed
   local url=http://127.0.0.1:9999 unit=/etc/systemd/system/secrex.service
-  # blocks FILE TITLE LANGUAGE: the code blocks in that section.
-  blocks() {
-    awk -v title="### $2" -v fence="\`\`\`$3" '
-      block && /^```$/ { block = 0; next }
-      block { print; next }
-      /^#+ / { section = ($0 == title); next }
-      section && $0 == fence { block = 1 }' "$1"
-  }
   for part in sh ini; do
     english=$(blocks docs/SELF_HOSTING.md 'Run the single file as a service' "$part")
     chinese=$(blocks docs/SELF_HOSTING.zh-CN.md '把单个文件设为系统服务' "$part")
@@ -369,6 +372,28 @@ check_systemd() {
   sudo systemctl disable secrex
 }
 
+check_signed() {
+  local tag=$1 out=$2 folder="$work/signed" english chinese same=no code=0
+  # The section has the commands without this check first. Those of the check start with the tag.
+  english=$(blocks docs/SELF_HOSTING.md 'As a single file' sh | sed -n '/^tag=/,$p')
+  chinese=$(blocks docs/SELF_HOSTING.zh-CN.md '用单个文件运行' sh | sed -n '/^tag=/,$p')
+  report 'commands with "secrex verify-release" in docs/SELF_HOSTING.md' '1' "$(grep -c '^secrex verify-release ' <<<"$english")"
+  [[ "$english" == "$chinese" ]] && same=yes
+  report 'the commands are the same in both languages' 'identical=yes' "identical=$same"
+  # Only what the document tells the reader to change.
+  sed -e "s/^tag=.*/tag=$tag/" -e "s/linux-amd64/linux-$ARCH/" <<<"$english" >"$work/signed.sh"
+  echo 'Commands from docs/SELF_HOSTING.md, with this tag and architecture:'
+  sed 's/^/    /' "$work/signed.sh"
+  mkdir "$folder"
+  (cd "$folder" && bash -e "$work/signed.sh") >"$work/signed.out" || code=$?
+  report 'the commands' 'exit_code=0' "exit_code=$code"
+  cat "$work/signed.out"
+  report 'first line of the result' 'Signature: valid (ML-DSA-65)' "$(head -n 1 "$work/signed.out")"
+  report '--version of the checked program' "secrex-server $tag" "$("$folder/secrex-server" --version 2>&1)"
+  mkdir -p "$(dirname "$out")"
+  run 'keep the checked program' cp "$folder/secrex-server" "$out"
+}
+
 command=${1:-}
 shift
 case "$command" in
@@ -379,6 +404,7 @@ case "$command" in
   memory) check_memory "$1" ;;
   single-file) check_single_file "$1" ;;
   systemd) check_systemd "$1" ;;
+  signed) check_signed "$1" "$2" ;;
   *) echo "Unknown command: $command" >&2; exit 2 ;;
 esac
 exit "$failed"

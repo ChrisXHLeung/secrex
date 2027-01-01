@@ -8,11 +8,13 @@
 // "run" needs these variables:
 //   SERVER_BINARY  the server program of this commit       ARCH        amd64 or arm64, the machine that it is for
 //   SECREX_CLI     the CLI of this commit                  TARGET_SHA  this commit, which is checked out in the current folder
+// With RELEASED=1, "binary" downloads the program from the latest release, without a stand-in. It must be SERVER_BINARY, whose
+// signature server-checks.sh has checked.
 // /etc/hosts must have 127.0.0.1 for secrex.ci.test, and ports from 443 on must be open to normal users.
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
@@ -44,6 +46,7 @@ const DOWNLOADS = 'https://github.com/ChrisXHLeung/secrex/releases/latest/downlo
 const EXAMPLE_DOMAIN = 'secrex.example.com';
 const DOMAIN = 'secrex.ci.test';
 const COMMAND_LIMIT_MS = 20 * 60_000;
+const RELEASED = process.env.RELEASED === '1';
 
 let failed = 0;
 const show = value => (typeof value === 'string' ? value : JSON.stringify(value));
@@ -178,7 +181,9 @@ const sha256 = data => createHash('sha256').update(data).digest('hex');
 // Replaces the address of a download, the address of the repository, and the domain. Nothing else is changed.
 function substitute(command, repository) {
   const steps = [
-    ['download address', text => text.replaceAll(DOWNLOADS, `http://127.0.0.1:${DOWNLOAD_PORT}/`)],
+    // For the release, only what the README tells a reader with ARM64 to change.
+    RELEASED ? ['architecture', text => text.replaceAll('secrex-server-linux-amd64', `secrex-server-linux-${process.env.ARCH}`)]
+      : ['download address', text => text.replaceAll(DOWNLOADS, `http://127.0.0.1:${DOWNLOAD_PORT}/`)],
     ['repository', text => text.replace(/(\bgit clone\b[^\n]*?)https:\/\/github\.com\/ChrisXHLeung\/secrex(?:\.git)?(?=[\s"';)]|$)/g,
       (_, before) => `${before}file://${repository}`)],
     ['domain', text => text.replaceAll(EXAMPLE_DOMAIN, DOMAIN)],
@@ -455,7 +460,11 @@ async function run(readme, method) {
     foreground = await runCommands(commands, folder('server'), folder('commands'));
     console.log('');
     // Otherwise something else than this commit was tested.
-    if (method === 'binary') atLeastOne('downloads of the program built here', downloads.served);
+    if (RELEASED) {
+      const program = join(base, 'server', 'secrex-server');
+      report('SHA-256 of the program from the latest release, compared with the one that has a valid signature',
+        sha256(readFileSync(process.env.SERVER_BINARY)), existsSync(program) ? sha256(readFileSync(program)) : 'no file');
+    } else if (method === 'binary') atLeastOne('downloads of the program built here', downloads.served);
     else atLeastOne('git clone of this commit', commands.filter(({ done }) => done.includes('repository')).length);
     report('downloads without a stand-in', [], downloads.refused);
     const ready = await waitFor(async () => (await readyStatus() === READY ? READY : undefined), 60_000);
@@ -482,6 +491,7 @@ try {
     compare();
   } else if (command === 'run' && READMES.includes(readme) && METHODS.includes(method)) {
     for (const name of ['SERVER_BINARY', 'SECREX_CLI', 'TARGET_SHA', 'ARCH']) if (!process.env[name]) throw Error(`${name} is not set`);
+    if (RELEASED && method !== 'binary') throw Error('RELEASED is only for binary');
     await run(readme, method);
   } else {
     throw Error('Usage: readme-deploy.mjs compare | run README.md|README.zh-CN.md binary|container');

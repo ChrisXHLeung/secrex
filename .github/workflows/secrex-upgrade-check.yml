@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       expected_tag:
-        description: Latest release tag that secrex --update must install
+        description: Latest release tag, which secrex --update must install and from which the server is downloaded
         required: true
         type: string
       include_macos:
@@ -197,6 +197,55 @@ jobs:
           name: secrex-upgrade-check-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}
           path: ${{ runner.temp }}/secrex-upgrade-summary.txt
           if-no-files-found: error
+
+  # Downloads the server from the real addresses, as a reader does.
+  server:
+    name: server (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET_SHA: ${{ github.sha }}
+      EXPECTED_TAG: ${{ inputs.expected_tag }}
+      SERVER_BINARY: ${{ github.workspace }}/dist/secrex-server-signed
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      # The releases have no CLI for Linux on ARM64, so both machines build it.
+      - name: Build the CLI and prepare loopback HTTPS
+        run: |
+          set -eu
+          [[ "$EXPECTED_TAG" =~ ^secrex-[0-9a-f]{12}$ ]] || { echo 'expected_tag must match ^secrex-[0-9a-f]{12}$' >&2; exit 1; }
+          mkdir "$RUNNER_TEMP/bin"
+          (cd cli && go build -o "$RUNNER_TEMP/bin/secrex" ./cmd/secrex)
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+          echo '127.0.0.1 secrex.ci.test' | sudo tee -a /etc/hosts
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+      - name: Download the server and check its signature with the commands of docs/SELF_HOSTING.md
+        run: bash .github/scripts/server-checks.sh signed "$EXPECTED_TAG" "$SERVER_BINARY"
+      # The address in the README has no tag. The program from there must be the one that was just checked.
+      - name: Deploy the released server with the commands of the README
+        if: ${{ !cancelled() }}
+        env:
+          RELEASED: '1'
+        run: SECREX_CLI="$RUNNER_TEMP/bin/secrex" node .github/scripts/readme-deploy.mjs run README.md binary
 
   upgrade-macos:
     name: upgrade (darwin_arm64)
