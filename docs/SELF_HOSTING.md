@@ -42,7 +42,7 @@ These commands are for x64, where `uname -m` shows `x86_64`. For ARM64, where it
 
 The server shows `Secrex server listening on 127.0.0.1:9999`. The data is in the folder `data` next to `.env`. Ctrl+C stops it.
 
-To check the signature before you start the program, use these commands in place of the first two above. They need the [CLI](CLI_GUIDE.md#install). Replace the value of `tag` with the newest one on the [releases page](https://github.com/ChrisXHLeung/secrex/releases), and for ARM64 also `amd64` with `arm64`:
+To check the signature before you start the program, use these commands in place of the first two above. They need the [CLI](CLI_GUIDE.md#install). There is no CLI for Linux on ARM64. For an ARM64 server, run these commands on another computer that has the CLI, and copy the checked `secrex-server` to the server. Replace the value of `tag` with the newest one on the [releases page](https://github.com/ChrisXHLeung/secrex/releases), and for ARM64 also `amd64` with `arm64`:
 
 ```sh
 tag=secrex-0123456789ab

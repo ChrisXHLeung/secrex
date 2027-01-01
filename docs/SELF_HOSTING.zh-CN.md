@@ -42,7 +42,7 @@ chmod +x secrex-server
 
 启动后，屏幕上会显示 `Secrex server listening on 127.0.0.1:9999`。数据保存在 `.env` 旁边的 `data` 文件夹里。按 Ctrl+C 停止。
 
-要在启动之前核对程序的签名，请用下面的命令代替上面的前两条。它们需要 [CLI](CLI_GUIDE.zh-CN.md#安装)。把 `tag` 的值换成[发布页面](https://github.com/ChrisXHLeung/secrex/releases)上最新的一个；如果是 ARM64，还要把 `amd64` 换成 `arm64`：
+要在启动之前核对程序的签名，请用下面的命令代替上面的前两条。它们需要 [CLI](CLI_GUIDE.zh-CN.md#安装)。CLI 没有 Linux ARM64 版。Server 是 ARM64 时，请在另一台装有 CLI 的电脑上运行这些命令，再把核对过的 `secrex-server` 复制到服务器。把 `tag` 的值换成[发布页面](https://github.com/ChrisXHLeung/secrex/releases)上最新的一个；如果是 ARM64，还要把 `amd64` 换成 `arm64`：
 
 ```sh
 tag=secrex-0123456789ab
