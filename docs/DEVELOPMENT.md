@@ -53,8 +53,10 @@ secrex/
 ├── tests/                        # Tests, run only in GitHub Actions
 ├── Dockerfile                    # Server image
 ├── LICENSE
-└── README.md
+└── README.md                    # Also in 8 other languages, as README.<language>.md
 ```
+
+A change to `README.md` must also be made in the other languages: `README.zh-CN.md`, `README.ja.md`, `README.ko.md`, `README.fr.md`, `README.pt.md`, `README.es.md`, `README.de.md`, and `README.it.md`.
 
 ## Encryption and security boundary
 

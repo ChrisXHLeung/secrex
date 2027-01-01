@@ -1,6 +1,6 @@
 # Secrex
 
-**[中文](README.zh-CN.md)**
+English · [中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Português](README.pt.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [Italiano](README.it.md)
 
 Send a password, a note, or a small file or folder that can be opened only once. Everything is encrypted on your computer before it is uploaded, and the server stores only the encrypted content.
 

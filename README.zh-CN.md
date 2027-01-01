@@ -1,6 +1,6 @@
 # Secrex
 
-**[English](README.md)**
+[English](README.md) · 中文 · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Português](README.pt.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [Italiano](README.it.md)
 
 用来发送只能打开一次的密码、文字、小文件或文件夹。内容先在你的电脑上加密，再上传，服务器只保存加密后的内容。
 

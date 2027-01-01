@@ -53,8 +53,10 @@ secrex/
 ├── tests/                        # 测试，只在 GitHub Actions 中运行
 ├── Dockerfile                    # 服务端镜像
 ├── LICENSE
-└── README.md
+└── README.md                    # 另有 8 种语言，文件名是 README.<语言>.md
 ```
+
+修改 `README.md` 时，要同步修改其他语言：`README.zh-CN.md`、`README.ja.md`、`README.ko.md`、`README.fr.md`、`README.pt.md`、`README.es.md`、`README.de.md` 和 `README.it.md`。
 
 ## 加密与安全边界
 
