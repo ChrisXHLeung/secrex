@@ -1,0 +1,7 @@
+# The sources that libraries.sh compiles. Before changing a checksum, compare the archive with the release of its project.
+OPENSSL_VERSION=3.5.10
+OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+# The archive that GitHub makes of the tag. It does not promise that this always stays the same bytes.
+SQLCIPHER_VERSION=4.22.0
+SQLCIPHER_COMMIT=9c847bda1c2a24f1fdec634399529253163766fc
+SQLCIPHER_SHA256=da37fa00352b7f95fbea49edbe564bceb6279ba780fe011caf6c3bf4d9807089

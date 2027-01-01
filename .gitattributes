@@ -1,2 +1,2 @@
 * text=auto eol=lf
-server/src/install.sh text eol=lf
+server/assets/install.sh text eol=lf
