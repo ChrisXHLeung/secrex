@@ -6,7 +6,7 @@ on:
       scope:
         description: Jobs to run (a release requires a full run)
         type: choice
-        options: [full, cli-install, macos]
+        options: [full, cli-install, macos, server]
         default: full
 
 permissions:
@@ -21,7 +21,9 @@ env:
 
 jobs:
   verify:
-    if: inputs.scope == 'full'
+    needs: server-build
+    # Also after a failed check in server-build, as long as there is a program.
+    if: ${{ !cancelled() && inputs.scope == 'full' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
@@ -35,6 +37,16 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: server-linux-amd64
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dbprobe-linux-amd64
+          path: dbprobe
+      - name: Make the server and the program that reads its database executable
+        run: chmod 0755 dist/secrex-server-linux-amd64 dbprobe/dbprobe-linux-amd64
       - name: Download and verify the Go modules
         working-directory: cli
         run: |
@@ -48,6 +60,9 @@ jobs:
           echo '127.0.0.1 secrex.ci.test mismatch.ci.test' | sudo tee -a /etc/hosts
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
       - name: Verify once
+        env:
+          SERVER_BINARY: ${{ github.workspace }}/dist/secrex-server-linux-amd64
+          DBPROBE: ${{ github.workspace }}/dbprobe/dbprobe-linux-amd64
         run: |
           set -eu
           umask 077
@@ -225,6 +240,7 @@ jobs:
         run: node tests/secrex-token.mjs --shard ${{ matrix.shard }}
 
   cli-install:
+    if: inputs.scope != 'server'
     strategy:
       fail-fast: false
       matrix:
@@ -282,3 +298,202 @@ jobs:
       - name: Install without unzip
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: bash tests/cli-install.sh no-unzip
+
+  # A release needs every job of a full run to succeed, and a skipped job counts as a failure.
+  server-targets:
+    if: ${{ inputs.scope == 'full' || inputs.scope == 'server' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.read.outputs.targets }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # Removing arm64 from this file removes it from this workflow and from the release.
+      - name: Read the architectures of the server
+        id: read
+        run: |
+          set -euo pipefail
+          jq -e 'any(.arch == "amd64") and all(.arch == "amd64" or .arch == "arm64")' .github/server-targets.json
+          echo "targets=$(jq -c . .github/server-targets.json)" | tee -a "$GITHUB_OUTPUT"
+
+  server-build:
+    needs: server-targets
+    if: ${{ inputs.scope == 'full' || inputs.scope == 'server' }}
+    name: server-build (${{ matrix.target.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.server-targets.outputs.targets) }}
+    runs-on: ${{ matrix.target.runner }}
+    # The targets "test" and the image each compile OpenSSL and SQLCipher.
+    timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.target.arch }}
+      TARGET_SHA: ${{ github.sha }}
+      VERSION: ci-${{ github.sha }}
+      BINARY: ${{ github.workspace }}/dist/secrex-server-linux-${{ matrix.target.arch }}
+      DBPROBE: ${{ github.workspace }}/dbprobe/dbprobe-linux-${{ matrix.target.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      # Every step runs, whatever the ones before it found.
+      - name: Check formatting, vet and run the Go tests with the race detector
+        run: bash .github/scripts/server-checks.sh test
+      # As in the release, the image is built once, and the single file is copied out of it.
+      - name: Build the image, copy the single file out of it, and check that file
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/server-checks.sh build secrex-server-ci "$BINARY"
+      - name: Build the program that reads the database in the tests
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/server-checks.sh dbprobe "$DBPROBE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: server-linux-${{ matrix.target.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      # For the tests only. It is never released.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: dbprobe-linux-${{ matrix.target.arch }}
+          path: dbprobe/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check the image, and that the uploaded single file is its program
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/server-checks.sh image secrex-server-ci "$BINARY"
+      - name: Run the image under full load with 512 MiB
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: bash .github/scripts/server-checks.sh memory secrex-server-ci
+      - name: Run the single file in Debian and Alpine
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: bash .github/scripts/server-checks.sh single-file "$BINARY"
+
+  server-compare:
+    needs: [server-targets, server-build]
+    # Also after a failed check in server-build, as long as there is a program.
+    if: ${{ !cancelled() && (inputs.scope == 'full' || inputs.scope == 'server') }}
+    name: server-compare (${{ matrix.target.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.server-targets.outputs.targets) }}
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 25
+    env:
+      # The last commit with the server in Node.js.
+      OLD_SHA: d950d8af08f256c0ba49a333c0eb437df903fe52
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: server-linux-${{ matrix.target.arch }}
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dbprobe-linux-${{ matrix.target.arch }}
+          path: dbprobe
+      - name: Install the old server
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" "$OLD_SHA"
+          cd "$RUNNER_TEMP/old/server"
+          npm ci --omit=dev --no-audit --no-fund
+      - name: Compare the answers of the old and the new server
+        env:
+          ARCH: ${{ matrix.target.arch }}
+        run: |
+          # GitHub starts bash with -e, which would end this step before its reports.
+          set +e -uo pipefail
+          failed=0
+          # report NAME EXPECTED ACTUAL
+          report() {
+            local result=PASS
+            [[ "$2" == "$3" ]] || { result=FAIL; failed=1; }
+            printf '[%s] %s | expected: %s | actual: %s\n' "$result" "$1" "$2" "$3"
+          }
+          # The script starts both servers side by side.
+          chmod 0755 "dist/secrex-server-linux-$ARCH" "dbprobe/dbprobe-linux-$ARCH"
+          code=0
+          node tests/compare-node.mjs "$RUNNER_TEMP/old" "dist/secrex-server-linux-$ARCH" "dbprobe/dbprobe-linux-$ARCH" |
+            tee "$RUNNER_TEMP/compare.log" || code=$?
+          report 'tests/compare-node.mjs' 'exit_code=0' "exit_code=$code"
+          last=$(tail -n 1 "$RUNNER_TEMP/compare.log")
+          [[ "$last" =~ ^compared=[1-9][0-9]*\ different=0$ ]] && same=yes || same=no
+          report 'the last line has compared=1 or more and different=0' 'yes' "$same"
+          echo "last line: $last"
+          exit "$failed"
+
+  server-readme-commands:
+    if: ${{ inputs.scope == 'full' || inputs.scope == 'server' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - name: Compare the deployment commands of both READMEs
+        run: node .github/scripts/readme-deploy.mjs compare
+
+  server-readme:
+    needs: [server-targets, server-build]
+    if: ${{ !cancelled() && (inputs.scope == 'full' || inputs.scope == 'server') }}
+    name: server-readme (${{ matrix.target.arch }}, ${{ matrix.readme }}, ${{ matrix.method }})
+    strategy:
+      fail-fast: false
+      # Each one gets a new machine, like a reader who starts from nothing.
+      matrix:
+        target: ${{ fromJSON(needs.server-targets.outputs.targets) }}
+        readme: [README.md, README.zh-CN.md]
+        method: [binary, container]
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: server-linux-${{ matrix.target.arch }}
+          path: dist
+      - name: Build the CLI and prepare loopback HTTPS
+        run: |
+          set -eu
+          (cd cli && go build -o "$RUNNER_TEMP/secrex" ./cmd/secrex)
+          echo '127.0.0.1 secrex.ci.test' | sudo tee -a /etc/hosts
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+      - name: Deploy the server with the commands of the README
+        env:
+          ARCH: ${{ matrix.target.arch }}
+          SERVER_BINARY: ${{ github.workspace }}/dist/secrex-server-linux-${{ matrix.target.arch }}
+          TARGET_SHA: ${{ github.sha }}
+          README: ${{ matrix.readme }}
+          METHOD: ${{ matrix.method }}
+        run: SECREX_CLI="$RUNNER_TEMP/secrex" node .github/scripts/readme-deploy.mjs run "$README" "$METHOD"

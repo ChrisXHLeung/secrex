@@ -147,78 +147,96 @@ jobs:
           })().catch((err) => fail(err?.message || "Verification failed."));
           NODE
 
-  build-push-image:
+  server-targets:
     needs:
       - verify-trusted-main
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      targets: ${{ steps.read.outputs.targets }}
+      arches: ${{ steps.read.outputs.arches }}
     steps:
       - name: Checkout verified main SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.verify-trusted-main.outputs.target_sha }}
           persist-credentials: false
+      # Removing arm64 from this file removes it from CI, the release, and all lists of files below.
+      - name: Read the architectures of the server
+        id: read
+        run: |
+          set -euo pipefail
+          jq -e 'any(.arch == "amd64") and all(.arch == "amd64" or .arch == "arm64")' .github/server-targets.json
+          {
+            echo "targets=$(jq -c . .github/server-targets.json)"
+            echo "arches=$(jq -r 'map(.arch) | join(" ")' .github/server-targets.json)"
+          } | tee -a "$GITHUB_OUTPUT"
 
-      - name: Resolve Docker Hub tag
-        shell: bash
+  build-server:
+    needs:
+      - verify-trusted-main
+      - server-targets
+    name: build-server (${{ matrix.target.arch }})
+    strategy:
+      matrix:
+        target: ${{ fromJSON(needs.server-targets.outputs.targets) }}
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      # Only the job for amd64 sets these.
+      image_id_amd64: ${{ steps.image.outputs.image_id_amd64 }}
+      image_sha256_amd64: ${{ steps.image.outputs.image_sha256_amd64 }}
+    steps:
+      - name: Checkout verified main SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          persist-credentials: false
+      # This is the only build of the server. Alpine packages have no fixed versions, so another build could differ.
+      - name: Build the image and copy the server out of it
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          ARCH: ${{ matrix.target.arch }}
           TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          VERSION: ${{ needs.verify-trusted-main.outputs.release_tag }}
+        run: |
+          set -eu
+          bash .github/scripts/server-checks.sh build secrex-release-candidate "dist/secrex-server-linux-$ARCH"
+          bash .github/scripts/server-checks.sh image secrex-release-candidate "dist/secrex-server-linux-$ARCH"
+      - name: Upload the server
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: server-linux-${{ matrix.target.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Save the image for Docker Hub
+        id: image
+        if: matrix.target.arch == 'amd64'
         run: |
           set -euo pipefail
-          user="${DOCKERHUB_USERNAME,,}"
-          if [[ ! "$user" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
-            echo "::error::Invalid or missing DOCKERHUB_USERNAME secret."
-            exit 1
-          fi
-          echo "IMAGE_TAG=${user}/secrex:${TARGET_SHA}" >> "$GITHUB_ENV"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+          docker save --output "$RUNNER_TEMP/secrex-server-image.tar" secrex-release-candidate
+          {
+            echo "image_id_amd64=$(docker image inspect --format '{{.Id}}' secrex-release-candidate)"
+            echo "image_sha256_amd64=$(sha256sum < "$RUNNER_TEMP/secrex-server-image.tar" | cut -d ' ' -f 1)"
+          } | tee -a "$GITHUB_OUTPUT"
+      - name: Upload the image
+        if: matrix.target.arch == 'amd64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and push linux/amd64 image
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ env.IMAGE_TAG }}
-          build-args: |
-            TARGET_SHA=${{ needs.verify-trusted-main.outputs.target_sha }}
-
-      - name: Validate and report immutable image digest only
-        shell: bash
-        env:
-          RAW_DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$RAW_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Unexpected image digest returned by build-push-action."
-            exit 1
-          fi
-          # CRITICAL: report ONLY the digest (never include DOCKERHUB_USERNAME in logs or the summary).
-          echo "Published immutable image digest: ${RAW_DIGEST}"
-          echo "Published immutable image digest: \`${RAW_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Log out of Docker Hub
-        if: always()
-        run: docker logout || true
+          name: server-image-linux-amd64
+          path: ${{ runner.temp }}/secrex-server-image.tar
+          if-no-files-found: error
+          retention-days: 1
 
   build-publish-cli-release:
     needs:
       - verify-trusted-main
+      - server-targets
+      - build-server
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -252,6 +270,13 @@ jobs:
           go mod download
           go mod verify
 
+      - name: Download the servers
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: server-linux-*
+          merge-multiple: true
+          path: server-dist
+
       - name: Cross-compile CLI release archives and checksums
         id: archives
         shell: bash
@@ -259,6 +284,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify-trusted-main.outputs.release_tag }}
           TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          SERVER_ARCHES: ${{ needs.server-targets.outputs.arches }}
         run: |
           set -euo pipefail
           DIST_DIR="${GITHUB_WORKSPACE}/dist"
@@ -365,6 +391,20 @@ jobs:
             exit 1
           fi
 
+          # Each server is there twice: with the tag in its name, which SHA256SUMS.txt lists, and with a name that stays the
+          # same. An installed CLI refuses a list with a name that does not start with secrex_<tag>_, so the second name is not
+          # in it.
+          read -ra server_arches <<< "$SERVER_ARCHES"
+          server_files=()
+          for arch in "${server_arches[@]}"; do
+            fixed="secrex-server-linux-${arch}"
+            listed="secrex_${TAG}_server-linux-${arch}"
+            install -m 0755 "${GITHUB_WORKSPACE}/server-dist/${fixed}" "${DIST_DIR}/${listed}"
+            install -m 0755 "${GITHUB_WORKSPACE}/server-dist/${fixed}" "${DIST_DIR}/${fixed}"
+            cmp "${DIST_DIR}/${listed}" "${DIST_DIR}/${fixed}"
+            server_files+=("$listed")
+          done
+
           release_txt="${DIST_DIR}/secrex_${TAG}_release.txt"
           printf 'sequence=%s\ncommit=%s\n' "$RELEASE_SEQ" "$TARGET_SHA" > "$release_txt"
           if [[ "$(wc -l < "$release_txt")" -ne 2 || "$(tail -c 1 "$release_txt" | od -An -tx1 | tr -d ' ')" != 0a ]]; then
@@ -391,11 +431,14 @@ jobs:
               "secrex_${TAG}_verify-linux-amd64" \
               "secrex_${TAG}_verify-darwin-arm64" \
               "secrex_${TAG}_verify-windows-amd64.exe" \
+              "${server_files[@]}" \
               "secrex_${TAG}_release.txt" > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
-          if [[ "$(wc -l < "${DIST_DIR}/SHA256SUMS.txt")" -ne 7 ]]; then
-            echo "::error::SHA256SUMS.txt does not list exactly 7 files."
+          # 9 files with both servers.
+          sums_expected=$((7 + ${#server_arches[@]}))
+          if [[ "$(wc -l < "${DIST_DIR}/SHA256SUMS.txt")" -ne "$sums_expected" ]]; then
+            echo "::error::SHA256SUMS.txt does not list exactly ${sums_expected} files."
             exit 1
           fi
           echo "checksums_b64=$(base64 -w0 "${DIST_DIR}/SHA256SUMS.txt")" >> "$GITHUB_OUTPUT"
@@ -406,6 +449,139 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 1
+
+  build-push-image:
+    needs:
+      - verify-trusted-main
+      - build-server
+      - build-publish-cli-release
+    # The system that built the image, so that both versions of Docker make the same image ID.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout verified main SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          persist-credentials: false
+
+      - name: Download the release files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-release-dist
+          path: ${{ runner.temp }}/release
+
+      - name: Download the linux/amd64 image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: server-image-linux-amd64
+          path: ${{ runner.temp }}/image
+
+      - name: Load the image and compare its program with the release
+        shell: bash
+        env:
+          ARCH: amd64
+          TAG: ${{ needs.verify-trusted-main.outputs.release_tag }}
+          TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+          CHECKSUMS_B64: ${{ needs.build-publish-cli-release.outputs.checksums_b64 }}
+          IMAGE_ID: ${{ needs.build-server.outputs.image_id_amd64 }}
+          IMAGE_SHA256: ${{ needs.build-server.outputs.image_sha256_amd64 }}
+        run: |
+          set -euo pipefail
+          echo "${IMAGE_SHA256}  ${RUNNER_TEMP}/image/secrex-server-image.tar" | sha256sum -c
+          docker load --input "$RUNNER_TEMP/image/secrex-server-image.tar"
+          loaded="$(docker image inspect --format '{{.Id}}' secrex-release-candidate)"
+          if [[ ! "$loaded" =~ ^sha256:[0-9a-f]{64}$ || "$loaded" != "$IMAGE_ID" ]]; then
+            echo "::error::The loaded image has the ID ${loaded}, but build-server built ${IMAGE_ID}."
+            exit 1
+          fi
+          echo "The loaded image is the one from build-server: ${loaded}"
+          printf '%s' "$CHECKSUMS_B64" | base64 -d > "$RUNNER_TEMP/SHA256SUMS.txt"
+          (
+            cd "$RUNNER_TEMP/release"
+            grep -E "  secrex_${TAG}_server-linux-amd64\$" "$RUNNER_TEMP/SHA256SUMS.txt" | sha256sum -c
+          )
+          bash .github/scripts/server-checks.sh image secrex-release-candidate \
+            "$RUNNER_TEMP/release/secrex_${TAG}_server-linux-amd64"
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push the checked image and report its immutable digest only
+        id: push
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          user="${DOCKERHUB_USERNAME,,}"
+          if [[ ! "$user" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo "::error::Invalid or missing DOCKERHUB_USERNAME secret."
+            exit 1
+          fi
+          # CRITICAL: never include DOCKERHUB_USERNAME in logs or the summary. GitHub masks the secret as it is written, which may
+          # have capital letters. docker prints the name of the repository, so the output of the push goes to a file.
+          echo "::add-mask::${user}"
+          repository="${user}/secrex"
+          docker tag secrex-release-candidate "${repository}:${TARGET_SHA}"
+          if ! docker push "${repository}:${TARGET_SHA}" > "$RUNNER_TEMP/push.log" 2>&1; then
+            echo "::error::docker push failed."
+            tail -n 20 "$RUNNER_TEMP/push.log" | sed "s/${user//./\\.}/<user>/gI"
+            exit 1
+          fi
+          # Both values come from this push. The tag is not looked up again.
+          pushed="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: .*$/\1/p' "$RUNNER_TEMP/push.log")"
+          digest="$(docker image inspect --format '{{json .RepoDigests}}' "${repository}:${TARGET_SHA}" |
+            jq -r --arg start "${repository}@" '[.[] | select(startswith($start)) | ltrimstr($start)] | unique | join(" ")')"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ || "$digest" != "$pushed" ]]; then
+            echo "::error::The digest of the local image is not the one that docker push reported."
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "Published immutable image digest: ${digest}"
+          echo "Published immutable image digest: \`${digest}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout || true
+
+      # The result is only reported. It never fails this job.
+      - name: Check whether the image can be pulled without an account
+        continue-on-error: true
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          # GitHub starts bash with -e, which would end this step before its result.
+          set +e -uo pipefail
+          # curl has no credentials here and does not read those of docker. It prints nothing but the status.
+          repository="${DOCKERHUB_USERNAME,,}/secrex"
+          answer=no
+          received=none
+          status="$(curl -s -o "$RUNNER_TEMP/token.json" -w '%{http_code}' --max-time 30 --get \
+            --data-urlencode service=registry.docker.io --data-urlencode "scope=repository:${repository}:pull" \
+            https://auth.docker.io/token)"
+          if [[ "$status" == 200 ]]; then
+            printf 'Authorization: Bearer %s\n' "$(jq -r .token "$RUNNER_TEMP/token.json")" > "$RUNNER_TEMP/header"
+            status="$(curl -s -o "$RUNNER_TEMP/manifest" -w '%{http_code}' --max-time 30 -H "@$RUNNER_TEMP/header" \
+              -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://registry-1.docker.io/v2/${repository}/manifests/${DIGEST}")"
+            if [[ "$status" == 200 ]]; then
+              received="sha256:$(sha256sum < "$RUNNER_TEMP/manifest" | cut -d ' ' -f 1)"
+              [[ "$received" == "$DIGEST" ]] && answer=yes
+            fi
+          fi
+          rm -f "$RUNNER_TEMP/token.json" "$RUNNER_TEMP/header"
+          result="anonymous_pull=${answer} http_status=${status} digest=${received}"
+          echo "$result"
+          echo "$result" >> "$GITHUB_STEP_SUMMARY"
 
   sign-release-checksum:
     needs:
@@ -520,6 +696,7 @@ jobs:
   publish-cli-release:
     needs:
       - verify-trusted-main
+      - server-targets
       - build-publish-cli-release
       - sign-release-checksum
     runs-on: ubuntu-26.04
@@ -541,6 +718,7 @@ jobs:
           TARGET_SHA: ${{ needs.verify-trusted-main.outputs.target_sha }}
           CI_RUN_ID: ${{ needs.verify-trusted-main.outputs.ci_run_id }}
           SIGNATURE_B64: ${{ needs.sign-release-checksum.outputs.signature_b64 }}
+          SERVER_ARCHES: ${{ needs.server-targets.outputs.arches }}
         run: |
           set -euo pipefail
           DIST_DIR="${GITHUB_WORKSPACE}/dist"
@@ -559,6 +737,28 @@ jobs:
           [[ -s "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" ]] || { echo "::error::macOS verifier is missing."; exit 1; }
           [[ -s "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" ]] || { echo "::error::Windows verifier is missing."; exit 1; }
           [[ -s "${DIST_DIR}/secrex_${TAG}_release.txt" ]] || { echo "::error::release.txt is missing."; exit 1; }
+          read -ra server_arches <<< "$SERVER_ARCHES"
+          server_assets=()
+          for arch in "${server_arches[@]}"; do
+            [[ -s "${DIST_DIR}/secrex_${TAG}_server-linux-${arch}" ]] || { echo "::error::Linux ${arch} server is missing."; exit 1; }
+            [[ -s "${DIST_DIR}/secrex-server-linux-${arch}" ]] || { echo "::error::Linux ${arch} server with the fixed name is missing."; exit 1; }
+            server_assets+=("${DIST_DIR}/secrex_${TAG}_server-linux-${arch}" "${DIST_DIR}/secrex-server-linux-${arch}")
+          done
+          # SHA256SUMS.txt does not list the fixed names, so they must be the same files as the listed ones.
+          same_servers() {
+            local dir="$1" arch
+            for arch in "${server_arches[@]}"; do
+              if ! cmp "${dir}/secrex_${TAG}_server-linux-${arch}" "${dir}/secrex-server-linux-${arch}"; then
+                echo "::error::secrex-server-linux-${arch} is not the file that SHA256SUMS.txt lists."
+                return 1
+              fi
+            done
+          }
+          (
+            cd "$DIST_DIR"
+            sha256sum -c SHA256SUMS.txt
+          )
+          same_servers "$DIST_DIR"
           printf '%s' "$SIGNATURE_B64" | base64 -d > "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig"
           if [[ "$(wc -c < "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig")" -ne 3309 ]]; then
             echo "::error::The received signature is not 3309 bytes."
@@ -607,11 +807,19 @@ jobs:
           refuse_existing_signature
 
           cat > "$NOTES_FILE" <<EOF
-          Secrex CLI release for verified \`main\` commit \`${TARGET_SHA}\`.
+          Secrex CLI and server release for verified \`main\` commit \`${TARGET_SHA}\`.
 
           - Commit SHA: \`${TARGET_SHA}\`
           - Passing CI Run ID: \`${CI_RUN_ID}\`
-          - Toolchain: Go 1.27.5 (\`CGO_ENABLED=0 -trimpath\`)
+          - CLI toolchain: Go 1.27.5 (\`CGO_ENABLED=0 -trimpath\`)
+
+          ### Files
+          - \`secrex_${TAG}_<system>_<architecture>\`: the CLI, with \`secrex-verify\`
+          - \`secrex_${TAG}_verify-<system>-<architecture>\`: only \`secrex-verify\`, which checks a release
+          - \`secrex_${TAG}_server-linux-<architecture>\`: the server as a single static program, for ${SERVER_ARCHES// / and }
+          - \`secrex-server-linux-<architecture>\`: the same server under a name that does not change, for download links. It is not listed in \`SHA256SUMS.txt\`; its SHA-256 is the one of \`secrex_${TAG}_server-linux-<architecture>\`
+          - \`secrex_${TAG}_release.txt\`: the sequence number and commit of this release
+          - \`SHA256SUMS.txt\` and \`SHA256SUMS.txt.mldsa65.sig\`: the checksums and their ML-DSA-65 signature
 
           ### SHA-256 Checksums
           \`\`\`
@@ -639,6 +847,7 @@ jobs:
               "${DIST_DIR}/secrex_${TAG}_verify-linux-amd64" \
               "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" \
               "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" \
+              "${server_assets[@]}" \
               "${DIST_DIR}/secrex_${TAG}_release.txt" \
               "${DIST_DIR}/SHA256SUMS.txt" \
               --repo ChrisXHLeung/secrex \
@@ -654,6 +863,7 @@ jobs:
               "${DIST_DIR}/secrex_${TAG}_verify-linux-amd64" \
               "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" \
               "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" \
+              "${server_assets[@]}" \
               "${DIST_DIR}/secrex_${TAG}_release.txt" \
               "${DIST_DIR}/SHA256SUMS.txt" \
               "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" \
@@ -666,7 +876,7 @@ jobs:
 
           VERIFY_DIR="$(mktemp -d)"
           BIN_DIR="$(mktemp -d)"
-          trap 'rm -rf -- "$VERIFY_DIR" "$BIN_DIR" "${OLD_DIR:-}"' EXIT
+          trap 'rm -rf -- "$VERIFY_DIR" "$BIN_DIR" "${OLD_DIR:-}" "${INSTALLED_DIR:-}"' EXIT
           gh release download "$TAG" --repo ChrisXHLeung/secrex --dir "$VERIFY_DIR"
           cmp -s "${DIST_DIR}/SHA256SUMS.txt" "${VERIFY_DIR}/SHA256SUMS.txt"
           cmp -s "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" "${VERIFY_DIR}/SHA256SUMS.txt.mldsa65.sig"
@@ -677,6 +887,23 @@ jobs:
             cd "$VERIFY_DIR"
             sha256sum -c SHA256SUMS.txt
           )
+          same_servers "$VERIFY_DIR"
+          # The release must have these files and no others: 13 with both servers.
+          expected_assets="$(
+            {
+              sed -E 's/^[0-9a-f]{64} [ *]//' "${DIST_DIR}/SHA256SUMS.txt"
+              printf 'secrex-server-linux-%s\n' "${server_arches[@]}"
+              printf '%s\n' SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig
+            } | LC_ALL=C sort
+          )"
+          actual_assets="$(find "$VERIFY_DIR" -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
+          count="$(wc -l <<< "$actual_assets")"
+          if [[ "$actual_assets" != "$expected_assets" || "$count" -ne $((9 + 2 * ${#server_arches[@]})) ]]; then
+            echo "::error::The release does not have exactly the expected files."
+            diff <(echo "$expected_assets") <(echo "$actual_assets") || true
+            exit 1
+          fi
+          echo "The release has exactly the ${count} expected files."
           latest="$(gh release list --repo ChrisXHLeung/secrex --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
           if [[ "$latest" == "$TAG" ]]; then
             echo "::error::${TAG} is the latest release; --latest=false did not hold."
@@ -692,4 +919,11 @@ jobs:
           echo "a823ffa54576f8bd99dd08425ccba2ba6cc1c5c5e2e94a88d6b705c520f5b8f4  ${OLD_DIR}/secrex_secrex-eb0a9d55936e_linux_amd64.tar.gz" | sha256sum -c
           tar -xzf "${OLD_DIR}/secrex_secrex-eb0a9d55936e_linux_amd64.tar.gz" -C "$OLD_DIR" secrex
           "$OLD_DIR/secrex" verify-release --tag "$TAG" "$VERIFY_DIR"
+          # The release from which secrex-upgrade-check.yml updates must accept the list with the servers as well.
+          INSTALLED_DIR="$(mktemp -d)"
+          gh release download secrex-d0294ea6c7b4 --repo ChrisXHLeung/secrex \
+            --pattern 'secrex_secrex-d0294ea6c7b4_linux_amd64.tar.gz' --dir "$INSTALLED_DIR"
+          echo "6614c68c38d8b38dce71a201b39b5939dd4018e104edb8d7a2b9ec1941a66d60  ${INSTALLED_DIR}/secrex_secrex-d0294ea6c7b4_linux_amd64.tar.gz" | sha256sum -c
+          tar -xzf "${INSTALLED_DIR}/secrex_secrex-d0294ea6c7b4_linux_amd64.tar.gz" -C "$INSTALLED_DIR" secrex
+          "$INSTALLED_DIR/secrex" verify-release --tag "$TAG" "$VERIFY_DIR"
           echo "Verified all uploaded GitHub Release assets for ${TAG}."
