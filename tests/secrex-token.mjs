@@ -6106,6 +6106,7 @@ async function verifyRelease() {
   const archiveFile = [linuxArchive, Buffer.from('linux-archive-bytes')];
   const infoWithoutLineBreak = info.subarray(0, -1);
   for (const [name, files, listed, problem] of [
+    ['a path', [archiveFile], [[`../${linuxArchive}`, archiveFile[1]], archiveFile, archiveFile], 'line 1 of SHA256SUMS.txt is not a SHA-256 and a plain file name'],
     ['a name with the tag, as in older releases', [archiveFile], [[`secrex_${tag}_linux_amd64.tar.gz`, archiveFile[1]], archiveFile, archiveFile],
       `secrex_${tag}_linux_amd64.tar.gz in SHA256SUMS.txt is not the name of a file of a release`],
     ['a file twice', [archiveFile], [archiveFile, archiveFile], 'SHA256SUMS.txt lists a file twice'],
@@ -6197,6 +6198,11 @@ async function verifyRelease() {
   check('secrex-verify --file not in SHA256SUMS.txt exits 5', {
     exit_code: 5, requests: [], stdout: '', unlisted: true,
   }, { ...sent(notListed), stdout: notListed.stdout, unlisted: notListed.stderr.includes('SHA256SUMS.txt does not list "secrex-cli-linux-arm64.tar.gz"') }, notListed);
+
+  const otherRelease = await run(home, ['--tag', 'secrex-ffffffffffff', '--public-key', pubFile, '--file', onlyFile, singleDir], { command: verifyBin });
+  check('secrex-verify --file with the tag of another release exits 5', {
+    exit_code: 5, requests: [], stdout: '', stderr: `error: verification failed: ${otherTag}\n`,
+  }, { ...sent(otherRelease), stdout: otherRelease.stdout, stderr: otherRelease.stderr }, otherRelease);
 
   const noInfoDir = join(root, 'cases', 'vr-no-info');
   cpSync(singleDir, noInfoDir, { recursive: true });
