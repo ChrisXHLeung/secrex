@@ -22,7 +22,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 // Where the commands are. This is the only place with these titles: three headings of the third level ("### ..."), and in
 // the second section a paragraph for each method that starts with these bold words. One that is missing, or that is there
-// twice, is a failure. The section about HTTPS after them has no commands; a stand-in takes its place.
+// twice, is a failure. The commands of the section about HTTPS after them do not run; a stand-in takes its place.
 const TITLES = {
   'README.md': {
     configure: '1. Create the configuration', start: '2. Start the server', check: '3. Check it',

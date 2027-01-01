@@ -8,7 +8,7 @@ Replace `secrex.example.com` with your domain in every command.
 
 ## Before you start
 
-- A Linux x64 server. The single file needs no other software. The container needs Docker and Git.
+- A Linux server with an x64 or ARM64 processor. The commands use `curl` and `openssl`. The container also needs Docker and Git.
 - A domain name that points to the server. The CLI does not accept IP addresses, `localhost`, plain HTTP, or ports other than 443.
 - Ports 80 and 443 open, so that Caddy can get an HTTPS certificate.
 
@@ -24,7 +24,7 @@ Run this once. It creates `.env` with a new database key.
 
 `PUBLIC_ORIGIN` must match your domain exactly, start with `https://`, and have no slash at the end.
 
-Each line of the file is one setting, `NAME=value`. The value is everything after the first `=`, also quotes and spaces. Lines that start with `#` and empty lines are ignored.
+Each line of the file is one setting, `NAME=value`. The value is everything after the first `=`, also quotes and spaces. Lines that start with `#`, empty lines, and names that the server does not know are ignored. If a name is there twice, the last one counts. For the single file, a variable that is already set in the environment comes before the one in the file.
 
 ## 2. Start the server
 
@@ -38,21 +38,25 @@ chmod +x secrex-server
 ./secrex-server --env-file .env
 ```
 
-It shows `Secrex server listening on 127.0.0.1:9999`. The data is in the folder `data` next to `.env`. Ctrl+C stops it.
+These commands are for x64, where `uname -m` shows `x86_64`. For ARM64, where it shows `aarch64`, write `secrex-server-linux-arm64` at the end of the address.
 
-To check the signature of the program, use the [CLI](CLI_GUIDE.md#install). Replace the value of `tag` with the newest one on the [releases page](https://github.com/ChrisXHLeung/secrex/releases):
+The server shows `Secrex server listening on 127.0.0.1:9999`. The data is in the folder `data` next to `.env`. Ctrl+C stops it.
+
+To check the signature before you start the program, use these commands in place of the first two above. They need the [CLI](CLI_GUIDE.md#install). Replace the value of `tag` with the newest one on the [releases page](https://github.com/ChrisXHLeung/secrex/releases), and for ARM64 also `amd64` with `arm64`:
 
 ```sh
 tag=secrex-0123456789ab
-mkdir release
+program="secrex_${tag}_server-linux-amd64"
+mkdir -p release
 cd release
-for file in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig "secrex_${tag}_server-linux-amd64"; do
+for file in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig "$program"; do
   curl -fLO "https://github.com/ChrisXHLeung/secrex/releases/download/$tag/$file"
 done
-secrex verify-release --tag "$tag" --file "secrex_${tag}_server-linux-amd64" .
+cd ..
+secrex verify-release --tag "$tag" --file "$program" ./release && install -m 0755 "release/$program" secrex-server
 ```
 
-The first line of the result is `Signature: valid (ML-DSA-65)`. The checked file is the same program as `secrex-server-linux-amd64`.
+The first line of the result is `Signature: valid (ML-DSA-65)`. Only then is the checked file copied to `secrex-server`. Start it with `./secrex-server --env-file .env`, as above.
 
 `./secrex-server --help` shows all commands, `--version` the version, and `--licenses` the licenses of everything in the program.
 
@@ -130,7 +134,7 @@ To stop the server, press Ctrl+C, or run `sudo systemctl stop secrex` or `docker
 
 ## 4. Add HTTPS
 
-Port 9999 is reachable only from the server itself, so a reverse proxy must provide HTTPS. The simplest choice is [Caddy](https://caddyserver.com/docs/install), which gets and renews certificates for you. Put this in `/etc/caddy/Caddyfile`:
+Port 9999 is reachable only from the server itself, so a reverse proxy must provide HTTPS. The simplest choice is [Caddy](https://caddyserver.com/docs/install), which gets and renews certificates for you. The file `/etc/caddy/Caddyfile` that comes with the package contains an example website. Replace all of it with these lines, or add them at the end if Caddy already serves websites of yours:
 
 ```caddyfile
 secrex.example.com {
@@ -214,7 +218,7 @@ If you back up only the database, the attachments are missing from the backup. A
 
 [Back up](#back-up) first. The data stays where it is.
 
-With the service, download the new program and replace the old one:
+With the service, download the new program and replace the old one. For ARM64, the address ends in `arm64`. To check the signature first, use the commands from [step 2](#as-a-single-file) in place of the first line:
 
 ```sh
 curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
@@ -257,7 +261,7 @@ docker volume rm secrex-data
 
 ## Other settings
 
-Add any of these to `.env`, then start the server again. For the service, edit `/etc/secrex/.env` and run `sudo systemctl restart secrex`. For the container, run `docker rm -f secrex` and the `docker run` command from [step 2](#in-a-container). If a variable is also set in the environment of the program, that value is used and not the one in the file.
+Add any of these to `.env`, then start the server again. For the service, edit `/etc/secrex/.env` and run `sudo systemctl restart secrex`. For the container, run `docker rm -f secrex` and the `docker run` command from [step 2](#in-a-container).
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

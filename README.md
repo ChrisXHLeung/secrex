@@ -19,7 +19,7 @@ The sender and the recipient both run this command, which installs the CLI from 
 curl -fsSL https://secrex.scaletag.top/cli/install.sh | bash
 ```
 
-Run it in Git Bash or WSL on Windows (x64), or in the terminal on Linux (x64) or a Mac with Apple silicon. If its last line says so, open a new terminal afterwards. `secrex version` shows the installed version. [More about installing](docs/CLI_GUIDE.md#install)
+Run it in Git Bash or WSL on Windows (x64), or in the terminal on Linux (x64) or a Mac with Apple silicon. If its last line starts with `Open a new terminal`, open a new terminal afterwards. `secrex version` shows the installed version. [More about installing](docs/CLI_GUIDE.md#install)
 
 ## Send with a code
 
@@ -71,7 +71,7 @@ Choose [1]:
 
 For example, to send a text with a password, choose `1` (Send) and then go through 3 steps:
 
-1. **How will they open it?** Choose `1` (Give them a password).
+1. **How will they open it?** Choose `1` (Give them a password). Secrex creates a random one.
 2. **What do you send?** Choose `1`, type the text, and press Ctrl+D twice.
 3. **Check and confirm.** Type `y` to send. `o` opens the options, for example when the secret expires.
 
@@ -123,7 +123,7 @@ Revoke code: EXAMPLE-ID-NOT-REAL-0A.EXAMPLE-REVOKE-CODE-NOT-REAL-00000000000000
 Secret ID:   EXAMPLE-ID-NOT-REAL-0A
 ```
 
-The recipient needs the `Secret ID` and the `Password`. Below these lines, Secrex also shows the command that they run:
+The recipient needs the `Secret ID` and the `Password`. The `Share URL` contains the ID, and `secrex receive` accepts it in place of the ID. It is not a web page: on your own server, a browser shows only `{"error":"Endpoint not found."}`. Below these lines, Secrex also shows the command that they run:
 
 ```sh
 secrex receive EXAMPLE-ID-NOT-REAL-0A --host secrex.example.com
@@ -137,7 +137,7 @@ Guest Wi-Fi password: example-only-1234
 Decrypted secret (text: 39 bytes, attachments: 0, saved: 0). Session expires at 2030-01-01T09:20:00Z.
 ```
 
-This works only once. The text is shown but not saved. A mistyped password does not use up the secret. A title and an attached file or folder are saved in a new folder named after the date and time, such as `secrex-20300101-091500`.
+This works only once. The text is shown but not saved. A mistyped password does not use up the secret. An attached file or folder is saved in a new folder named after the date and time, such as `secrex-20300101-091500`. So is the title, a short text of up to 120 characters that the sender can add from a file with `--title-file title.txt`.
 
 To send a file or folder instead of typing text, the sender adds `--attach`:
 
@@ -175,7 +175,7 @@ The keys from `secrex keygen` are post-quantum hybrid keys (ML-KEM-768 with X255
 
 ## Cancel a secret
 
-The sender has attached the wrong folder, and nobody has opened the secret yet. The sender saves the `Revoke code` from the output of `secrex send` in the file `revoke.txt` and runs:
+The sender has attached the wrong folder, and nobody has opened the secret yet. The sender saves the revoke code from the output of `secrex send` in the file `revoke.txt`, only the code itself without the words `Revoke code:`, and runs:
 
 ```sh
 secrex revoke --revoke-file revoke.txt --host secrex.example.com
@@ -187,7 +187,7 @@ Secrex shows `Unopened secret revoked.`, and the secret can no longer be opened.
 
 With your own server, people can send text (up to 12,000 bytes) and files (up to 5 MiB compressed) with a password, a public key, or a code, choose when a secret expires (15 minutes, 1 hour, 1 day, or 7 days), and cancel it. Everyone who can reach the server can use it.
 
-You need a Linux x64 server and a domain name that points to it, with ports 80 and 443 open. Replace `secrex.example.com` with your domain name.
+You need a Linux server with an x64 or ARM64 processor and a domain name that points to it, with ports 80 and 443 open. The commands use `curl` and `openssl`. Replace `secrex.example.com` with your domain name.
 
 ### 1. Create the configuration
 
@@ -201,7 +201,7 @@ This creates the file `.env` with your address and a new random key for the data
 
 Choose one way, and run its commands in the folder that contains `.env`.
 
-**As a single file.** It needs no other software. Download it, make it executable, and start it:
+**As a single file.** Download the program, make it executable, and start it. These commands are for x64, where `uname -m` shows `x86_64`. For ARM64, where it shows `aarch64`, write `secrex-server-linux-arm64` at the end of the address:
 
 ```sh
 curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
@@ -209,7 +209,7 @@ chmod +x secrex-server
 ./secrex-server --env-file .env
 ```
 
-It shows `Secrex server listening on 127.0.0.1:9999` and runs until you press Ctrl+C. Its data is in the folder `data`. To start it together with the computer, [run it as a service](docs/SELF_HOSTING.md#run-the-single-file-as-a-service).
+It shows `Secrex server listening on 127.0.0.1:9999` and runs in this terminal until you press Ctrl+C. It may also stop when you close the terminal. To keep it running in the background and start it together with the computer, [run it as a service](docs/SELF_HOSTING.md#run-the-single-file-as-a-service). Its data is in the folder `data`.
 
 **In a container.** You need Docker and Git. Build the image, which takes several minutes the first time:
 
@@ -242,7 +242,29 @@ The answer contains `"status":"ok"`.
 
 ### 4. Add HTTPS
 
-This step is required, because the CLI connects only over HTTPS: [set up a reverse proxy](docs/SELF_HOSTING.md#4-add-https), a program that accepts HTTPS connections for your domain name and passes them on to port 9999.
+This step is required, because the CLI connects only over HTTPS. Caddy is a program that accepts HTTPS connections for your domain name and passes them on to port 9999. It gets the certificate for HTTPS by itself.
+
+[Install Caddy](https://caddyserver.com/docs/install) 2.10.0 or later with the package for your system. `caddy version` shows the version. On systems other than Debian and Ubuntu, start it with `sudo systemctl enable --now caddy`. The file `/etc/caddy/Caddyfile` that comes with the package contains an example website. Replace all of it with these three lines. If Caddy already serves websites of yours, add the lines at the end instead:
+
+```caddyfile
+secrex.example.com {
+    reverse_proxy 127.0.0.1:9999
+}
+```
+
+Make Caddy read the file again:
+
+```sh
+sudo systemctl reload caddy
+```
+
+Check the server with its domain name:
+
+```sh
+curl https://secrex.example.com/readyz
+```
+
+The answer contains `"status":"ok"`, as in step 3. Getting the certificate can take a moment, so if `curl` shows an error, run it again a little later. nginx and more details: [Add HTTPS](docs/SELF_HOSTING.md#4-add-https)
 
 The sender and the recipient then add `--host` with your domain name to every command, as in the examples above. Backups, updates, and settings are in [Self-Host Secrex](docs/SELF_HOSTING.md).
 
@@ -257,8 +279,8 @@ flowchart LR
 
 1. **Encrypt.** The sender's CLI creates a random password and encrypts the text and the files with it. Only the encrypted content goes to the server.
 2. **Store.** The CLI also computes a second value from the password, the proof, and sends it along. The server keeps only a hash of the proof, made with Argon2id. With a hash, the server can check a proof, but it cannot compute the proof or the password from it. The encrypted text is in a database, which is encrypted once more with the key in `.env`, and each encrypted attachment is a separate file.
-3. **Hand out once.** The recipient's CLI computes the proof from the same password and sends it. If it is right, the server gives the encrypted content to this recipient and refuses everyone else from then on.
-4. **Decrypt and delete.** The recipient's CLI decrypts the content with the password. The server deletes its copy about 5 minutes later at the latest. A secret that nobody opens is deleted when it expires, after 7 days unless you choose less.
+3. **Hand out once.** The recipient's CLI computes the proof from the same password and sends it. If it is right, the server gives the encrypted content to this recipient and refuses everyone else from then on. This starts a reading session of at most 5 minutes, and `Session expires at` shows its end. Until then, only the same session can get the content again.
+4. **Decrypt and delete.** The recipient's CLI decrypts the content with the password. If the secret has an attachment or was sent with a code, the CLI then tells the server to delete its copy at once. Otherwise the server deletes it when the reading session has expired. A secret that nobody opens is deleted when it expires, after 7 days unless you choose less.
 
 The server never receives the password, the text, or the names of the files. It knows the ID, the size, the times, and whether the secret was opened.
 
@@ -266,11 +288,13 @@ The server never receives the password, the text, or the names of the files. It 
 
 **With a code** (`--to-code`), the recipient's `secrex receive --wait` creates the two keys and sends the public key to the server, where the sender's CLI gets it. The code contains the fingerprint of the public key, a short value computed from it. The sender's CLI computes it again and sends nothing if it differs, so the server cannot replace the key. See [Security and privacy](docs/SECURITY_MODEL.md#who-provides-the-public-key).
 
+With a public key or a code, the proof is computed from the random key. Steps 3 and 4 are the same: the server hands out the content only once and then deletes it.
+
 The CLI connects only with TLS 1.3 and the post-quantum hybrid key exchange X25519MLKEM768. What this covers and what it does not: [Post-quantum cryptography](docs/SECURITY_MODEL.md#post-quantum-cryptography)
 
 ## The closed-source service secrex.scaletag.top
 
-`secrex.scaletag.top` runs a different server, whose code is not in this repository. It handles encrypted content in the same way, and all commands above work with it without `--host`. The same CLI also supports its extra features, which the open-source server does not have:
+`secrex.scaletag.top` runs a different server, whose code is not in this repository. It handles encrypted content in the same way, and all `secrex` commands above work with it without `--host`. The same CLI also supports its extra features, which the open-source server does not have:
 
 - **Accounts and API tokens**, saved on a computer with [`secrex init`](docs/CLI_GUIDE.md#set-up-a-computer) or `secrex token set`. The website lists the sent secrets and shows whether each was read.
 - **[`secrex status`](docs/CLI_GUIDE.md#check-this-computer)**, which checks the token and the public key of a computer.

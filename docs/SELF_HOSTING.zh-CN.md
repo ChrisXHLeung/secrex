@@ -8,7 +8,7 @@
 
 ## 准备
 
-- 一台 Linux x64 服务器。用单个文件运行时不需要安装其他软件，用容器运行时需要 Docker 和 Git。
+- 一台 Linux 服务器（x64 或 ARM64 处理器）。下面的命令会用到 `curl` 和 `openssl`。用容器运行时还需要 Docker 和 Git。
 - 一个指向该服务器的域名。CLI 不接受 IP 地址、`localhost`、HTTP 和 443 以外的端口。
 - 开放 80 和 443 端口，供 Caddy 申请 HTTPS 证书。
 
@@ -24,7 +24,7 @@
 
 `PUBLIC_ORIGIN` 必须与你的域名完全一致，以 `https://` 开头，末尾不带斜杠。
 
-文件里每行是一项设置，写成 `名称=值`。第一个 `=` 后面的全部内容都是值，包括引号和空格。以 `#` 开头的行和空行会被忽略。
+文件里每行是一项设置，写成 `名称=值`。第一个 `=` 后面的全部内容都是值，包括引号和空格。以 `#` 开头的行、空行，以及 Server 不认识的名称会被忽略。同一个名称出现两次时，以最后一个为准。用单个文件运行时，如果环境变量里已经设置了同一项，使用环境变量的值。
 
 ## 2. 启动 Server
 
@@ -38,21 +38,25 @@ chmod +x secrex-server
 ./secrex-server --env-file .env
 ```
 
-屏幕上会显示 `Secrex server listening on 127.0.0.1:9999`。数据保存在 `.env` 旁边的 `data` 文件夹里。按 Ctrl+C 停止。
+上面的命令用于 x64，这时 `uname -m` 显示 `x86_64`。如果显示 `aarch64`，就是 ARM64，请把下载地址的结尾改为 `secrex-server-linux-arm64`。
 
-要核对程序的签名，请使用 [CLI](CLI_GUIDE.zh-CN.md#安装)。把 `tag` 的值换成[发布页面](https://github.com/ChrisXHLeung/secrex/releases)上最新的一个：
+启动后，屏幕上会显示 `Secrex server listening on 127.0.0.1:9999`。数据保存在 `.env` 旁边的 `data` 文件夹里。按 Ctrl+C 停止。
+
+要在启动之前核对程序的签名，请用下面的命令代替上面的前两条。它们需要 [CLI](CLI_GUIDE.zh-CN.md#安装)。把 `tag` 的值换成[发布页面](https://github.com/ChrisXHLeung/secrex/releases)上最新的一个；如果是 ARM64，还要把 `amd64` 换成 `arm64`：
 
 ```sh
 tag=secrex-0123456789ab
-mkdir release
+program="secrex_${tag}_server-linux-amd64"
+mkdir -p release
 cd release
-for file in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig "secrex_${tag}_server-linux-amd64"; do
+for file in SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig "$program"; do
   curl -fLO "https://github.com/ChrisXHLeung/secrex/releases/download/$tag/$file"
 done
-secrex verify-release --tag "$tag" --file "secrex_${tag}_server-linux-amd64" .
+cd ..
+secrex verify-release --tag "$tag" --file "$program" ./release && install -m 0755 "release/$program" secrex-server
 ```
 
-结果的第一行是 `Signature: valid (ML-DSA-65)`。核对的文件和 `secrex-server-linux-amd64` 是同一个程序。
+结果的第一行是 `Signature: valid (ML-DSA-65)`。核对通过后，才会把这个文件复制为 `secrex-server`。然后和上面一样，用 `./secrex-server --env-file .env` 启动。
 
 `./secrex-server --help` 显示全部命令，`--version` 显示版本，`--licenses` 显示程序里各个部分的许可证。
 
@@ -130,7 +134,7 @@ curl http://127.0.0.1:9999/readyz
 
 ## 4. 配置 HTTPS
 
-9999 端口只能从服务器本机访问，需要用反向代理提供 HTTPS。最简单的是 [Caddy](https://caddyserver.com/docs/install)，它会自动申请和续期证书。在 `/etc/caddy/Caddyfile` 中写入：
+9999 端口只能从服务器本机访问，需要用反向代理提供 HTTPS。最简单的是 [Caddy](https://caddyserver.com/docs/install)，它会自动申请和续期证书。软件包自带的文件 `/etc/caddy/Caddyfile` 里是一个示例网站，请把全部内容替换成下面几行。如果 Caddy 已经在运行你的其他网站，就加在文件末尾：
 
 ```caddyfile
 secrex.example.com {
@@ -214,7 +218,7 @@ docker start secrex
 
 先[备份](#备份)。更新时数据留在原处。
 
-用系统服务运行时，下载新的程序，替换旧的：
+用系统服务运行时，下载新的程序，替换旧的。如果是 ARM64，下载地址的结尾是 `arm64`。要先核对签名，请用[第 2 步](#用单个文件运行)的核对命令代替第一行：
 
 ```sh
 curl -fL -o secrex-server https://github.com/ChrisXHLeung/secrex/releases/latest/download/secrex-server-linux-amd64
@@ -257,7 +261,7 @@ docker volume rm secrex-data
 
 ## 其他设置
 
-把需要的设置加到 `.env`，然后重新启动 Server。用系统服务运行时，修改 `/etc/secrex/.env`，再运行 `sudo systemctl restart secrex`。用容器运行时，运行 `docker rm -f secrex`，再运行[第 2 步](#用容器运行)的 `docker run` 命令。如果程序的环境变量里也设置了同一项，使用环境变量的值，而不是文件里的值。
+把需要的设置加到 `.env`，然后重新启动 Server。用系统服务运行时，修改 `/etc/secrex/.env`，再运行 `sudo systemctl restart secrex`。用容器运行时，运行 `docker rm -f secrex`，再运行[第 2 步](#用容器运行)的 `docker run` 命令。
 
 | 设置 | 默认值 | 含义 |
 | --- | --- | --- |
