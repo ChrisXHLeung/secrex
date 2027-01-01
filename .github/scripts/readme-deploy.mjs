@@ -2,8 +2,9 @@
 // Runs the commands with which README.md and README.zh-CN.md deploy the server, as they are written, and then sends and
 // opens a secret with the real CLI. For GitHub Actions only: it uses ports 443 and 9999 and the Docker of the machine.
 //
-//   readme-deploy.mjs compare                 both READMEs must have the same commands, apart from comments
 //   readme-deploy.mjs run README.md binary    or README.zh-CN.md, or container
+//
+// The other languages have the same commands, which readme-check.mjs makes sure of.
 //
 // "run" needs these variables:
 //   SERVER_BINARY  the server program of this commit       ARCH        amd64 or arm64, the machine that it is for
@@ -137,41 +138,6 @@ function splitCommands(block) {
     commands.push(pending.join('\n'));
   }
   return commands;
-}
-
-// Only for the comparison. What runs still has its comments.
-function withoutComments(block) {
-  let quote = '';
-  const lines = [];
-  for (const line of block.split('\n')) {
-    let end = line.length;
-    for (let i = 0; i < line.length; i++) {
-      const char = line[i];
-      if (char === '\\' && quote !== "'") i++;
-      else if (quote) quote = char === quote ? '' : quote;
-      else if (char === '"' || char === "'") quote = char;
-      else if (char === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
-        end = i;
-        break;
-      }
-    }
-    const kept = line.slice(0, end).trimEnd();
-    if (kept) lines.push(kept);
-  }
-  return lines.join('\n');
-}
-
-function compare() {
-  const [english, chinese] = READMES.map(readParts);
-  for (const part of Object.keys(english)) {
-    const [one, other] = [english, chinese].map(parts => parts[part].map(withoutComments).filter(Boolean));
-    report(`${part}: number of blocks in both languages`, one.length, other.length);
-    for (let i = 0; i < Math.max(one.length, other.length); i++) {
-      const same = one[i] === other[i];
-      report(`${part}: block ${i + 1} is the same in both languages`, 'identical=true', `identical=${same}`);
-      console.log(same ? indent(one[i]) : `  ${READMES[0]}:\n${indent(one[i] ?? '(none)')}\n  ${READMES[1]}:\n${indent(other[i] ?? '(none)')}`);
-    }
-  }
 }
 
 // --- Stand-ins for what a real server has: the release, the repository, and the domain with HTTPS
@@ -487,14 +453,12 @@ async function run(readme, method) {
 
 const [command, readme, method] = process.argv.slice(2);
 try {
-  if (command === 'compare') {
-    compare();
-  } else if (command === 'run' && READMES.includes(readme) && METHODS.includes(method)) {
+  if (command === 'run' && READMES.includes(readme) && METHODS.includes(method)) {
     for (const name of ['SERVER_BINARY', 'SECREX_CLI', 'TARGET_SHA', 'ARCH']) if (!process.env[name]) throw Error(`${name} is not set`);
     if (RELEASED && method !== 'binary') throw Error('RELEASED is only for binary');
     await run(readme, method);
   } else {
-    throw Error('Usage: readme-deploy.mjs compare | run README.md|README.zh-CN.md binary|container');
+    throw Error('Usage: readme-deploy.mjs run README.md|README.zh-CN.md binary|container');
   }
 } catch (error) {
   report('the check ran to its end', 'yes', redact(String(error?.stack ?? error)));
