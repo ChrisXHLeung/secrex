@@ -2,18 +2,22 @@ import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  existsSync, mkdirSync, readdirSync, readFileSync as read, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync as read, statSync, symlinkSync, unlinkSync, utimesSync,
+  writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { ageKeyPair, changeKey, oldAgeEnvelope, PQ_ENTRY_BYTES, PQ_MAGIC } from './age.mjs';
 import { sealSecret } from './secret.mjs';
 
-const { TMPDIR: tmp, GITHUB_RUN_ID: run_id, GITHUB_RUN_ATTEMPT: run_attempt } = process.env;
+// SERVER_BINARY is the server, and DBPROBE the program that runs SQL in its encrypted database (server/cmd/dbprobe).
+const { TMPDIR: tmp, GITHUB_RUN_ID: run_id, GITHUB_RUN_ATTEMPT: run_attempt, SERVER_BINARY: server, DBPROBE: dbprobe } = process.env;
 if (!tmp || !run_id || process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires the isolated CI job');
+if (!server || !dbprobe) throw Error('SERVER_BINARY and DBPROBE are required');
 const host = 'secrex.ci.test';
 const origin = `https://${host}`;
 const loopback = '127.0.0.1';
@@ -74,7 +78,6 @@ function build() {
   const commands = [
     ['go.build', 'cli', 'go', ['build', '-o', bin, './cmd/secrex']],
     ['go.vet', 'cli', 'go', ['vet', './...']],
-    ['server.install', 'server', 'npm', ['ci', '--no-audit', '--no-fund']],
   ];
   let ready = true;
   for (const [name, cwd, cmd, args] of commands) {
@@ -94,7 +97,7 @@ async function tls() {
   ssl('x509', '-req', '-in', 'site.csr', '-CA', ca, '-CAkey', 'ca.key', '-CAcreateserial',
     '-days', '1', '-extfile', ext, '-out', 'site.pem');
 
-  // The original Express listener is HTTP only. Terminate TLS on loopback and
+  // The server is HTTP only. Terminate TLS on loopback and
   // preserve the exact request headers and bytes. Never log paths or bodies.
   proxy = https.createServer({
     key: read(join(tmp, 'site.key')), cert: read(join(tmp, 'site.pem')),
@@ -125,7 +128,7 @@ async function tls() {
           for (const value of [id, claim, session, revoke, waitToken, req.headers['x-secrex-revoke-verifier'], keyCheck]) {
             if (typeof value === 'string' && value.length >= 20) remember(value);
           }
-        } catch { /* malformed JSON must reach Express unchanged */ }
+        } catch { /* malformed JSON must reach the server unchanged */ }
       });
     }
     req.pipe(upstream);
@@ -160,7 +163,7 @@ async function api(path, body) {
 }
 
 async function installScript() {
-  const expected = read('server/src/install.sh');
+  const expected = read('server/assets/install.sh');
   const request = https.get(`${origin}/cli/install.sh`, { ca: read(ca), agent: false });
   const [response] = await once(request, 'response');
   const chunks = [];
@@ -172,15 +175,20 @@ async function installScript() {
       bytes: body.length, identical: body.equals(expected) });
 }
 
-async function start(name, database, options = {}, script = 'server/src/server.js') {
+// Writes a file for --env-file.
+const envFile = (name, settings) => file(name, Object.entries(settings).map(([key, value]) => `${key}=${value}\n`).join(''));
+
+// With fromFile, all settings come from a file. Only the port is also in the environment, and the one in the file is wrong.
+async function start(name, database, options = {}, { command = [server], fromFile = false } = {}) {
   stage = name;
   dbPath = join(tmp, `${database}-data`, 'secrex.sqlite');
   attachmentsDir = join(dirname(dbPath), 'attachments');
-  child = spawn(process.execPath, [script], {
-    env: {
-      PATH: process.env.PATH, TMPDIR: tmp, HOST: loopback, PORT: '19099', PUBLIC_ORIGIN: origin,
-      NODE_ENV: 'production', DB_PATH: dbPath, DB_ENCRYPTION_KEY: dbKey, ...options,
-    },
+  const settings = {
+    HOST: loopback, PORT: '19099', PUBLIC_ORIGIN: origin, NODE_ENV: 'production', DB_PATH: dbPath, DB_ENCRYPTION_KEY: dbKey, ...options,
+  };
+  const [program, ...args] = fromFile ? [...command, '--env-file', envFile(`${name}.env`, { ...settings, PORT: '19098' })] : command;
+  child = spawn(program, args, {
+    env: { PATH: process.env.PATH, TMPDIR: tmp, ...(fromFile ? { PORT: settings.PORT } : settings) },
   });
   for (const stream of [child.stdout, child.stderr]) {
     const chunks = [];
@@ -479,29 +487,24 @@ async function typedPassword() {
     { exit_code, http_status: statuses.slice(), semantic: screen.includes('typed password') });
 }
 
-// Opens the database of the running server.
-async function openReadonly(options = { readonly: true }) {
-  const { openDatabase } = await import('../server/src/database.js');
-  process.env.DB_ENCRYPTION_KEY = dbKey;
-  try {
-    return openDatabase(dbPath, options);
-  } finally {
-    delete process.env.DB_ENCRYPTION_KEY;
-  }
+// Runs one statement in the database of the running server and returns its rows. A BLOB is { hex }.
+function query(sql, ...args) {
+  return new Promise((resolve, reject) => {
+    const probe = execFile(dbprobe, [dbPath], { env: { DB_ENCRYPTION_KEY: dbKey }, timeout: 30_000, maxBuffer: 64 << 20 }, (error, stdout) => {
+      const { rows } = error ? {} : JSON.parse(stdout);
+      if (rows) resolve(rows);
+      else reject(Error('dbprobe failed'));
+    });
+    probe.stdin.on('error', () => {}); // it may end before reading its input
+    probe.stdin.end(`${JSON.stringify({ sql, args })}\n`);
+  });
 }
 
 async function until(condition) {
   for (let i = 0; i < 100 && !condition(); i++) await delay(100);
 }
 
-const stored = async (table, id) => {
-  const db = await openReadonly();
-  try {
-    return db.prepare(`SELECT count(*) AS count FROM ${table} WHERE id=?`).get(id).count;
-  } finally {
-    db.close();
-  }
-};
+const stored = async (table, id) => (await query(`SELECT count(*) AS count FROM ${table} WHERE id=?`, id))[0].count;
 
 async function expiry() {
   const forKey = withRecipient();
@@ -510,22 +513,16 @@ async function expiry() {
     { http_status: added.http_status, stored: await stored('secrex_recipient', forKey.id) });
   const id = await send('expiry');
   // Observe the periodic sweep before any claim can invoke lazy expiry.
-  const db = await openReadonly();
-  try {
-    const query = db.prepare(`SELECT state='expired' AND finished_at IS NOT NULL AS expired,
+  let row;
+  for (let i = 0; i < 100; i++) {
+    [row] = await query(`SELECT state='expired' AND finished_at IS NOT NULL AS expired,
       (SELECT count(*) FROM secrex_payload) AS payload,
       (SELECT count(*) FROM secrex_revocation) AS revocations,
-      (SELECT count(*) FROM secrex_recipient) AS recipients FROM secrex_history WHERE id=?`);
-    let row;
-    for (let i = 0; i < 100; i++) {
-      row = query.get(id);
-      if (row?.expired) break;
-      await delay(100);
-    }
-    check('expiry.sweep', { expired: 1, payload: 0, revocations: 0, recipients: 0 }, row ?? {});
-  } finally {
-    db.close();
+      (SELECT count(*) FROM secrex_recipient) AS recipients FROM secrex_history WHERE id=?`, id);
+    if (row?.expired) break;
+    await delay(100);
   }
+  check('expiry.sweep', { expired: 1, payload: 0, revocations: 0, recipients: 0 }, row ?? {});
   await cli('expiry.receive', receive('expiry', 'expired.out'), 4, 404, unavailable);
 
   const { http_status } = await create(envelope(1000));
@@ -586,22 +583,17 @@ async function attachmentStorage() {
   const { http_status } = await create(secret);
   const files = storedFiles().filter(name => !before.has(name));
   const path = join(attachmentsDir, files[0]);
-  const db = await openReadonly();
-  try {
-    const { envelope: saved } = db.prepare('SELECT envelope FROM secrex_payload WHERE id=?').get(secret.id);
-    const record = db.prepare('SELECT * FROM secrex_attachment WHERE id=?').get(secret.id);
-    check('stored.attachment', {
-      http_status: 201, files: 1, directory_mode: '700', file_mode: '600', raw_ciphertext: true, random_name: true,
-      in_database: ['body', 'bodyNonce', 'wrapNonce', 'wrapped'], record: { size_bytes: 2_000_000, same_file: true, same_nonce: true, fields: 4 },
-    }, {
-      http_status, files: files.length, directory_mode: mode(attachmentsDir), file_mode: mode(path),
-      raw_ciphertext: read(path).equals(Buffer.from(secret.attachment, 'base64url')), random_name: /^[0-9a-f]{32}$/.test(files[0]),
-      in_database: Object.keys(JSON.parse(saved)).sort(), record: { size_bytes: record.size_bytes, same_file: record.file === files[0],
-        same_nonce: record.nonce === secret.attachmentNonce, fields: Object.keys(record).length },
-    });
-  } finally {
-    db.close();
-  }
+  const [{ envelope: saved }] = await query('SELECT envelope FROM secrex_payload WHERE id=?', secret.id);
+  const [record] = await query('SELECT * FROM secrex_attachment WHERE id=?', secret.id);
+  check('stored.attachment', {
+    http_status: 201, files: 1, directory_mode: '700', file_mode: '600', raw_ciphertext: true, random_name: true,
+    in_database: ['body', 'bodyNonce', 'wrapNonce', 'wrapped'], record: { size_bytes: 2_000_000, same_file: true, same_nonce: true, fields: 4 },
+  }, {
+    http_status, files: files.length, directory_mode: mode(attachmentsDir), file_mode: mode(path),
+    raw_ciphertext: read(path).equals(Buffer.from(secret.attachment, 'base64url')), random_name: /^[0-9a-f]{32}$/.test(files[0]),
+    in_database: Object.keys(JSON.parse(saved)).sort(), record: { size_bytes: record.size_bytes, same_file: record.file === files[0],
+      same_nonce: record.nonce === secret.attachmentNonce, fields: Object.keys(record).length },
+  });
 
   // An old CLI is told to update. That uses nothing up, so another session can still open the secret.
   const session = remember(random(32));
@@ -805,23 +797,10 @@ async function newWait(options, headers) {
   return { waitToken, result, ...(result.http_status === 201 && JSON.parse(result.body)) };
 }
 
-async function query(sql, ...values) {
-  const db = await openReadonly();
-  try {
-    return db.prepare(sql).all(...values);
-  } finally {
-    db.close();
-  }
-}
-
 // No setting makes codes expire sooner, so the time is changed in the database.
 async function expireAt(code, time) {
-  const db = await openReadonly({});
-  try {
-    if (db.prepare('UPDATE secrex_wait SET expires_at=? WHERE code=?').run(time, storedCode(code)).changes !== 1) throw Error('No such code');
-  } finally {
-    db.close();
-  }
+  const changed = await query('UPDATE secrex_wait SET expires_at=? WHERE code=? RETURNING code', time, storedCode(code));
+  if (changed.length !== 1) throw Error('No such code');
 }
 
 const waitRow = async code => (await query('SELECT * FROM secrex_wait WHERE code=?', storedCode(code)))[0];
@@ -831,13 +810,11 @@ async function waitCreation() {
     const start = Date.now();
     const { result, code, expiresAt, waitToken } = await newWait({ expiresInMinutes: minutes });
     const row = await waitRow(code);
-    const db = await openReadonly();
-    let values;
-    try {
-      values = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").pluck().all()
-        .flatMap(name => db.prepare(`SELECT * FROM ${name}`).raw().all().flat()).map(value => Buffer.from(Buffer.isBuffer(value) ? value : String(value)));
-    } finally {
-      db.close();
+    const values = [];
+    for (const { name } of await query("SELECT name FROM sqlite_master WHERE type='table'")) {
+      for (const value of (await query(`SELECT * FROM ${name}`)).flatMap(Object.values)) {
+        values.push(value?.hex === undefined ? Buffer.from(String(value)) : Buffer.from(value.hex, 'hex'));
+      }
     }
     check(`wait.create.${minutes}`, {
       http_status: 201, fields: ['code', 'expiresAt'], code_format: true, lifetime: true, no_store: true,
@@ -846,7 +823,7 @@ async function waitCreation() {
       http_status: result.http_status, fields: Object.keys(JSON.parse(result.body)).sort(), code_format: /^([2-9A-HJKMNP-Z]{4}-){2}[2-9A-HJKMNP-Z]{4}$/.test(code),
       lifetime: expiresAt >= start + minutes * 60_000 && expiresAt <= Date.now() + minutes * 60_000, no_store: hasNoStore(result),
       stored: { expires_at: row.expires_at === expiresAt, public_key: row.public_key === recipientPublicKey, secret_id: row.secret_id,
-        hash_of_token: row.token_hash.equals(createHash('sha256').update(waitToken, 'ascii').digest()) },
+        hash_of_token: row.token_hash.hex === createHash('sha256').update(waitToken, 'ascii').digest('hex') },
       token_in_database: values.some(value => value.includes(waitToken) || value.includes(Buffer.from(waitToken, 'base64url'))),
     });
   }
@@ -933,7 +910,6 @@ async function waitStates() {
     { same_as_unknown: isDeepStrictEqual(visible(guessed), visible(unknown)), own_token: (await poll(open)).http_status });
 }
 
-// The server of this check has only one thread for Argon2, so that the hashes are calculated one after the other.
 async function waitRaces() {
   const plain = await newWait();
   const { recipientEnvelope, ...noEnvelope } = createFor(plain.code);
@@ -955,26 +931,31 @@ async function waitRaces() {
     new_files: storedFiles().length - files, assigned: (await waitRow(plain.code)).secret_id === winner?.id,
   });
 
-  // Three other secrets keep the only thread busy. The server hashes at most four at once, so the answer "busy" to another one
-  // shows that the secret for the code has passed the first check and waits for its hash when the code is cancelled.
-  const wait = await newWait();
-  files = storedFiles().length;
-  const others = [0, 1, 2].map(() => create(envelope()));
-  await delay(20);
-  const secret = createFor(wait.code, 1000);
-  const pending = create(secret);
-  await delay(50);
-  const busy = await create(envelope());
-  const cancelled = await cancel(wait);
-  const late = await pending;
+  // A code is cancelled while the secret for it is being hashed. Three other secrets are created at the same moment. The server
+  // hashes at most four at once, so the answer "busy" to a fifth one shows that the secret for the code has passed the first
+  // check. If it was not hashed yet, or had its answer before the code was cancelled, that moment was missed: try again.
+  let actual;
+  for (let attempt = 1, missed = true; missed && attempt <= 10; attempt++) {
+    const wait = await newWait();
+    files = storedFiles().length;
+    const secret = createFor(wait.code, 1000);
+    let answered = false;
+    const all = Promise.all([create(secret).finally(() => { answered = true; }), ...[0, 1, 2].map(() => create(envelope()))]);
+    await delay(10 * attempt);
+    const busy = await create(envelope());
+    const cancelled = await cancel(wait);
+    missed = answered || busy.http_status !== 429;
+    const [late, ...others] = await all;
+    actual = {
+      missed, others: others.map(({ http_status }) => http_status), busy: [busy.http_status, errorOf(busy)], cancel: cancelled.http_status,
+      http_status: late.http_status, error: errorOf(late), history: await stored('secrex_history', secret.id),
+      payload: await stored('secrex_payload', secret.id), new_files: storedFiles().length - files,
+    };
+  }
   check('wait.cancelled-while-hashing', {
-    others: [201, 201, 201], busy: [429, 'Secrex is busy. Try again shortly.'], cancel: 204, http_status: 404, error: codeUnavailable,
+    missed: false, others: [201, 201, 201], busy: [429, 'Secrex is busy. Try again shortly.'], cancel: 204, http_status: 404, error: codeUnavailable,
     history: 0, payload: 0, new_files: 0,
-  }, {
-    others: (await Promise.all(others)).map(({ http_status }) => http_status), busy: [busy.http_status, errorOf(busy)], cancel: cancelled.http_status,
-    http_status: late.http_status, error: errorOf(late), history: await stored('secrex_history', secret.id),
-    payload: await stored('secrex_payload', secret.id), new_files: storedFiles().length - files,
-  });
+  }, actual);
 }
 
 async function waitPolling() {
@@ -1113,10 +1094,8 @@ async function diskFull() {
     const large = { ...envelope(5_000_000), recipientEnvelope: fakeEnvelope(1) };
     const result = await create(large);
     const files = storedFiles().length;
-    const db = await openReadonly();
-    const { records } = db.prepare(`SELECT (SELECT count(*) FROM secrex_history) + (SELECT count(*) FROM secrex_payload)
-      + (SELECT count(*) FROM secrex_attachment) + (SELECT count(*) FROM secrex_recipient) AS records`).get();
-    db.close();
+    const [{ records }] = await query(`SELECT (SELECT count(*) FROM secrex_history) + (SELECT count(*) FROM secrex_payload)
+      + (SELECT count(*) FROM secrex_attachment) + (SELECT count(*) FROM secrex_recipient) AS records`);
     check('full.large', { http_status: 503, json: true, shows_path: false, files: 0, records: 0 },
       { http_status: result.http_status, json: result.json, shows_path: showsPath(result), files, records });
     const small = envelope(1000);
@@ -1134,23 +1113,25 @@ const oldCommit = '262f03e4a469abfca52a5c6ca9added209a3e7dc';
 const old = join(tmp, 'old-version');
 const oldBin = join(tmp, 'secrex-old');
 
-function buildOld() {
-  mkdirSync(old);
-  const archive = join(tmp, 'old-version.tar');
+// Unpacks a version that still had the server in Node.js, with the packages of that server.
+function unpackOld(name, commit, directory, more = []) {
+  mkdirSync(directory);
+  const archive = `${directory}.tar`;
   let ready = true;
-  for (const [name, cmd, args, cwd] of [
-    ['fetch', 'git', ['fetch', '--quiet', '--no-tags', '--depth=1', 'origin', oldCommit]],
-    ['export', 'git', ['archive', '--output', archive, oldCommit, 'cli', 'server']],
-    ['unpack', 'tar', ['-xf', archive, '-C', old]],
-    ['build', 'go', ['build', '-o', oldBin, './cmd/secrex'], join(old, 'cli')],
+  for (const [step, cmd, args, cwd] of [
+    ['fetch', 'git', ['fetch', '--quiet', '--no-tags', '--depth=1', 'origin', commit]],
+    ['export', 'git', ['archive', '--output', archive, commit, 'cli', 'server']],
+    ['unpack', 'tar', ['-xf', archive, '-C', directory]],
+    ['install', 'npm', ['ci', '--no-audit', '--no-fund'], join(directory, 'server')],
+    ...more,
   ]) {
     const { status } = spawnSync(cmd, args, { cwd, stdio: 'ignore', timeout: 300_000 });
-    ready &&= check(`old.${name}`, { exit_code: 0 }, { exit_code: status });
+    ready &&= check(`${name}.${step}`, { exit_code: 0 }, { exit_code: status });
   }
-  // Both versions have the same package-lock.json.
-  if (ready) symlinkSync(resolve('server/node_modules'), join(old, 'server', 'node_modules'));
   return ready;
 }
+
+const buildOld = () => unpackOld('old', oldCommit, old, [['build', 'go', ['build', '-o', oldBin, './cmd/secrex'], join(old, 'cli')]]);
 
 async function oldCli(name, [command, ...flags], exit_code, http_status, pattern) {
   statuses.length = 0;
@@ -1188,10 +1169,110 @@ async function newCliWithOldServer() {
     4, 400, /may be an older version that does not support --to-key\..* No secret was created\./);
 }
 
+// ---- The program itself: its settings, its exit codes, and databases that it must refuse ----
+function runServer(args, env) {
+  return new Promise(resolve => {
+    execFile(server, args, { cwd: tmp, timeout: 20_000, env }, (error, stdout, stderr) => {
+      logs.push(stdout, stderr);
+      resolve({ exit_code: error ? (Number.isInteger(error.code) ? error.code : -1) : 0, stdout, stderr });
+    });
+  });
+}
+
+// What the rules for a line are is in server/internal/config/env_test.go.
+async function wrongSettings() {
+  const good = { PUBLIC_ORIGIN: origin, NODE_ENV: 'production', DB_ENCRYPTION_KEY: dbKey };
+  const { DB_ENCRYPTION_KEY, ...noKey } = good;
+  const { PUBLIC_ORIGIN, ...noOrigin } = good;
+  const broken = file('broken.env', `PUBLIC_ORIGIN=${origin}\nDB_ENCRYPTION_KEY =${dbKey}\n`);
+  for (const [name, args, env, stderr] of [
+    ['no-key', [], noKey, 'DB_ENCRYPTION_KEY environment variable is required (64 hexadecimal characters)\n'],
+    ['no-origin', [], noOrigin, 'Production requires an HTTPS PUBLIC_ORIGIN\n'],
+    ['broken-file', ['--env-file', broken], {}, 'Invalid env file, line 2: the name has a space\n'],
+    ['no-file', ['--env-file', join(tmp, 'absent.env')], good, 'Cannot read the env file: no such file or directory\n'],
+  ]) {
+    const result = await runServer(args, env);
+    check(`settings.${name}`, { exit_code: 1, same_message: true, stdout_empty: true, data_folder: false }, {
+      exit_code: result.exit_code, same_message: result.stderr === stderr, stdout_empty: result.stdout === '', data_folder: existsSync(join(tmp, 'data')),
+    });
+  }
+  const results = [await runServer(['--unknown'], good), await runServer(['unknown'], good)];
+  check('settings.arguments', { exit_code: [2, 2], usage: true, data_folder: false }, {
+    exit_code: results.map(({ exit_code }) => exit_code), usage: results.every(({ stderr }) => stderr.includes('\nUsage:\n')),
+    data_folder: existsSync(join(tmp, 'data')),
+  });
+}
+
+// Uses the file of the server that is running, or was running until now.
+async function healthcheck(name, exit_code, stderr) {
+  const result = await runServer(['healthcheck', '--env-file', join(tmp, 'reopened.env')], { PORT: '19099' });
+  check(`healthcheck.${name}`, { exit_code, stderr }, { exit_code: result.exit_code, stderr: result.stderr });
+}
+
+const lastNodeCommit = 'd950d8af08f256c0ba49a333c0eb437df903fe52';
+const lastNode = join(tmp, 'last-node');
+
+// The SHA-256 of every file in a folder and in the folders below it.
+const hashes = folder => Object.fromEntries(readdirSync(folder, { recursive: true }).sort().filter(name => statSync(join(folder, name)).isFile())
+  .map(name => [name, createHash('sha256').update(read(join(folder, name))).digest('hex')]));
+
+// Makes a copy of the data folder in which a transaction is half written, as after a crash. The cache of the old server is made
+// so small that it writes pages before the end.
+async function crashed(data) {
+  const copy = `${data}-crashed`;
+  const live = join(tmp, 'live.sqlite');
+  cpSync(data, copy, { recursive: true, preserveTimestamps: true });
+  copyFileSync(join(data, 'secrex.sqlite'), live);
+  const { openDatabase } = await import(pathToFileURL(join(lastNode, 'server/src/database.js')));
+  process.env.DB_ENCRYPTION_KEY = dbKey;
+  let db;
+  try {
+    db = openDatabase(live);
+  } finally {
+    delete process.env.DB_ENCRYPTION_KEY;
+  }
+  try {
+    db.exec('PRAGMA cache_size=1; PRAGMA cache_spill=1; BEGIN IMMEDIATE; UPDATE secrex_payload SET envelope=hex(randomblob(50000))');
+    for (const suffix of ['', '-journal']) copyFileSync(live + suffix, join(copy, `secrex.sqlite${suffix}`));
+  } finally {
+    db.close(); // undoes it in the live file only
+  }
+  return copy;
+}
+
+// A database of the last server in Node.js, with the same key. The server must refuse it and change nothing.
+async function nodeDatabase() {
+  const data = dirname(dbPath);
+  const made = [await create(envelope(1000)), await create(withRecipient()), await create(envelope(0, 50_000)), (await newWait()).result];
+  await stop();
+  const old = new Date(Date.now() - 11 * 60_000); // files that belong to nothing are deleted at this age
+  for (const name of storedFiles()) utimesSync(join(attachmentsDir, name), old, old);
+  const copy = await crashed(data);
+  const names = folder => Object.keys(hashes(folder)).map(name => name.replace(/[0-9a-f]{32}$/, '<random>'));
+  const [clean, unfinished] = [data, copy].map(hashes);
+  check('node-database.made', {
+    http_status: [201, 201, 201, 201], files: ['attachments/<random>', 'secrex.sqlite'],
+    crashed_files: ['attachments/<random>', 'secrex.sqlite', 'secrex.sqlite-journal'], half_written: true, journal: 'd9d505f920a163d7',
+  }, {
+    http_status: made.map(({ http_status }) => http_status), files: names(data), crashed_files: names(copy),
+    half_written: clean['secrex.sqlite'] !== unfinished['secrex.sqlite'], journal: read(join(copy, 'secrex.sqlite-journal')).toString('hex', 0, 8),
+  });
+  for (const [name, folder, before] of [['clean', data, clean], ['crashed', copy, unfinished]]) {
+    const result = await runServer([], {
+      HOST: loopback, PORT: '19099', PUBLIC_ORIGIN: origin, NODE_ENV: 'production', DATA_DIR: folder, DB_ENCRYPTION_KEY: dbKey,
+    });
+    check(`node-database.${name}`, { exit_code: 1, message: true, stdout_empty: true, same_files: true }, {
+      exit_code: result.exit_code, message: /^Cannot open database: DB_ENCRYPTION_KEY is missing or incorrect\. .*choose a new data directory\.\n$/.test(result.stderr),
+      stdout_empty: result.stdout === '', same_files: isDeepStrictEqual(hashes(folder), before),
+    });
+  }
+}
+
 async function run() {
   if (!build()) return;
   stage = 'tls.setup';
   await tls();
+  await group('settings', wrongSettings);
   file('message', `密信\n${token()}\r\n`);
   file('title', `标题 ${token()}`);
   file('sample.bin', Buffer.concat([Buffer.from(token()), randomBytes(4096)]));
@@ -1213,11 +1294,13 @@ async function run() {
   await group('restart', async () => {
     await send('persist');
     await stop();
-    await start('reopened', 'main');
+    await start('reopened', 'main', {}, { fromFile: true });
+    await healthcheck('running', 0, '');
     await cli('persist.receive', receive('persist', 'persist.out'), 0, 200);
     compare('persist.text', 'message', 'persist.out');
   });
   await stop();
+  await group('healthcheck', () => healthcheck('stopped', 1, 'not reachable\n'));
   await start('short', 'short', { MAX_PENDING_TTL_MS: '1500', CLEANUP_INTERVAL_MS: '50' });
   await group('expiry', expiry);
   await stop();
@@ -1244,7 +1327,7 @@ async function run() {
   await group('unswept', recipientExpired);
   await stop();
   const often = { CREATE_LIMIT_PER_MINUTE: '1000', WAIT_CREATE_LIMIT_PER_MINUTE: '1000', WAIT_LOOKUP_LIMIT_PER_MINUTE: '1000' };
-  await start('waits', 'waits', { ...often, CLEANUP_INTERVAL_MS: '600000', UV_THREADPOOL_SIZE: '1' });
+  await start('waits', 'waits', { ...often, CLEANUP_INTERVAL_MS: '600000' });
   await group('wait.create', waitCreation);
   await group('wait.key', waitKeys);
   await group('wait.states', waitStates);
@@ -1263,9 +1346,14 @@ async function run() {
   await group('quota', quota);
   await stop();
   await group('full', diskFull);
-  if (!oldReady) return;
-  await start('old-server', 'old', {}, join(old, 'server', 'src', 'server.js'));
-  await group('old-server', newCliWithOldServer);
+  if (oldReady) {
+    await start('old-server', 'old', {}, { command: [process.execPath, join(old, 'server/src/server.js')] });
+    await group('old-server', newCliWithOldServer);
+    await stop();
+  }
+  if (!unpackOld('last-node', lastNodeCommit, lastNode)) return;
+  await start('node-database', 'node', {}, { command: [process.execPath, join(lastNode, 'server/src/server.js')] });
+  await group('node-database', nodeDatabase);
 }
 
 function report() {

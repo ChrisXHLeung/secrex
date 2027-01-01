@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# CI checks for server/src/install.sh. Usage: cli-install.sh install|settings|failures|no-unzip
+# CI checks for server/assets/install.sh. Usage: cli-install.sh install|settings|failures|no-unzip
 # Runs under the bash being tested, so keep it compatible with bash 3.2 (macOS).
 set -u
 
 [[ "${GITHUB_ACTIONS:-}" == true ]] || { echo 'Requires the isolated CI job' >&2; exit 1; }
 cd "$(dirname "$0")/.." || exit 1
-script=$PWD/server/src/install.sh
+script=$PWD/server/assets/install.sh
 base=$RUNNER_TEMP
 binary=secrex
 verify_binary=secrex-verify
