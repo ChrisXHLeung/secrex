@@ -398,6 +398,19 @@ const output = (command, ...args) => {
 const containers = () => output('docker', 'ps', '--all', '--quiet').split('\n').filter(Boolean);
 const volumes = () => output('docker', 'volume', 'ls', '--quiet').split('\n').filter(Boolean);
 
+// The health check of the image, and a stop that does not have to wait for "docker stop" to kill the server after 10 seconds.
+async function checkContainer(ids) {
+  if (!report('containers that the commands started', 1, ids.length)) return;
+  const inspect = format => output('docker', 'inspect', '--format', format, ids[0]);
+  const health = await waitFor(() => (inspect('{{.State.Health.Status}}') === 'healthy' ? 'healthy' : undefined), 60_000);
+  report('health of the container within 60 seconds', 'healthy', health ?? inspect('{{json .State.Health}}'));
+  const before = Date.now();
+  output('docker', 'stop', ids[0]);
+  console.log(`docker stop took ${Date.now() - before} ms`);
+  report('the container after docker stop', 'exited exit_code=0 OOMKilled=false',
+    inspect('{{.State.Status}} exit_code={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}}'));
+}
+
 async function stopForeground({ child, result }) {
   process.kill(-child.pid, 'SIGINT'); // Ctrl+C
   let ended = await waitFor(result, 20_000);
@@ -448,6 +461,7 @@ async function run(readme, method) {
     const ready = await waitFor(async () => (await readyStatus() === READY ? READY : undefined), 60_000);
     report('/readyz after the commands', READY, ready ?? await readyStatus());
     await sendAndReceive(folder('client'), trust);
+    if (method === 'container') await checkContainer(containers().filter(id => !before.containers.includes(id)));
   } finally {
     const created = containers().filter(id => !before.containers.includes(id));
     if (failed) diagnose(created);

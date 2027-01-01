@@ -378,6 +378,10 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: bash .github/scripts/server-checks.sh single-file "$BINARY"
+      - name: Run the single file as a systemd service
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash .github/scripts/server-checks.sh systemd "$BINARY"
 
   server-compare:
     needs: [server-targets, server-build]

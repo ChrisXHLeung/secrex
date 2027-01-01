@@ -84,7 +84,6 @@ const ALLOWED_EVIDENCE_ENV_KEYS = new Set([
 // Failed checks indicating infrastructure/toolchain/setup failure rather than a real test failure.
 const INFRA_CHECK_NAMES = new Set([
   "infrastructure.report",
-  "server.install",
   "tls.setup.ready",
 ]);
 
@@ -974,7 +973,7 @@ async function runAnalyze() {
       {
         role: "system",
         content:
-          "You are a CI failure diagnosis assistant for Secrex (Node.js encrypted one-time secret API server + Go CLI). " +
+          "You are a CI failure diagnosis assistant for Secrex (encrypted one-time secret API server and CLI, both in Go). " +
           "Analyze ONLY the provided sanitized numeric/enum failure metrics JSON. " +
           "Return strict JSON with keys: summary (string), likely_causes (array of concise strings), next_checks (array of concise strings). " +
           "Do not invent code snippets, URLs, or credentials.",

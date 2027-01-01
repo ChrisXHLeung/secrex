@@ -7,6 +7,7 @@
 #   server-checks.sh image TAG BINARY     check the image TAG, which must have BINARY as its program; builds nothing
 #   server-checks.sh memory TAG           the highest allowed load with 512 MiB of memory
 #   server-checks.sh single-file BINARY   run BINARY alone in two distributions
+#   server-checks.sh systemd BINARY       run BINARY as a service, as docs/SELF_HOSTING.md describes it
 #
 # TARGET_SHA is the commit that is being built, ARCH is amd64 or arm64, and VERSION is what the program shows for --version.
 # Every check prints one line. The others still run after a failure, and the exit code is then 1.
@@ -118,6 +119,8 @@ check_test() {
   report 'gofmt' 'exit_code=0 files=' "exit_code=$code files=$(one_line <<<"$files")"
   [[ -z "$files" ]] || in_test 'gofmt -d .'
   run 'go vet' in_test "go vet -tags '$tags' ./..."
+  run 'go vet without tags' in_test 'go vet ./...'
+  run 'go mod tidy would change nothing' in_test 'go mod tidy -diff'
 
   # go_test NAME ARGUMENTS: runs go test and sets passed, broken and skipped.
   go_test() {
@@ -305,6 +308,67 @@ check_single_file() {
   done
 }
 
+# The commands and the unit are taken from the documents, so a mistake there fails here.
+check_systemd() {
+  local binary=$1 folder="$work/service" saved="$work/service.json" english chinese part status ok before=$failed
+  local url=http://127.0.0.1:9999 unit=/etc/systemd/system/secrex.service
+  # blocks FILE TITLE LANGUAGE: the code blocks in that section.
+  blocks() {
+    awk -v title="### $2" -v fence="\`\`\`$3" '
+      block && /^```$/ { block = 0; next }
+      block { print; next }
+      /^#+ / { section = ($0 == title); next }
+      section && $0 == fence { block = 1 }' "$1"
+  }
+  for part in sh ini; do
+    english=$(blocks docs/SELF_HOSTING.md 'Run the single file as a service' "$part")
+    chinese=$(blocks docs/SELF_HOSTING.zh-CN.md '把单个文件设为系统服务' "$part")
+    report_positive "characters in the $part blocks of docs/SELF_HOSTING.md" "${#english}"
+    ok=yes; [[ "$english" == "$chinese" ]] || ok=no
+    report "the $part blocks are the same in both languages" 'identical=yes' "identical=$ok"
+    printf '%s\n' "$english" >"$work/service.$part"
+  done
+  ((failed == before)) || return
+
+  mkdir "$folder"
+  install -m 0755 "$binary" "$folder/secrex-server"
+  (umask 077; printf 'PUBLIC_ORIGIN=%s\nDB_ENCRYPTION_KEY=%s\n' "$PUBLIC_ORIGIN" "$(openssl rand -hex 32)" >"$folder/.env")
+  sudo install -m 0644 "$work/service.ini" "$unit"
+  echo 'Commands from docs/SELF_HOSTING.md:'
+  sed 's/^/    /' "$work/service.sh"
+  in_folder() { (cd "$folder" && bash -e "$work/service.sh"); }
+  run 'the commands for the service' in_folder
+
+  # service_ready NAME: /readyz must answer within 30 seconds.
+  service_ready() {
+    for _ in {1..60}; do
+      status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url/readyz")
+      [[ "$status" == 200 ]] && break
+      sleep 0.5
+    done
+    report "$1" 'http_status=200' "http_status=$status"
+  }
+  service() { systemctl show secrex --property "$1" --value; }
+  service_ready 'service: /readyz'
+  report 'service: state' 'active enabled' "$(service ActiveState) $(systemctl is-enabled secrex 2>&1)"
+  report 'service: user of the process' 'secrex' "$(ps -o user= -p "$(service MainPID)" 2>&1 | tr -d ' ')"
+  ok=yes; node "$here/server-client.mjs" send "$url" "$saved" || ok=no
+  report 'service: send a secret with an attachment' 'yes' "$ok"
+  report 'service: data folder' '700 secrex' "$(sudo stat -L -c '%a %U' /var/lib/secrex/data 2>&1)"
+  run 'service: restart' sudo systemctl restart secrex
+  service_ready 'service: /readyz after the restart'
+  ok=yes; node "$here/server-client.mjs" receive "$url" "$saved" || ok=no
+  report 'service: open the secret after the restart' 'yes' "$ok"
+  run 'service: stop' sudo systemctl stop secrex
+  report 'service: how it ended' 'inactive success exit_code=0' "$(service ActiveState) $(service Result) exit_code=$(service ExecMainStatus)"
+  if ((failed != before)); then
+    echo '--- messages of the service'
+    sudo journalctl -u secrex --no-pager -n 200 | sed -E 's/[A-Za-z0-9_-]{43,}/<removed>/g'
+    echo '---'
+  fi
+  sudo systemctl disable secrex
+}
+
 command=${1:-}
 shift
 case "$command" in
@@ -314,6 +378,7 @@ case "$command" in
   image) check_image "$1" "$2" ;;
   memory) check_memory "$1" ;;
   single-file) check_single_file "$1" ;;
+  systemd) check_systemd "$1" ;;
   *) echo "Unknown command: $command" >&2; exit 2 ;;
 esac
 exit "$failed"
