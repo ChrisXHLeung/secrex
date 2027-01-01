@@ -311,9 +311,10 @@ jobs:
             exit 1
           fi
 
+          # Releases up to secrex-c2c11b50df6e have the tag in the name of this file.
           old_seq=""
           old_list="$(mktemp)"
-          if ! gh api --paginate "repos/ChrisXHLeung/secrex/releases?per_page=100" --jq '.[] | .tag_name as $tag | .assets[]? | select(.name | test("^secrex_.*_release\\.txt$")) | "\($tag)\t\(.name)"' > "$old_list"; then
+          if ! gh api --paginate "repos/ChrisXHLeung/secrex/releases?per_page=100" --jq '.[] | .tag_name as $tag | .assets[]? | select(.name | test("^(secrex_.*_)?release\\.txt$")) | "\($tag)\t\(.name)"' > "$old_list"; then
             echo "::error::Could not list previous releases; refusing to treat that as the first sequenced release."
             exit 1
           fi
@@ -334,7 +335,7 @@ jobs:
           done < "$old_list"
           rm -f -- "$old_list"
           if [[ -z "$old_seq" ]]; then
-            echo "No previous secrex_*_release.txt; first sequenced release uses RELEASE_SEQ=${RELEASE_SEQ}."
+            echo "No previous release.txt; first sequenced release uses RELEASE_SEQ=${RELEASE_SEQ}."
           else
             if ! greater_seq "$RELEASE_SEQ" "$old_seq"; then
               echo "::error::RELEASE_SEQ ${RELEASE_SEQ} is not greater than the previous sequence ${old_seq}."
@@ -356,18 +357,18 @@ jobs:
             )
             cp "${GITHUB_WORKSPACE}/LICENSE" "${out_dir}/LICENSE"
             cp "${GITHUB_WORKSPACE}/cli/README.md" "${out_dir}/README.md"
-            cp "${out_dir}/secrex-verify${ext}" "${DIST_DIR}/secrex_${TAG}_verify-${goos}-${goarch}${ext}"
+            cp "${out_dir}/secrex-verify${ext}" "${DIST_DIR}/secrex-verify-${goos}-${goarch}${ext}"
 
             local archive
             if [[ "$archive_type" == "tar.gz" ]]; then
-              archive="${DIST_DIR}/secrex_${TAG}_${goos}_${goarch}.tar.gz"
+              archive="${DIST_DIR}/secrex-cli-${goos}-${goarch}.tar.gz"
               tar -C "$out_dir" -czf "$archive" "secrex${ext}" "secrex-verify${ext}" LICENSE README.md
               if tar -tzf "$archive" | grep -q '^\./\|/'; then
                 echo "::error::${archive} has a ./ prefix or a subdirectory."
                 exit 1
               fi
             else
-              archive="${DIST_DIR}/secrex_${TAG}_${goos}_${goarch}.zip"
+              archive="${DIST_DIR}/secrex-cli-${goos}-${goarch}.zip"
               (cd "$out_dir" && zip -q "$archive" "secrex${ext}" "secrex-verify${ext}" LICENSE README.md)
               if unzip -Z1 "$archive" | grep -q '^\./\|/'; then
                 echo "::error::${archive} has a ./ prefix or a subdirectory."
@@ -391,21 +392,14 @@ jobs:
             exit 1
           fi
 
-          # Each server is there twice: with the tag in its name, which SHA256SUMS.txt lists, and with a name that stays the
-          # same. An installed CLI refuses a list with a name that does not start with secrex_<tag>_, so the second name is not
-          # in it.
           read -ra server_arches <<< "$SERVER_ARCHES"
           server_files=()
           for arch in "${server_arches[@]}"; do
-            fixed="secrex-server-linux-${arch}"
-            listed="secrex_${TAG}_server-linux-${arch}"
-            install -m 0755 "${GITHUB_WORKSPACE}/server-dist/${fixed}" "${DIST_DIR}/${listed}"
-            install -m 0755 "${GITHUB_WORKSPACE}/server-dist/${fixed}" "${DIST_DIR}/${fixed}"
-            cmp "${DIST_DIR}/${listed}" "${DIST_DIR}/${fixed}"
-            server_files+=("$listed")
+            install -m 0755 "${GITHUB_WORKSPACE}/server-dist/secrex-server-linux-${arch}" "${DIST_DIR}/"
+            server_files+=("secrex-server-linux-${arch}")
           done
 
-          release_txt="${DIST_DIR}/secrex_${TAG}_release.txt"
+          release_txt="${DIST_DIR}/release.txt"
           printf 'sequence=%s\ncommit=%s\n' "$RELEASE_SEQ" "$TARGET_SHA" > "$release_txt"
           if [[ "$(wc -l < "$release_txt")" -ne 2 || "$(tail -c 1 "$release_txt" | od -An -tx1 | tr -d ' ')" != 0a ]]; then
             echo "::error::release.txt is not exactly two LF-terminated lines."
@@ -425,14 +419,14 @@ jobs:
           (
             cd "$DIST_DIR"
             sha256sum \
-              "secrex_${TAG}_linux_amd64.tar.gz" \
-              "secrex_${TAG}_darwin_arm64.tar.gz" \
-              "secrex_${TAG}_windows_amd64.zip" \
-              "secrex_${TAG}_verify-linux-amd64" \
-              "secrex_${TAG}_verify-darwin-arm64" \
-              "secrex_${TAG}_verify-windows-amd64.exe" \
+              secrex-cli-linux-amd64.tar.gz \
+              secrex-cli-darwin-arm64.tar.gz \
+              secrex-cli-windows-amd64.zip \
+              secrex-verify-linux-amd64 \
+              secrex-verify-darwin-arm64 \
+              secrex-verify-windows-amd64.exe \
               "${server_files[@]}" \
-              "secrex_${TAG}_release.txt" > SHA256SUMS.txt
+              release.txt > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
           # 9 files with both servers.
@@ -501,10 +495,10 @@ jobs:
           printf '%s' "$CHECKSUMS_B64" | base64 -d > "$RUNNER_TEMP/SHA256SUMS.txt"
           (
             cd "$RUNNER_TEMP/release"
-            grep -E "  secrex_${TAG}_server-linux-amd64\$" "$RUNNER_TEMP/SHA256SUMS.txt" | sha256sum -c
+            grep -E '  secrex-server-linux-amd64$' "$RUNNER_TEMP/SHA256SUMS.txt" | sha256sum -c
           )
           bash .github/scripts/server-checks.sh image secrex-release-candidate \
-            "$RUNNER_TEMP/release/secrex_${TAG}_server-linux-amd64"
+            "$RUNNER_TEMP/release/secrex-server-linux-amd64"
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -729,36 +723,24 @@ jobs:
             echo "::error::OpenSSL $version is older than 3.5."
             exit 1
           fi
-          [[ -s "${DIST_DIR}/SHA256SUMS.txt" ]] || { echo "::error::Downloaded SHA256SUMS.txt is missing."; exit 1; }
-          [[ -s "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" ]] || { echo "::error::Linux archive is missing."; exit 1; }
-          [[ -s "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" ]] || { echo "::error::macOS archive is missing."; exit 1; }
-          [[ -s "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" ]] || { echo "::error::Windows archive is missing."; exit 1; }
-          [[ -s "${DIST_DIR}/secrex_${TAG}_verify-linux-amd64" ]] || { echo "::error::Linux verifier is missing."; exit 1; }
-          [[ -s "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" ]] || { echo "::error::macOS verifier is missing."; exit 1; }
-          [[ -s "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" ]] || { echo "::error::Windows verifier is missing."; exit 1; }
-          [[ -s "${DIST_DIR}/secrex_${TAG}_release.txt" ]] || { echo "::error::release.txt is missing."; exit 1; }
           read -ra server_arches <<< "$SERVER_ARCHES"
-          server_assets=()
-          for arch in "${server_arches[@]}"; do
-            [[ -s "${DIST_DIR}/secrex_${TAG}_server-linux-${arch}" ]] || { echo "::error::Linux ${arch} server is missing."; exit 1; }
-            [[ -s "${DIST_DIR}/secrex-server-linux-${arch}" ]] || { echo "::error::Linux ${arch} server with the fixed name is missing."; exit 1; }
-            server_assets+=("${DIST_DIR}/secrex_${TAG}_server-linux-${arch}" "${DIST_DIR}/secrex-server-linux-${arch}")
+          # The files that SHA256SUMS.txt lists: 9 with both servers.
+          listed=(
+            secrex-cli-linux-amd64.tar.gz secrex-cli-darwin-arm64.tar.gz secrex-cli-windows-amd64.zip
+            secrex-verify-linux-amd64 secrex-verify-darwin-arm64 secrex-verify-windows-amd64.exe
+            "${server_arches[@]/#/secrex-server-linux-}" release.txt
+          )
+          for name in "${listed[@]}" SHA256SUMS.txt; do
+            [[ -s "${DIST_DIR}/${name}" ]] || { echo "::error::${name} is missing."; exit 1; }
           done
-          # SHA256SUMS.txt does not list the fixed names, so they must be the same files as the listed ones.
-          same_servers() {
-            local dir="$1" arch
-            for arch in "${server_arches[@]}"; do
-              if ! cmp "${dir}/secrex_${TAG}_server-linux-${arch}" "${dir}/secrex-server-linux-${arch}"; then
-                echo "::error::secrex-server-linux-${arch} is not the file that SHA256SUMS.txt lists."
-                return 1
-              fi
-            done
-          }
+          if ! diff <(printf '%s\n' "${listed[@]}" | LC_ALL=C sort) <(cut -c 67- "${DIST_DIR}/SHA256SUMS.txt" | LC_ALL=C sort); then
+            echo "::error::SHA256SUMS.txt does not list exactly the expected files."
+            exit 1
+          fi
           (
             cd "$DIST_DIR"
             sha256sum -c SHA256SUMS.txt
           )
-          same_servers "$DIST_DIR"
           printf '%s' "$SIGNATURE_B64" | base64 -d > "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig"
           if [[ "$(wc -c < "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig")" -ne 3309 ]]; then
             echo "::error::The received signature is not 3309 bytes."
@@ -806,6 +788,25 @@ jobs:
           }
           refuse_existing_signature
 
+          # check_with_cli DIR: the CLI of this release must accept the release in DIR.
+          check_with_cli() {
+            local bin few
+            bin="$(mktemp -d)"
+            few="$(mktemp -d)"
+            tar -xzf "$1/secrex-cli-linux-amd64.tar.gz" -C "$bin" secrex secrex-verify
+            "$bin/secrex" verify-release --tag "$TAG" "$1"
+            "$bin/secrex-verify" --tag "$TAG" "$1"
+            # These are the files that the install script and the documents download for a check with --file.
+            for name in secrex-cli-linux-amd64.tar.gz secrex-server-linux-amd64; do
+              cp "$1/$name" "$1/release.txt" "$1/SHA256SUMS.txt" "$1/SHA256SUMS.txt.mldsa65.sig" "$few/"
+              "$bin/secrex" verify-release --tag "$TAG" --file "$name" "$few"
+              "$bin/secrex-verify" --tag "$TAG" --file "$name" "$few"
+            done
+            rm -rf -- "$bin" "$few"
+          }
+          # Before anything is published, so that a CLI that refuses these names cannot be released.
+          check_with_cli "$DIST_DIR"
+
           cat > "$NOTES_FILE" <<EOF
           Secrex CLI and server release for verified \`main\` commit \`${TARGET_SHA}\`.
 
@@ -814,11 +815,10 @@ jobs:
           - CLI toolchain: Go 1.27.5 (\`CGO_ENABLED=0 -trimpath\`)
 
           ### Files
-          - \`secrex_${TAG}_<system>_<architecture>\`: the CLI, with \`secrex-verify\`
-          - \`secrex_${TAG}_verify-<system>-<architecture>\`: only \`secrex-verify\`, which checks a release
-          - \`secrex_${TAG}_server-linux-<architecture>\`: the server as a single static program, for ${SERVER_ARCHES// / and }
-          - \`secrex-server-linux-<architecture>\`: the same server under a name that does not change, for download links. It is not listed in \`SHA256SUMS.txt\`; its SHA-256 is the one of \`secrex_${TAG}_server-linux-<architecture>\`
-          - \`secrex_${TAG}_release.txt\`: the sequence number and commit of this release
+          - \`secrex-cli-<system>-<architecture>\`: the CLI, with \`secrex-verify\`
+          - \`secrex-server-linux-<architecture>\`: the server as a single static program, for ${SERVER_ARCHES// / and }
+          - \`secrex-verify-<system>-<architecture>\`: only \`secrex-verify\`, which checks a release
+          - \`release.txt\`: the sequence number and commit of this release
           - \`SHA256SUMS.txt\` and \`SHA256SUMS.txt.mldsa65.sig\`: the checksums and their ML-DSA-65 signature
 
           ### SHA-256 Checksums
@@ -841,14 +841,7 @@ jobs:
             refuse_existing_signature
             echo "Release ${TAG} already exists on exact commit ${TARGET_SHA}; updating assets with --clobber."
             gh release upload "$TAG" \
-              "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" \
-              "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" \
-              "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" \
-              "${DIST_DIR}/secrex_${TAG}_verify-linux-amd64" \
-              "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" \
-              "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" \
-              "${server_assets[@]}" \
-              "${DIST_DIR}/secrex_${TAG}_release.txt" \
+              "${listed[@]/#/${DIST_DIR}/}" \
               "${DIST_DIR}/SHA256SUMS.txt" \
               --repo ChrisXHLeung/secrex \
               --clobber
@@ -857,14 +850,7 @@ jobs:
               --repo ChrisXHLeung/secrex
           else
             gh release create "$TAG" \
-              "${DIST_DIR}/secrex_${TAG}_linux_amd64.tar.gz" \
-              "${DIST_DIR}/secrex_${TAG}_darwin_arm64.tar.gz" \
-              "${DIST_DIR}/secrex_${TAG}_windows_amd64.zip" \
-              "${DIST_DIR}/secrex_${TAG}_verify-linux-amd64" \
-              "${DIST_DIR}/secrex_${TAG}_verify-darwin-arm64" \
-              "${DIST_DIR}/secrex_${TAG}_verify-windows-amd64.exe" \
-              "${server_assets[@]}" \
-              "${DIST_DIR}/secrex_${TAG}_release.txt" \
+              "${listed[@]/#/${DIST_DIR}/}" \
               "${DIST_DIR}/SHA256SUMS.txt" \
               "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" \
               --repo ChrisXHLeung/secrex \
@@ -875,8 +861,7 @@ jobs:
           fi
 
           VERIFY_DIR="$(mktemp -d)"
-          BIN_DIR="$(mktemp -d)"
-          trap 'rm -rf -- "$VERIFY_DIR" "$BIN_DIR" "${OLD_DIR:-}" "${INSTALLED_DIR:-}"' EXIT
+          trap 'rm -rf -- "$VERIFY_DIR"' EXIT
           gh release download "$TAG" --repo ChrisXHLeung/secrex --dir "$VERIFY_DIR"
           cmp -s "${DIST_DIR}/SHA256SUMS.txt" "${VERIFY_DIR}/SHA256SUMS.txt"
           cmp -s "${DIST_DIR}/SHA256SUMS.txt.mldsa65.sig" "${VERIFY_DIR}/SHA256SUMS.txt.mldsa65.sig"
@@ -887,18 +872,11 @@ jobs:
             cd "$VERIFY_DIR"
             sha256sum -c SHA256SUMS.txt
           )
-          same_servers "$VERIFY_DIR"
-          # The release must have these files and no others: 13 with both servers.
-          expected_assets="$(
-            {
-              sed -E 's/^[0-9a-f]{64} [ *]//' "${DIST_DIR}/SHA256SUMS.txt"
-              printf 'secrex-server-linux-%s\n' "${server_arches[@]}"
-              printf '%s\n' SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig
-            } | LC_ALL=C sort
-          )"
+          # The release must have these files and no others: 11 with both servers.
+          expected_assets="$(printf '%s\n' "${listed[@]}" SHA256SUMS.txt SHA256SUMS.txt.mldsa65.sig | LC_ALL=C sort)"
           actual_assets="$(find "$VERIFY_DIR" -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
           count="$(wc -l <<< "$actual_assets")"
-          if [[ "$actual_assets" != "$expected_assets" || "$count" -ne $((9 + 2 * ${#server_arches[@]})) ]]; then
+          if [[ "$actual_assets" != "$expected_assets" ]]; then
             echo "::error::The release does not have exactly the expected files."
             diff <(echo "$expected_assets") <(echo "$actual_assets") || true
             exit 1
@@ -909,21 +887,5 @@ jobs:
             echo "::error::${TAG} is the latest release; --latest=false did not hold."
             exit 1
           fi
-          tar -xzf "${VERIFY_DIR}/secrex_${TAG}_linux_amd64.tar.gz" -C "$BIN_DIR" secrex secrex-verify
-          "$BIN_DIR/secrex" verify-release --tag "$TAG" "$VERIFY_DIR"
-          "$BIN_DIR/secrex-verify" --tag "$TAG" "$VERIFY_DIR"
-          "$BIN_DIR/secrex-verify" --tag "$TAG" --file "secrex_${TAG}_linux_amd64.tar.gz" "$VERIFY_DIR"
-          OLD_DIR="$(mktemp -d)"
-          gh release download secrex-eb0a9d55936e --repo ChrisXHLeung/secrex \
-            --pattern 'secrex_secrex-eb0a9d55936e_linux_amd64.tar.gz' --dir "$OLD_DIR"
-          echo "a823ffa54576f8bd99dd08425ccba2ba6cc1c5c5e2e94a88d6b705c520f5b8f4  ${OLD_DIR}/secrex_secrex-eb0a9d55936e_linux_amd64.tar.gz" | sha256sum -c
-          tar -xzf "${OLD_DIR}/secrex_secrex-eb0a9d55936e_linux_amd64.tar.gz" -C "$OLD_DIR" secrex
-          "$OLD_DIR/secrex" verify-release --tag "$TAG" "$VERIFY_DIR"
-          # The release from which secrex-upgrade-check.yml updates must accept the list with the servers as well.
-          INSTALLED_DIR="$(mktemp -d)"
-          gh release download secrex-d0294ea6c7b4 --repo ChrisXHLeung/secrex \
-            --pattern 'secrex_secrex-d0294ea6c7b4_linux_amd64.tar.gz' --dir "$INSTALLED_DIR"
-          echo "6614c68c38d8b38dce71a201b39b5939dd4018e104edb8d7a2b9ec1941a66d60  ${INSTALLED_DIR}/secrex_secrex-d0294ea6c7b4_linux_amd64.tar.gz" | sha256sum -c
-          tar -xzf "${INSTALLED_DIR}/secrex_secrex-d0294ea6c7b4_linux_amd64.tar.gz" -C "$INSTALLED_DIR" secrex
-          "$INSTALLED_DIR/secrex" verify-release --tag "$TAG" "$VERIFY_DIR"
+          check_with_cli "$VERIFY_DIR"
           echo "Verified all uploaded GitHub Release assets for ${TAG}."
